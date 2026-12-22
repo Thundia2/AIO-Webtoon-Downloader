@@ -1,0 +1,37 @@
+{
+ "chapter": {
+  "id": 3003,
+  "series_id": 911,
+  "index": "3.0",
+  "chapter_name": "Chapter 3 + 4",
+  "chapter_title": "The Bell ⟨End⟩ + Afterword",
+  "chapter_thumbnail": null,
+  "chapter_slug": "chapter-3-4",
+  "chapter_type": "Novel",
+  "created_at": "2026-12-01T13:05:00.060Z",
+  "updated_at": "2026-12-01T13:05:00.060Z",
+  "public": true,
+  "season_id": null,
+  "chapter_data": null,
+  "chapter_unique_id": null,
+  "price": 0,
+  "storage": "local",
+  "release_date": null,
+  "who_bought": [],
+  "chapter_content": "<p>Translator: Sprocket</p><p>Proofreaders: Cogwheel, pend_ulum</p><p>Discord: <a href=\"https://dsc.gg/wetried\" rel=\"noopener noreferrer nofollow\" target=\"_blank\"><span>https://dsc.gg/wetried</span></a></p><p>Chapter 3: The Bell ⟨End⟩</p><p>The bell rang once, and then it had never rung.</p><p>Afterword</p><p>Thank you for counting with me.</p><div class=\"image\"><img src=\"https://media.reaperscans.net/file/7BSHk1m/end.png\" /></div>",
+  "series": {
+   "id": 911,
+   "series_slug": "the-clockmaker-who-counts-backwards",
+   "title": "The Clockmaker Who Counts Backwards",
+   "thumbnail": "https://media.reaperscans.net/file/7BSHk1m/cover911.png",
+   "meta": {}
+  },
+  "chapters_to_be_freed": [],
+  "excerpt": "",
+  "meta": {
+   "continuation": null
+  }
+ },
+ "previous_chapter": null,
+ "next_chapter": null
+}

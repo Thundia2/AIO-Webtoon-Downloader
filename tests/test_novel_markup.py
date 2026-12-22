@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from novels import text as T
-from novels.markup import html_blocks, html_text, is_break, line_blocks
+from novels.markup import footnotes, html_blocks, html_text, is_break, line_blocks
 
 
 def texts(html, **kw):
@@ -61,3 +61,26 @@ def test_plain_lines_are_no_markup():
 
 def test_a_synopsis():
     assert html_text("<p>One <em>two</em></p>\n<p>3 &amp; 4<br>5</p>") == "One two\n\n3 & 4\n5" and html_text("Plain") == "Plain" and html_text("") == ""
+
+
+def test_a_sites_notes_become_numbered_paragraphs_at_the_end():
+    html = ('<p>He said "nice."<sup class="r"><a href="#fn-7">7</a></sup> Then <a href="#top">up</a> he <a href="#n2">*</a>left.</p><p>End.</p>'
+            '<section><ol><li id="fn-7"><p><em>One</em> kind.</p><p>More of it.<a href="#r7">\u21a9</a></p></li></ol></section>'
+            '<p><a id="n2"></a>Two.</p><p>Credits</p>')
+    assert html_blocks(footnotes(html)) == [
+        ["p", "", 'He said "nice."[1] Then up he [2]left.', []], ["p", "", "End.", []], ["p", "", "Credits", []],
+        ["p", "footnote", "[1] One kind.", [[4, 7, "i"]]], ["p", "footnote", "More of it.", []], ["p", "footnote", "[2] Two.", []]]
+    plain = "<p>A <a href='#x'>link</a> and [1] &lt;tag&gt;</p>"
+    assert html_blocks(footnotes(plain)) == html_blocks(plain)
+
+
+def test_two_calls_for_one_note():
+    blocks = html_blocks(footnotes('<p>a<a href="#n">1</a></p><p>b<a href="#n">1</a></p><p id="n">Note</p>'))
+    assert [b[2] for b in blocks] == ["a[1]", "b[1]", "[1] Note"]
+
+
+def test_styles_that_stand_in_place_of_tags():
+    blocks = html_blocks('<p><span style="font-weight: 400;">plain</span> <span style="Font-Style: italic; font-weight: bold;">both</span> end</p>'
+                         '<b style="font-weight:normal"><p>no <i>i</i></p></b><p style="font-weight:700">all<br style="font-style:italic">of it</p>')
+    assert blocks == [["p", "", "plain both end", [[6, 10, "b"], [6, 10, "i"]]], ["p", "", "no i", [[3, 4, "i"]]], ["p", "", "all\nof it", [[0, 9, "b"]]]]
+    assert [b[1] for b in html_blocks("<p>a</p><p>\u30fc\u30fc\u30fc\u30fc</p><p>\u30fc\u30fc!</p>")] == ["", "break", ""]

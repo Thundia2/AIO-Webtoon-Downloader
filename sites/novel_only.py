@@ -20,7 +20,8 @@ class NovelOnlySiteHandler(BaseSiteHandler):
         self._site = site
         self.name, self.display_name = site.name, site.label
         self.domains = tuple(h for host in site.hosts for h in (host, f"www.{host}"))
-        self.base_url = f"https://{site.hosts[0]}"
+        # One address for a handler of many blogs: only the Referer of pictures, which Google's hosts ignore.
+        self.base_url = f"https://{'www.blogger.com' if site.blogs else site.hosts[0]}"
 
     def matches(self, url: str) -> bool:
         return site_of(url) is self._site  # not by substring: other sites' names contain these
@@ -29,7 +30,10 @@ class NovelOnlySiteHandler(BaseSiteHandler):
         scraper.headers.setdefault("Referer", f"{self.base_url}/")
         # A pause between requests only. Repeating is make_request's: the long waits of
         # this function's own retries would outlast a search.
-        configure_throttling(scraper, domains=self._site.hosts, gaps={"default": 1.0, "image": 0.3}, jitter=0.3, max_retries=1)
+        # The ends of hosts: with its dot, so that no other site's name fits.
+        blogs = (f".{self._site.blogs}.com",) if self._site.blogs else ()
+        configure_throttling(scraper, domains=(*self._site.hosts, *blogs), gaps={"default": 1.0, "image": 0.3}, jitter=0.3, max_retries=1,
+                             per_host=bool(blogs))
 
     def fetch_comic_context(self, url, scraper, make_request):
         raise NovelNotSupportedError("This link")

@@ -751,3 +751,27 @@ def test_the_title_of_one_part_is_not_given_to_the_others(novel):
     assert "Chapter 1" in metadata_editor.read_metadata(b)["title"]
     metadata_editor.update_metadata(b, {"title": "Trash of the Count - Special"})
     assert metadata_editor.read_metadata(b)["title"].endswith("Special")
+
+
+def test_notes_are_linked_and_read_back_as_they_were():
+    blocks = T.canon([
+        ["p", "", "One[1] and [1] again, [9].", [[0, 6, "i"]]], ["p", "footnote", "[1] First.", []], ["p", "footnote", "More.", []],
+        ["p", "", "The next row[1] [2]", []], ["p", "footnote", "[1] Second.", []], ["p", "footnote", "[2] Third.", []], ["p", "footnote", "[3] Nobody calls.", []]])
+    xhtml, _heads = T.render(blocks)
+    root = ET.fromstring(f'<x xmlns:epub="http://www.idpf.org/2007/ops">{xhtml}</x>')
+    kind = "{http://www.idpf.org/2007/ops}type"
+    notes = {a.get("id"): "".join(a.itertext()).split() for a in root.iter("aside") if a.get(kind) == "footnote"}
+    calls = [a for a in root.iter("a") if a.get(kind) == "noteref"]
+    assert [notes[a.get("href")[1:]][1] for a in calls] == ["First.", "Second.", "Third."]
+    assert notes["fn1"][-1] == "More." and [a.text or a[0].text for a in calls] == ["[1]", "[1]", "[2]"]
+    back = [a.get("href")[1:] for a in root.iter("a") if a.get(kind) is None]
+    assert back == [a.get("id") for a in calls] and len({e.get("id") for e in root.iter() if e.get("id")}) == 6
+    assert T.read(xhtml)[0][0][1] == blocks
+    assert T.digest(blocks) == T.digest([[b[0], "", *b[2:]] for b in blocks]), "the kind is no change of the text"
+
+
+def test_a_note_right_behind_a_box():
+    blocks = T.canon([["p", "system", "Level up![1]", []], ["p", "footnote", "[1] A joke.", []], ["p", "window", "Next", []]])
+    xhtml = T.render(blocks)[0]
+    ET.fromstring(f'<x xmlns:epub="http://www.idpf.org/2007/ops">{xhtml}</x>')
+    assert T.read(xhtml)[0][0][1] == blocks

@@ -1,0 +1,71 @@
+{
+ "id": 5205,
+ "title": "Lamp and Fox",
+ "source_url": "http://novelfull.com/lamp-and-fox.html",
+ "source_name": "novelfull.com",
+ "source_slug": "novelfull-com",
+ "edition": null,
+ "authors": [
+  "Tarn  Vale"
+ ],
+ "tags": [
+  "Mystery",
+  "Fantasy"
+ ],
+ "language": "en",
+ "synopsis": "<p>A lamp  burns in an empty house.</p><p>A fox knows why.</p>",
+ "has_crawler": true,
+ "chapters_count": 1432,
+ "available_chapters_count": 1432,
+ "volumes": [],
+ "last_chapter_update": "2026-12-07T23:36:10.297958Z",
+ "upvotes": 14,
+ "downvotes": 0,
+ "vote_score": 14,
+ "user_vote": null,
+ "novel_id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+ "novel_slug": "lamp-and-fox",
+ "novel_title": "Lamp and Fox",
+ "cover_url": "https://api.lncrawler.monster/lightnovels/lamp%20and%20fox/novelfull.com/cover.jpg",
+ "latest_available_chapter": {
+  "id": 17010,
+  "chapter_id": 10,
+  "title": "Chapter 10 - Teeth",
+  "display_title": "Chapter 10 - Teeth",
+  "url": "http://novelfull.com/lamp-and-fox/chapter-10-teeth.html",
+  "volume": 0,
+  "volume_title": "",
+  "has_content": true,
+  "has_audio": false
+ },
+ "first_available_chapter": {
+  "id": 17001,
+  "chapter_id": 1,
+  "title": "Chapter 1 - Wick",
+  "display_title": "Chapter 1 - Wick",
+  "url": "http://novelfull.com/lamp-and-fox/chapter-1-wick.html",
+  "volume": 0,
+  "volume_title": "",
+  "has_content": true,
+  "has_audio": false
+ },
+ "reading_history": null,
+ "overview_url": null,
+ "novelupdates_url": null,
+ "status": "Completed",
+ "editors": [],
+ "translators": [],
+ "alternative_titles": [
+  "L&F"
+ ],
+ "original_publisher": null,
+ "english_publisher": null,
+ "is_adult": false,
+ "adult_tags": [],
+ "audiobook": null,
+ "novel": {
+  "id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+  "slug": "lamp-and-fox",
+  "is_dmca": false
+ }
+}

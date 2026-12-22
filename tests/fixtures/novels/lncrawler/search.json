@@ -1,0 +1,257 @@
+{
+ "count": 5,
+ "total_pages": 1,
+ "current_page": 1,
+ "results": [
+  {
+   "id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+   "slug": "lamp-and-fox",
+   "avg_rating": null,
+   "rating_count": 0,
+   "total_views": 1,
+   "weekly_views": 0,
+   "suggested_source": {
+    "id": 2437,
+    "title": "Lamp and Fox,lightnovel",
+    "source_slug": "lncrawler",
+    "novel_slug": "lamp-and-fox",
+    "novel_id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+    "cover_min_url": "https://api.lncrawler.monster/lightnovels/lamp%20and%20fox/LNCrawler/cover.min.webp",
+    "authors": [
+     "Tarn Vale",
+     "Mika Ober"
+    ],
+    "tags": [],
+    "chapters_count": 13,
+    "available_chapters_count": 12,
+    "last_chapter_update": "2025-05-23T17:57:49.914994Z",
+    "latest_available_chapter": {
+     "id": 70772,
+     "chapter_id": 55,
+     "title": "Last",
+     "display_title": "Last",
+     "url": "x",
+     "volume": 6,
+     "volume_title": "",
+     "has_content": true,
+     "has_audio": false
+    },
+    "is_adult": false,
+    "edition": null
+   },
+   "languages": [
+    "en"
+   ],
+   "is_adult": false,
+   "is_bookmarked": null,
+   "comment_count": 0,
+   "reading_history": null,
+   "reading_source": null,
+   "is_dmca": false,
+   "created_at": "2025-05-23T17:57:49.904356Z",
+   "has_audiobook": false
+  },
+  {
+   "id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c45",
+   "slug": "lamp-and-fox-girl-2",
+   "avg_rating": null,
+   "rating_count": 0,
+   "total_views": 1,
+   "weekly_views": 0,
+   "suggested_source": {
+    "id": 8237,
+    "title": "Lamp And Fox Girl",
+    "source_slug": "www-novelhall-com",
+    "novel_slug": "lamp-and-fox-girl-2",
+    "novel_id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c45",
+    "cover_min_url": "https://api.lncrawler.monster/lightnovels/lamp%20and%20fox/www.novelhall.com/cover.min.webp",
+    "authors": [
+     "Tarn Vale",
+     "Mika Ober"
+    ],
+    "tags": [],
+    "chapters_count": 90,
+    "available_chapters_count": 88,
+    "last_chapter_update": "2026-10-19T19:12:22.296729Z",
+    "latest_available_chapter": {
+     "id": 5208152,
+     "chapter_id": 179,
+     "title": "Last",
+     "display_title": "Last",
+     "url": "x",
+     "volume": 0,
+     "volume_title": "",
+     "has_content": true,
+     "has_audio": false
+    },
+    "is_adult": false,
+    "edition": null
+   },
+   "languages": [
+    "en"
+   ],
+   "is_adult": false,
+   "is_bookmarked": null,
+   "comment_count": 0,
+   "reading_history": null,
+   "reading_source": null,
+   "is_dmca": false,
+   "created_at": "2026-10-19T19:12:21.992880Z",
+   "has_audiobook": false
+  },
+  {
+   "id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c46",
+   "slug": "fox-lamp",
+   "avg_rating": null,
+   "rating_count": 0,
+   "total_views": 1,
+   "weekly_views": 0,
+   "suggested_source": {
+    "id": 7946,
+    "title": "Fox Lamp",
+    "source_slug": "lnori-com",
+    "novel_slug": "fox-lamp",
+    "novel_id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c46",
+    "cover_min_url": "https://api.lncrawler.monster/lightnovels/lamp%20and%20fox/lnori.com/cover.min.webp",
+    "authors": [
+     "Tarn Vale",
+     "Mika Ober"
+    ],
+    "tags": [],
+    "chapters_count": 30,
+    "available_chapters_count": 30,
+    "last_chapter_update": "2026-10-18T22:08:53.907996Z",
+    "latest_available_chapter": {
+     "id": 5066753,
+     "chapter_id": 136,
+     "title": "Last",
+     "display_title": "Last",
+     "url": "x",
+     "volume": 15,
+     "volume_title": "",
+     "has_content": true,
+     "has_audio": false
+    },
+    "is_adult": false,
+    "edition": null
+   },
+   "languages": [
+    "en"
+   ],
+   "is_adult": false,
+   "is_bookmarked": null,
+   "comment_count": 0,
+   "reading_history": null,
+   "reading_source": null,
+   "is_dmca": false,
+   "created_at": "2025-05-23T17:57:26.792434Z",
+   "has_audiobook": false
+  },
+  {
+   "id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c47",
+   "slug": "lamp-of-foxes",
+   "avg_rating": null,
+   "rating_count": 0,
+   "total_views": 1,
+   "weekly_views": 0,
+   "suggested_source": {
+    "id": 8237,
+    "title": "Lamp Of Foxes",
+    "source_slug": "sonicmtlcom",
+    "novel_slug": "lamp-of-foxes",
+    "novel_id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c47",
+    "cover_min_url": "https://api.lncrawler.monster/lightnovels/lamp%20and%20fox/sonicmtl.com/cover.min.webp",
+    "authors": [
+     "Tarn Vale",
+     "Mika Ober"
+    ],
+    "tags": [],
+    "chapters_count": 500,
+    "available_chapters_count": 500,
+    "last_chapter_update": "2026-10-19T19:12:22.296729Z",
+    "latest_available_chapter": {
+     "id": 5208152,
+     "chapter_id": 179,
+     "title": "Last",
+     "display_title": "Last",
+     "url": "x",
+     "volume": 0,
+     "volume_title": "",
+     "has_content": true,
+     "has_audio": false
+    },
+    "is_adult": false,
+    "edition": null
+   },
+   "languages": [
+    "en"
+   ],
+   "is_adult": false,
+   "is_bookmarked": null,
+   "comment_count": 0,
+   "reading_history": null,
+   "reading_source": null,
+   "is_dmca": false,
+   "created_at": "2026-10-19T19:12:21.992880Z",
+   "has_audiobook": false
+  },
+  {
+   "id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c48",
+   "slug": "lamp-empty",
+   "avg_rating": null,
+   "rating_count": 0,
+   "total_views": 1,
+   "weekly_views": 0,
+   "suggested_source": {
+    "id": 8237,
+    "title": "Lamp Empty",
+    "source_slug": "novelfull-com",
+    "novel_slug": "lamp-empty",
+    "novel_id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c48",
+    "cover_min_url": "https://api.lncrawler.monster/lightnovels/lamp%20and%20fox/novelfull.com/cover.min.webp",
+    "authors": [
+     "Tarn Vale",
+     "Mika Ober"
+    ],
+    "tags": [],
+    "chapters_count": 3,
+    "available_chapters_count": 0,
+    "last_chapter_update": "2026-10-19T19:12:22.296729Z",
+    "latest_available_chapter": {
+     "id": 5208152,
+     "chapter_id": 179,
+     "title": "Last",
+     "display_title": "Last",
+     "url": "x",
+     "volume": 0,
+     "volume_title": "",
+     "has_content": true,
+     "has_audio": false
+    },
+    "is_adult": false,
+    "edition": null
+   },
+   "languages": [
+    "en"
+   ],
+   "is_adult": false,
+   "is_bookmarked": null,
+   "comment_count": 0,
+   "reading_history": null,
+   "reading_source": null,
+   "is_dmca": false,
+   "created_at": "2026-10-19T19:12:21.992880Z",
+   "has_audiobook": false
+  }
+ ],
+ "hidden_adult": 0,
+ "filters": {
+  "statuses": [
+   "Ongoing",
+   "Completed",
+   "Unknown",
+   "On Hiatus",
+   "Cancelled"
+  ]
+ }
+}

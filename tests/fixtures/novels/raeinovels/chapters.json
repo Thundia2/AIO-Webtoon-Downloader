@@ -1,0 +1,204 @@
+{
+ "success": true,
+ "data": {
+  "chapters": [
+   {
+    "stats": {
+     "wordCount": 1500,
+     "characterCount": 9000,
+     "rawsCharacterCount": 0
+    },
+    "novelTitleId": "the-lamp-keepers-ledger",
+    "novelTitle": "The Lamp Keeper's Ledger",
+    "chapterNumber": 0,
+    "discordNotified": false,
+    "postedAt": "2026-01-06T02:15:00.000Z",
+    "raeiNovels": {
+     "chapterStatus": "posted",
+     "isBonus": false,
+     "bonusPostAt": null
+    },
+    "chapterTag": null,
+    "chapterTitle": "Prologue",
+    "estimatedScreens": {
+     "mobile": 22,
+     "tablet": 11,
+     "desktop": 8
+    },
+    "id": "6a50c0ffee00000000000100",
+    "wordCount": 1500
+   },
+   {
+    "stats": {
+     "wordCount": 1500,
+     "characterCount": 9000,
+     "rawsCharacterCount": 0
+    },
+    "novelTitleId": "the-lamp-keepers-ledger",
+    "novelTitle": "The Lamp Keeper's Ledger",
+    "chapterNumber": 1,
+    "discordNotified": false,
+    "postedAt": "2026-01-06T02:15:00.000Z",
+    "raeiNovels": {
+     "chapterStatus": "posted",
+     "isBonus": false,
+     "bonusPostAt": null
+    },
+    "chapterTag": "v1c1",
+    "chapterTitle": "**1. The Ledger**",
+    "estimatedScreens": {
+     "mobile": 22,
+     "tablet": 11,
+     "desktop": 8
+    },
+    "id": "6a50c0ffee00000000000101",
+    "wordCount": 1500
+   },
+   {
+    "stats": {
+     "wordCount": 1500,
+     "characterCount": 9000,
+     "rawsCharacterCount": 0
+    },
+    "novelTitleId": "the-lamp-keepers-ledger",
+    "novelTitle": "The Lamp Keeper's Ledger",
+    "chapterNumber": 2,
+    "discordNotified": false,
+    "postedAt": "2026-01-06T02:15:00.000Z",
+    "raeiNovels": {
+     "chapterStatus": "posted",
+     "isBonus": false,
+     "bonusPostAt": null
+    },
+    "chapterTag": "v1c2",
+    "estimatedScreens": {
+     "mobile": 22,
+     "tablet": 11,
+     "desktop": 8
+    },
+    "id": "6a50c0ffee00000000000102",
+    "wordCount": 1500
+   },
+   {
+    "stats": {
+     "wordCount": 1500,
+     "characterCount": 9000,
+     "rawsCharacterCount": 0
+    },
+    "novelTitleId": "the-lamp-keepers-ledger",
+    "novelTitle": "The Lamp Keeper's Ledger",
+    "chapterNumber": 3,
+    "discordNotified": false,
+    "postedAt": "2026-01-06T02:15:00.000Z",
+    "raeiNovels": {
+     "chapterStatus": "posted",
+     "isBonus": false,
+     "bonusPostAt": null
+    },
+    "chapterTag": "",
+    "chapterTitle": "",
+    "estimatedScreens": {
+     "mobile": 22,
+     "tablet": 11,
+     "desktop": 8
+    },
+    "id": "6a50c0ffee00000000000103",
+    "wordCount": 1500
+   },
+   {
+    "stats": {
+     "wordCount": 1500,
+     "characterCount": 9000,
+     "rawsCharacterCount": 0
+    },
+    "novelTitleId": "the-lamp-keepers-ledger",
+    "novelTitle": "The Lamp Keeper's Ledger",
+    "chapterNumber": 4,
+    "discordNotified": false,
+    "postedAt": "2026-01-06T02:15:00.000Z",
+    "raeiNovels": {
+     "chapterStatus": "posted",
+     "isBonus": false,
+     "bonusPostAt": null
+    },
+    "chapterTitle": null,
+    "chapterTag": null,
+    "estimatedScreens": {
+     "mobile": 22,
+     "tablet": 11,
+     "desktop": 8
+    },
+    "id": "6a50c0ffee00000000000104",
+    "wordCount": 1500
+   },
+   {
+    "stats": {
+     "wordCount": 1500,
+     "characterCount": 9000,
+     "rawsCharacterCount": 0
+    },
+    "novelTitleId": "the-lamp-keepers-ledger",
+    "novelTitle": "The Lamp Keeper's Ledger",
+    "chapterNumber": 6,
+    "discordNotified": false,
+    "postedAt": "2026-01-06T02:15:00.000Z",
+    "raeiNovels": {
+     "chapterStatus": "posted",
+     "isBonus": true,
+     "bonusPostAt": null
+    },
+    "chapterTag": "",
+    "chapterTitle": "A Gift",
+    "estimatedScreens": {
+     "mobile": 22,
+     "tablet": 11,
+     "desktop": 8
+    },
+    "id": "6a50c0ffee00000000000106",
+    "wordCount": 1500
+   }
+  ],
+  "scheduledChapters": [
+   {
+    "id": "6a50c0ffee00000000000105",
+    "chapterNumber": 5,
+    "raeiNovels": {
+     "chapterStatus": "ready",
+     "isBonus": false,
+     "bonusPostAt": null
+    },
+    "chapterTitle": "",
+    "chapterTag": "",
+    "stats": {
+     "characterCount": 9000,
+     "rawsCharacterCount": 4000
+    }
+   },
+   {
+    "id": "6a50c0ffee00000000000107",
+    "chapterNumber": 7,
+    "raeiNovels": {
+     "chapterStatus": "ready",
+     "isBonus": false,
+     "bonusPostAt": null
+    },
+    "stats": {
+     "characterCount": 9000,
+     "rawsCharacterCount": 4000
+    }
+   }
+  ],
+  "postSchedule": [
+   {
+    "day": "monday",
+    "time": "15:00"
+   }
+  ],
+  "pagination": {
+   "page": 1,
+   "limit": 1000,
+   "total": 6,
+   "pages": 1
+  }
+ }
+}

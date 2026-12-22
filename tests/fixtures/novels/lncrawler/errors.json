@@ -1,0 +1,19 @@
+{
+ "novel": {
+  "detail": "No novel found matching 'no-such-novel-xyz'."
+ },
+ "source": {
+  "detail": "No NovelFromSource matches the given query."
+ },
+ "no_text": {
+  "chapter_id": 10,
+  "title": "10 Chapter 10 - Teeth 4 years ago",
+  "display_title": "10 Chapter 10 - Teeth 4 years ago",
+  "novel_title": "Lamp and Fox",
+  "prev_chapter": 9,
+  "next_chapter": 11
+ },
+ "chapter": {
+  "detail": "No Chapter matches the given query."
+ }
+}

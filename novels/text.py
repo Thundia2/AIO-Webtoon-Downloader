@@ -4,6 +4,9 @@ A chapter is a list of blocks, JSON-ready:
     ["p", kind, text, marks]        kind "" or one of KINDS
     ["h", "", text, marks]          a heading inside the chapter (a volume's sections)
     ["img", src, alt, caption]      src: a URL from a source, a member name in a book
+A note is a paragraph of the kind "footnote" that begins "[1] ", after the text in which
+"[1]" stands (markup.footnotes makes them, or a source). Its further paragraphs have the
+kind and no number.
 marks: [[from, to, "b" | "i"], ...], offsets into text, `to` exclusive.
 
 `canon` is the one normal form. `render` writes it, `read` gets it back from any
@@ -28,7 +31,7 @@ from html.parser import HTMLParser
 from typing import Callable, Dict, List, Optional, Tuple
 
 # Paragraph roles a site can give; also the CSS classes in our books.
-KINDS = ("system", "window", "constellation", "outerGod", "quote", "note", "break")
+KINDS = ("system", "window", "constellation", "outerGod", "quote", "note", "footnote", "break")
 # Consecutive paragraphs of these form one box, as atsu.moe's reader draws them.
 BOXED = ("system", "window")
 
@@ -108,27 +111,66 @@ def canon(blocks: list) -> list:
 # XHTML
 # --------------------------------------------------------------------------
 
-def _inline(text: str, marks: list) -> str:
-    cuts = sorted({0, len(text), *(m[0] for m in marks), *(m[1] for m in marks)})
+_NUMBER = re.compile(r"\[(\d{1,3})\]")
+
+
+def _notes(blocks: list) -> Dict[int, list]:
+    """Block number -> [(from, to, attributes of the <a>), ...]: every note's number, and
+    the first unused one before it that calls for it. A volume has many a "[1]", so a
+    number means the next note that has it. Without a note "[1]" is only text."""
+    out: Dict[int, list] = {}
+    waiting: Dict[str, Tuple[int, int, int]] = {}  # number -> where it was called first
+    n = 0
+    for i, b in enumerate(blocks):
+        if b[0] == "img":
+            continue
+        if b[0] == "p" and b[1] == "footnote":
+            m = _NUMBER.match(b[2])
+            at = waiting.pop(m[1], None) if m else None
+            if at:
+                n += 1
+                out.setdefault(at[0], []).append((at[1], at[2], f'epub:type="noteref" id="fr{n}" href="#fn{n}"'))
+                out.setdefault(i, []).append((m.start(), m.end(), f'href="#fr{n}"'))
+            continue
+        for m in _NUMBER.finditer(b[2]):
+            waiting.setdefault(m[1], (i, m.start(), m.end()))
+    return out
+
+
+def _inline(text: str, marks: list, links: list = ()) -> str:
+    cuts = sorted({0, len(text), *(m[0] for m in marks), *(m[1] for m in marks), *(x for a, z, _at in links for x in (a, z))})
     out = []
     for a, b in zip(cuts, cuts[1:]):
         s = escape(text[a:b], quote=False).replace("\n", "<br/>")
         for style in ("i", "b"):
             if any(m[2] == style and m[0] <= a and b <= m[1] for m in marks):
                 s = f"<{style}>{s}</{style}>"
+        for x, z, attrs in links:
+            if x <= a and b <= z:
+                s = f"{f'<a {attrs}>' if a == x else ''}{s}{'</a>' if b == z else ''}"
         out.append(s)
     return "".join(out)
 
 
 def render(blocks: list, src: Callable[[str], str] = lambda s: s) -> Tuple[str, list]:
     """(XHTML for inside a chapter's section, [[id, heading], ...]). `blocks` must
-    be canonical; `src` maps a picture's name to the address the page uses."""
+    be canonical; `src` maps a picture's name to the address the page uses. Notes are
+    marked as EPUB 3 has it: a reader that knows the marks shows them where they are
+    called, any other follows the link to the end of the chapter."""
     out, heads, box = [], [], ""
-    for b in blocks:
+    links, note = _notes(blocks), False
+    for i, b in enumerate(blocks):
         kind = b[1] if b[0] == "p" else ""
         if box and kind != box:
             out.append("</div>")
             box = ""
+        opens = kind == "footnote" and i in links
+        if note and (opens or kind != "footnote"):
+            out.append("</aside>")
+            note = False
+        if opens:
+            out.append(f'<aside epub:type="footnote" id="fn{links[i][0][2][9:-1]}">')
+            note = True
         if b[0] == "img":
             cap = f"<figcaption>{escape(b[3], quote=False)}</figcaption>" if b[3] else ""
             out.append(f'<figure><img src="{escape(src(b[1]))}" alt="{escape(b[2])}"/>{cap}</figure>')
@@ -141,9 +183,11 @@ def render(blocks: list, src: Callable[[str], str] = lambda s: s) -> Tuple[str, 
                 out.append(f'<div class="{kind}">')
                 box = kind
             cls = f' class="{kind}"' if kind and not box else ""
-            out.append(f"<p{cls}>{_inline(b[2], b[3])}</p>")
+            out.append(f"<p{cls}>{_inline(b[2], b[3], links.get(i, ()))}</p>")
     if box:
         out.append("</div>")
+    if note:
+        out.append("</aside>")
     return "\n".join(out), heads
 
 
@@ -167,7 +211,7 @@ class Reader(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.parts: list = [(None, [])]  # (marker, blocks), see read()
         self.metas: Dict[str, str] = {}
-        self.stack: List[tuple] = []  # (tag, style, kind, muted)
+        self.stack: List[tuple] = []  # (tag, styles ("", "i", "b", "ib"), kind, muted)
         self.text: List[str] = []
         self.marks: list = []
         self.length = 0
@@ -241,7 +285,7 @@ class Reader(HTMLParser):
         self._add(data)
 
     def _add(self, data: str) -> None:
-        for style in {s[1] for s in self.stack if s[1]}:
+        for style in set("".join(s[1] for s in self.stack)):
             self.marks.append([self.length, self.length + len(data), style])
         self.text.append(data)
         self.length += len(data)

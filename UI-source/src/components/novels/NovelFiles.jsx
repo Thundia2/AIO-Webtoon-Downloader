@@ -2,13 +2,15 @@
 // How a novel is cut into EPUB files: {group, split, keep} (novels/job.py layout).
 // Controlled; used for the app-wide setting (SettingsTab), a new novel
 // (NovelDialog) and "Change files" of a saved one (NovelUpdates).
-// A light novel has no choice: the site lists volumes, and each is one book.
+// `rows`: lib/novel.js rowsOf of the novel; absent for the setting, which is for all. Whole
+// volumes leave no choice, each is one book. Chapters that lie in volumes are joined by
+// volume, or stay single.
 // ============================================================
 
 import React from "react";
 import { Checkbox, Input, Label, Select } from "@/components/ui/primitives";
 import { cn } from "@/lib/utils";
-import { isVolumes, splitFrom, splitShown } from "@/lib/novel";
+import { filesFor, splitFrom, splitShown } from "@/lib/novel";
 
 const GROUPS = [
   { value: "book", label: "One book that grows", desc: "New chapters are added to the same EPUB." },
@@ -16,10 +18,17 @@ const GROUPS = [
   { value: "chapter", label: "One book per chapter", desc: "For readers that show a folder of chapters." },
 ];
 
-export default function NovelFiles({ value, form, onChange, idPrefix = "novel" }) {
-  if (isVolumes(form)) {
+const BY_VOLUME = [
+  { value: "volume", label: "One book per volume", desc: "New chapters are added to the EPUB of their volume." },
+  GROUPS[2],
+];
+
+export default function NovelFiles({ value: given, rows = "chapters", onChange, idPrefix = "novel" }) {
+  if (rows === "volumes") {
     return <p className="text-xs text-muted-foreground">One book per volume.</p>;
   }
+  const value = filesFor(given, rows);
+  const groups = rows === "within" ? BY_VOLUME : GROUPS;
   const split = value.split || ["ch", 100];
   const set = (patch) => {
     const next = { ...value, ...patch };
@@ -31,8 +40,8 @@ export default function NovelFiles({ value, form, onChange, idPrefix = "novel" }
   };
   return (
     <div className="space-y-2">
-      <div role="radiogroup" aria-label="Files" className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-        {GROUPS.map((g) => {
+      <div role="radiogroup" aria-label="Files" className={cn("grid grid-cols-1 gap-2", rows === "within" ? "sm:grid-cols-2" : "sm:grid-cols-3")}>
+        {groups.map((g) => {
           const on = value.group === g.value;
           return (
             <button

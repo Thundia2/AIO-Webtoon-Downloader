@@ -1,0 +1,380 @@
+{
+ "meta": {
+  "total": 6,
+  "per_page": 200,
+  "current_page": 1,
+  "page_name": "page",
+  "last_page": 1,
+  "first_page": 1,
+  "first_page_url": "/?page=1",
+  "last_page_url": "/?page=1",
+  "next_page_url": null,
+  "previous_page_url": null
+ },
+ "data": [
+  {
+   "id": 902,
+   "title": "The Second Clockmaker",
+   "description": "<p>Filler.</p>",
+   "alternative_names": "두 번째 시계공",
+   "series_type": "Novel",
+   "series_slug": "the-second-clockmaker",
+   "thumbnail": "https://media.reaperscans.net/file/7BSHk1m/cover902.png",
+   "status": "Completed",
+   "created_at": "2025-05-07T14:31:38.579Z",
+   "badge": null,
+   "latest": "1748354004667",
+   "rating": 0,
+   "release_schedule": {},
+   "is_coming_soon": false,
+   "discord_role_id": null,
+   "is_original": false,
+   "language": "en",
+   "edition_of_id": null,
+   "members_only": false,
+   "reading_format": "strip",
+   "adaptation_of_id": null,
+   "tags": [],
+   "paid_chapters": [
+    {
+     "id": 90250,
+     "chapter_name": "Chapter 293",
+     "chapter_slug": "chapter-293",
+     "created_at": "2026-12-01T13:05:00.060Z",
+     "series_id": 0,
+     "chapters_to_be_freed": [],
+     "excerpt": null,
+     "meta": {
+      "adonis_group_limit_counter": "1"
+     }
+    },
+    {
+     "id": 90251,
+     "chapter_name": "Chapter 292",
+     "chapter_slug": "chapter-292",
+     "created_at": "2026-12-01T13:05:00.060Z",
+     "series_id": 0,
+     "chapters_to_be_freed": [],
+     "excerpt": null,
+     "meta": {
+      "adonis_group_limit_counter": "1"
+     }
+    }
+   ],
+   "free_chapters": [
+    {
+     "id": 90200,
+     "chapter_name": "Chapter 294",
+     "chapter_slug": "chapter-294",
+     "created_at": "2026-12-01T13:05:00.060Z",
+     "series_id": 0,
+     "chapters_to_be_freed": [],
+     "excerpt": null,
+     "meta": {
+      "adonis_group_limit_counter": "1"
+     },
+     "index": "294.0"
+    },
+    {
+     "id": 90201,
+     "chapter_name": "Chapter 280",
+     "chapter_slug": "chapter-280",
+     "created_at": "2026-12-01T13:05:00.060Z",
+     "series_id": 0,
+     "chapters_to_be_freed": [],
+     "excerpt": null,
+     "meta": {
+      "adonis_group_limit_counter": "1"
+     },
+     "index": "280.0"
+    }
+   ],
+   "meta": {
+    "metadata": {},
+    "is_pinned": false,
+    "chapters_count": "294"
+   },
+   "latest_chapters": []
+  },
+  {
+   "id": 911,
+   "title": "The Clockmaker Who Counts Backwards",
+   "description": "<p>Filler.</p>",
+   "alternative_names": "거꾸로 세는 시계공 | TCWCB",
+   "series_type": "Novel",
+   "series_slug": "the-clockmaker-who-counts-backwards",
+   "thumbnail": "https://media.reaperscans.net/file/7BSHk1m/cover911.png",
+   "status": "Ongoing",
+   "created_at": "2025-05-07T14:31:38.579Z",
+   "badge": "Webnovel",
+   "latest": "1748354004667",
+   "rating": 0,
+   "release_schedule": {},
+   "is_coming_soon": false,
+   "discord_role_id": null,
+   "is_original": false,
+   "language": "en",
+   "edition_of_id": null,
+   "members_only": false,
+   "reading_format": "strip",
+   "adaptation_of_id": null,
+   "tags": [],
+   "paid_chapters": [
+    {
+     "id": 91150,
+     "chapter_name": "Chapter 6",
+     "chapter_slug": "chapter-6",
+     "created_at": "2026-12-01T13:05:00.060Z",
+     "series_id": 0,
+     "chapters_to_be_freed": [],
+     "excerpt": null,
+     "meta": {
+      "adonis_group_limit_counter": "1"
+     }
+    },
+    {
+     "id": 91151,
+     "chapter_name": "Chapter 5",
+     "chapter_slug": "chapter-5",
+     "created_at": "2026-12-01T13:05:00.060Z",
+     "series_id": 0,
+     "chapters_to_be_freed": [],
+     "excerpt": null,
+     "meta": {
+      "adonis_group_limit_counter": "1"
+     }
+    }
+   ],
+   "free_chapters": [
+    {
+     "id": 91100,
+     "chapter_name": "Chapter 4",
+     "chapter_slug": "chapter-4",
+     "created_at": "2026-12-01T13:05:00.060Z",
+     "series_id": 0,
+     "chapters_to_be_freed": [],
+     "excerpt": null,
+     "meta": {
+      "adonis_group_limit_counter": "1"
+     },
+     "index": "4.0"
+    },
+    {
+     "id": 91101,
+     "chapter_name": "Chapter 3",
+     "chapter_slug": "chapter-3",
+     "created_at": "2026-12-01T13:05:00.060Z",
+     "series_id": 0,
+     "chapters_to_be_freed": [],
+     "excerpt": null,
+     "meta": {
+      "adonis_group_limit_counter": "1"
+     },
+     "index": "3.0"
+    }
+   ],
+   "meta": {
+    "metadata": {},
+    "is_pinned": false,
+    "chapters_count": "6"
+   },
+   "latest_chapters": []
+  },
+  {
+   "id": 903,
+   "title": "How to Raise a Lamp",
+   "description": "<p>Filler.</p>",
+   "alternative_names": "Yuusha no Lamp, The Lamp’s Backwards Life",
+   "series_type": "Novel",
+   "series_slug": "how-to-raise-a-lamp",
+   "thumbnail": "https://media.reaperscans.net/file/7BSHk1m/cover903.png",
+   "status": "Ongoing",
+   "created_at": "2025-05-07T14:31:38.579Z",
+   "badge": null,
+   "latest": "1748354004667",
+   "rating": 0,
+   "release_schedule": {},
+   "is_coming_soon": false,
+   "discord_role_id": null,
+   "is_original": false,
+   "language": "en",
+   "edition_of_id": null,
+   "members_only": false,
+   "reading_format": "strip",
+   "adaptation_of_id": null,
+   "tags": [],
+   "paid_chapters": [],
+   "free_chapters": [
+    {
+     "id": 90300,
+     "chapter_name": "Chapter 40",
+     "chapter_slug": "chapter-40",
+     "created_at": "2026-12-01T13:05:00.060Z",
+     "series_id": 0,
+     "chapters_to_be_freed": [],
+     "excerpt": null,
+     "meta": {
+      "adonis_group_limit_counter": "1"
+     },
+     "index": "40.0"
+    },
+    {
+     "id": 90301,
+     "chapter_name": "Chapter 39",
+     "chapter_slug": "chapter-39",
+     "created_at": "2026-12-01T13:05:00.060Z",
+     "series_id": 0,
+     "chapters_to_be_freed": [],
+     "excerpt": null,
+     "meta": {
+      "adonis_group_limit_counter": "1"
+     },
+     "index": "39.0"
+    }
+   ],
+   "meta": {
+    "metadata": {},
+    "is_pinned": false,
+    "chapters_count": "40"
+   },
+   "latest_chapters": []
+  },
+  {
+   "id": 243,
+   "title": "Test1",
+   "description": "<p>Filler.</p>",
+   "alternative_names": "Test1 | Clockmaker",
+   "series_type": "Novel",
+   "series_slug": "test1",
+   "thumbnail": "https://media.reaperscans.net/file/7BSHk1m/cover243.png",
+   "status": "Ongoing",
+   "created_at": "2025-05-07T14:31:38.579Z",
+   "badge": null,
+   "latest": "1748354004667",
+   "rating": 0,
+   "release_schedule": {},
+   "is_coming_soon": false,
+   "discord_role_id": null,
+   "is_original": false,
+   "language": "en",
+   "edition_of_id": null,
+   "members_only": false,
+   "reading_format": "strip",
+   "adaptation_of_id": null,
+   "tags": [],
+   "paid_chapters": [],
+   "free_chapters": [
+    {
+     "id": 24300,
+     "chapter_name": "Chapter 3",
+     "chapter_slug": "chapter-3",
+     "created_at": "2026-12-01T13:05:00.060Z",
+     "series_id": 0,
+     "chapters_to_be_freed": [],
+     "excerpt": null,
+     "meta": {
+      "adonis_group_limit_counter": "1"
+     },
+     "index": "3.0"
+    },
+    {
+     "id": 24301,
+     "chapter_name": "Chapter 2",
+     "chapter_slug": "chapter-2",
+     "created_at": "2026-12-01T13:05:00.060Z",
+     "series_id": 0,
+     "chapters_to_be_freed": [],
+     "excerpt": null,
+     "meta": {
+      "adonis_group_limit_counter": "1"
+     },
+     "index": "2.0"
+    }
+   ],
+   "meta": {
+    "metadata": {},
+    "is_pinned": false,
+    "chapters_count": "3"
+   },
+   "latest_chapters": []
+  },
+  {
+   "id": 950,
+   "title": "The Clockmaker Who Counts Backwards",
+   "description": "<p>Filler.</p>",
+   "alternative_names": "TCWCB",
+   "series_type": "Comic",
+   "series_slug": "the-clockmaker-who-counts-backwards-154",
+   "thumbnail": "https://media.reaperscans.net/file/7BSHk1m/cover950.png",
+   "status": "Ongoing",
+   "created_at": "2025-05-07T14:31:38.579Z",
+   "badge": "Manhwa",
+   "latest": "1748354004667",
+   "rating": 0,
+   "release_schedule": {},
+   "is_coming_soon": false,
+   "discord_role_id": null,
+   "is_original": false,
+   "language": "en",
+   "edition_of_id": null,
+   "members_only": false,
+   "reading_format": "strip",
+   "adaptation_of_id": null,
+   "tags": [],
+   "paid_chapters": [],
+   "free_chapters": [
+    {
+     "id": 95000,
+     "chapter_name": "Chapter 1",
+     "chapter_slug": "chapter-1",
+     "created_at": "2026-12-01T13:05:00.060Z",
+     "series_id": 0,
+     "chapters_to_be_freed": [],
+     "excerpt": null,
+     "meta": {
+      "adonis_group_limit_counter": "1"
+     },
+     "index": "1.0"
+    }
+   ],
+   "meta": {
+    "metadata": {},
+    "is_pinned": false,
+    "chapters_count": "1"
+   },
+   "latest_chapters": []
+  },
+  {
+   "id": 904,
+   "title": "The Clockmaker To Be",
+   "description": "<p>Filler.</p>",
+   "alternative_names": "",
+   "series_type": "Novel",
+   "series_slug": "the-clockmaker-to-be",
+   "thumbnail": "https://media.reaperscans.net/file/7BSHk1m/cover904.png",
+   "status": "Ongoing",
+   "created_at": "2025-05-07T14:31:38.579Z",
+   "badge": null,
+   "latest": "1748354004667",
+   "rating": 0,
+   "release_schedule": {},
+   "is_coming_soon": false,
+   "discord_role_id": null,
+   "is_original": false,
+   "language": "en",
+   "edition_of_id": null,
+   "members_only": false,
+   "reading_format": "strip",
+   "adaptation_of_id": null,
+   "tags": [],
+   "paid_chapters": [],
+   "free_chapters": [],
+   "meta": {
+    "metadata": {},
+    "is_pinned": false,
+    "chapters_count": "0"
+   },
+   "latest_chapters": []
+  }
+ ]
+}

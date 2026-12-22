@@ -110,8 +110,9 @@ def _email(code: str) -> str:
     return bytes(b ^ raw[0] for b in raw[1:]).decode("utf-8")
 
 
-def _plain_tags(soup: Any, section: Any) -> None:
-    """Writes what only classes and styles say as tags that markup.html_blocks knows."""
+def plain_tags(soup: Any, section: Any) -> None:
+    """Writes what only classes and styles say as tags that markup.html_blocks knows.
+    lncrawler.py uses this and `printed` too: its own volumes have the same publishers' markup."""
     for a in section.select("[data-cfemail]"):
         try:
             a.replace_with(_email(a["data-cfemail"]))
@@ -125,6 +126,7 @@ def _plain_tags(soup: Any, section: Any) -> None:
         # Three times the size is the large first letter of a chapter.
         if ("font-weight:bold" in style and "font-size:3.00em" not in style) or any(map(_BOLD.match, classes)):
             marks.append("b")
+        tag.attrs.pop("style", None)  # markup.html_blocks would read it again, the large letters too
         for name in marks:
             inner = soup.new_tag(name)
             for child in list(tag.contents):
@@ -158,7 +160,7 @@ def _headed(blocks: list, names: List[str]) -> list:
     return blocks
 
 
-def _printed(blocks: list, at: int) -> set:
+def printed(blocks: list, at: int) -> set:
     """Where the heading at `at` is said again right behind it, in one to four pieces. The
     chapter's title picture may stand between, and so may the end of the section."""
     key, words, places = _key(blocks[at][2]), [], set()
@@ -167,7 +169,7 @@ def _printed(blocks: list, at: int) -> set:
             words += _key(blocks[n][2])
             places.add(n)
             if sorted(words) == key:
-                return places | (_printed(blocks, n) if blocks[n][0] == "h" else set())
+                return places | (printed(blocks, n) if blocks[n][0] == "h" else set())
             if len(words) >= len(key) or len(places) == 4:
                 break
     return set()
@@ -183,9 +185,9 @@ def _volume(soup: Any) -> list:
         raise BadBody("lnori.com sent only a part of the volume" if sections else "lnori.com returned no text")
     blocks: list = []
     for s in sections:
-        _plain_tags(soup, s)
+        plain_tags(soup, s)
         blocks += _headed(markup.html_blocks(str(s)), contents.get(s.get("id"), []))
-    again = {n for at, b in enumerate(blocks) if b[0] == "h" for n in _printed(blocks, at)}
+    again = {n for at, b in enumerate(blocks) if b[0] == "h" for n in printed(blocks, at)}
     return [b for n, b in enumerate(blocks) if n not in again]
 
 

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Library | Inkserial</title></head>
+<body>
+<main id="main">
+<section class="section wrap">
+<div class="filter-shell"><form id="library-filters" class="filters" method="get" action="/novels/"></form></div>
+<div id="work-results">
+<div class="results-meta"><span>3 novels found</span><span>Recently updated</span></div>
+<div class="work-grid">
+<article class="work-card">
+<div class="card-cover">
+<span class="cover">
+<picture><source srcset="/media/covers/opt/{slug}-28849968-native.webp" type="image/webp"><img src="/media/covers/{slug}-28849968.jpg" alt="{title} cover" width="300" height="400" loading="lazy" decoding="async" fetchpriority="auto"></picture>
+</span>
+<span class="badge badge-hiatus card-badge">Hiatus</span>
+<span class="card-count">{count} chapters</span>
+</div>
+<div class="card-body">
+<h3><a class="card-title-link" href="/novels/{slug}/">{title}</a></h3>
+<p class="card-author">Cha Ren</p>
+<p class="card-updated">
+      Updated 1&nbsp;hour ago
+    </p>
+<div class="card-genres"><span class="pill small">Action</span></div>
+</div>
+</article>
+</div>
+<nav class="pagination" aria-label="Pagination">
+<span class="disabled">← Previous</span>
+<span class="muted">Page {page} of {pages}</span>
+<span class="disabled">Next →</span>
+</nav>
+</div>
+<p class="library-suggest">Looking for a novel that is not here?</p>
+</section>
+</main>
+</body>
+</html>

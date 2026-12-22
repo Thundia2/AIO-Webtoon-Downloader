@@ -1,0 +1,51 @@
+{
+ "data": {
+  "id": 903,
+  "slug": "x",
+  "title": "3",
+  "status": "published",
+  "coin_amount": 106,
+  "is_locked": false,
+  "locked": false,
+  "scheduled_for": null,
+  "created_at": "2026-11-10T14:49:19+00:00",
+  "viewer_time_zone": null,
+  "is_scheduled_future": false,
+  "user_has_access": true,
+  "via_privileged_access": false,
+  "via_subscription": false,
+  "via_direct_unlock": false,
+  "views_count": 1,
+  "likes_count": 0,
+  "user_has_liked": false,
+  "content": "<h1 data-line-height=\"1.38\" style=\"text-align: center; line-height: 1.38;\"><span style=\"color: rgb(255, 255, 255);\"><strong>Chapter 3 - The Boat</strong></span></h1><p style=\"text-align: justify; line-height: 1.38;\"><span style=\"color: rgb(255, 255, 255);\">The boat was smaller than he remembered, and somebody had painted it green.</span><br><br></p><img src=\"https://api-k.konkon.ink/api/media/k/ZWRpdG9yLWltYWdlcy94LnBuZw\" data-align=\"center\" style=\"display: block; margin: 0px auto;\"><p style=\"text-align: justify; line-height: 1.38;\"><span style=\"color: rgb(255, 255, 255);\">“Green,” he said. “Of all things.”</span></p><p>T/N: In the original the boat has a name that rhymes with green, which nobody could save.</p>",
+  "author_note": "<p>The author thanks all readers.</p>",
+  "novel": {
+   "id": 4711,
+   "author_id": 7,
+   "slug": "the-lamp-keeper-who-was-sent-away-comes-home",
+   "title": "The Lamp Keeper Who Was Sent Away  Comes Home ~I'm Done With the Sea~",
+   "status": "published",
+   "featured_image_key": "novels/00000000-1111-2222-3333-444444444444/cover.webp",
+   "chapter_page_message": "<p>Three chapters a week. Follow us on Ko-fi!</p>"
+  },
+  "nav": {
+   "prev": null,
+   "next": null,
+   "chapters": [
+    {
+     "id": 882,
+     "slug": "chapter-84",
+     "title": "Chapter 84",
+     "index": 6,
+     "locked": false,
+     "coin_amount": 79,
+     "is_current": false,
+     "sort_order": 3,
+     "volume_sort_order": 165,
+     "user_has_access": false
+    }
+   ]
+  }
+ }
+}

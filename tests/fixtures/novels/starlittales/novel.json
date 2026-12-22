@@ -1,0 +1,129 @@
+{
+ "id": 901,
+ "title": "The Lamplighter’s “Quiet” Cat [Quick Transmigration] ",
+ "rawTitle": "点灯人的猫",
+ "slug": "the-lamplighter-s-quiet-cat-quick-transmigration",
+ "synopsis": "<p style=\"text-align: justify;\">A filler synopsis, first paragraph.</p><p><strong>Theme: </strong>Second &amp; last.</p><p></p>",
+ "coverImage": "/uploads/covers/00000000-0000-4000-8000-000000000001.jpg",
+ "status": "Completed",
+ "isAdult": false,
+ "originalLanguage": "zh-TW",
+ "author": "Invented Author",
+ "views": 7,
+ "bookmarkCount": 0,
+ "commentCount": 0,
+ "genres": [
+  "Drama",
+  "Mystery"
+ ],
+ "tags": [
+  "Rebirth",
+  "Mystery",
+  "Slow Burn Romance"
+ ],
+ "translators": [
+  {
+   "id": 90,
+   "username": "Marigold",
+   "firstName": null,
+   "lastName": null,
+   "avatarUrl": null
+  }
+ ],
+ "createdAt": "2026-07-05T06:06:27.8Z",
+ "averageRating": 0,
+ "ratingCount": 0,
+ "userRating": null,
+ "userFeedback": null,
+ "isDraft": false,
+ "chapters": [
+  {
+   "id": 5101,
+   "chapterNumber": 1.0,
+   "title": "Chapter 1 - The Lamp – “Lit at Last.”",
+   "isFree": true,
+   "heartsCost": 0,
+   "freeAt": null,
+   "publishAt": null,
+   "createdAt": "2026-07-04T04:51:27.3533333Z",
+   "commentCount": 0
+  },
+  {
+   "id": 5102,
+   "chapterNumber": 2.0,
+   "title": "Chapter 2: The Cat’s Window",
+   "isFree": true,
+   "heartsCost": 0,
+   "freeAt": null,
+   "publishAt": null,
+   "createdAt": "2026-07-04T04:51:27.3533333Z",
+   "commentCount": 0
+  },
+  {
+   "id": 5103,
+   "chapterNumber": 3.0,
+   "title": "A Letter for the Gardener (1)",
+   "isFree": true,
+   "heartsCost": 0,
+   "freeAt": "2026-07-12T00:00:00Z",
+   "publishAt": null,
+   "createdAt": "2026-07-04T04:51:27.3533333Z",
+   "commentCount": 0
+  },
+  {
+   "id": 5104,
+   "chapterNumber": 4.0,
+   "title": "Month 2: Rain",
+   "isFree": true,
+   "heartsCost": 0,
+   "freeAt": "2026-07-13T00:00:00Z",
+   "publishAt": null,
+   "createdAt": "2026-07-04T04:51:27.3533333Z",
+   "commentCount": 0
+  },
+  {
+   "id": 5106,
+   "chapterNumber": 7.0,
+   "title": "Chapter 7",
+   "isFree": true,
+   "heartsCost": 0,
+   "freeAt": "2026-07-14T00:00:00Z",
+   "publishAt": null,
+   "createdAt": "2026-07-04T04:51:27.3533333Z",
+   "commentCount": 0
+  },
+  {
+   "id": 5107,
+   "chapterNumber": 8.0,
+   "title": "\"Who Rang?\"",
+   "isFree": true,
+   "heartsCost": 0,
+   "freeAt": "2026-07-15T00:00:00Z",
+   "publishAt": null,
+   "createdAt": "2026-07-04T04:51:27.3533333Z",
+   "commentCount": 0
+  },
+  {
+   "id": 5109,
+   "chapterNumber": 10.0,
+   "title": "The Long Road",
+   "isFree": false,
+   "heartsCost": 6,
+   "freeAt": "2027-02-05T00:00:00Z",
+   "publishAt": null,
+   "createdAt": "2026-07-04T04:51:27.3533333Z",
+   "commentCount": 0
+  },
+  {
+   "id": 5110,
+   "chapterNumber": 11.0,
+   "title": "Chapter 11 - The Very Last Bell",
+   "isFree": false,
+   "heartsCost": 6,
+   "freeAt": "2028-01-07T00:00:00Z",
+   "publishAt": null,
+   "createdAt": "2026-07-04T04:51:27.3533333Z",
+   "commentCount": 0
+  }
+ ]
+}

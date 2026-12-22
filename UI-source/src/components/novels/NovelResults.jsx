@@ -60,7 +60,7 @@ function Rows({ rows, onOpen }) {
               <h3 className="line-clamp-2 break-words text-sm font-semibold leading-snug" title={r.title}>{r.title}</h3>
               <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
                 <span className="min-w-0 break-words">{facts}</span>
-                {r.light && <Badge variant="token-info" className="text-[10px]" title="The site lists whole volumes; each becomes a book of its own">Light novel</Badge>}
+                {r.light && <Badge variant="token-info" className="text-[10px]" title={r.whole ? "The site lists whole volumes; each becomes a book of its own" : "The site lists chapters by volume; each volume becomes a book that grows"}>Light novel</Badge>}
               </p>
             </div>
             <div className="-mx-1 flex snap-x scroll-px-1 gap-2.5 overflow-x-auto px-1 pb-2">

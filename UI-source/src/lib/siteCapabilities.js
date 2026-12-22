@@ -15,7 +15,7 @@
 
 import { useEffect, useState } from "react";
 
-let _cache = null; // Promise<Array<{name, display_name, domains, volumes, novels, novel_path}>> for the session
+let _cache = null; // Promise<Array<{name, display_name, domains, volumes, novels, novel_path, novel_hosts}>> for the session
 
 export function loadSiteCapabilities() {
   if (!_cache) {

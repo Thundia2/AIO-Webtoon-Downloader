@@ -14,12 +14,17 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, FrozenSet, List, Optional, Union
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Union
 from urllib.parse import urlsplit
 
 from novels.text import words
 
 WEB, LIGHT, UNKNOWN = "web_novel", "light_novel", "unknown"
+# What the rows of a list are. It decides how the books are cut and every word that counts them:
+# a light novel is in some lists by volumes and in others by chapters, so its form cannot say.
+VOLUMES = "volumes"    # each row is a whole volume
+WITHIN = "within"      # chapters, and the site says which volume each goes into; with whole volumes among them too
+CHAPTERS = "chapters"  # chapters only
 
 _STATUS = {"Ongoing": ("ongoing", "releasing", "publishing", "active"), "Completed": ("completed", "complete", "finished", "ended"),
            "Hiatus": ("hiatus", "on hiatus"), "Cancelled": ("cancelled", "canceled", "dropped", "discontinued")}
@@ -30,6 +35,15 @@ def status_word(value: Any) -> Optional[str]:
     what is not "Ongoing" (aio_core/updates.py checkable). Unknown words stay."""
     text = " ".join(str(value or "").replace("_", " ").split())
     return next((word for word, said in _STATUS.items() if text.lower() in said), text or None)
+
+
+def rows_are(rows: Iterable[dict], form: str = UNKNOWN) -> str:
+    """By the rows of `Source.units`, or by what is stored of them (info). `form` has the word
+    only when there is no row to look at."""
+    rows = list(rows)
+    if any(r.get("within") for r in rows):
+        return WITHIN
+    return VOLUMES if any(r.get("volume") for r in rows) or (not rows and form == LIGHT) else CHAPTERS
 
 
 class SourceError(Exception):
@@ -96,6 +110,8 @@ class Series:
     editions: List[Edition] = field(default_factory=list)
     extra: Dict[str, Any] = field(default_factory=dict)  # the source's own
     remarks: List[str] = field(default_factory=list)     # for the user: "Volumes 1 and 2 are not on this site"
+    refuse: str = ""        # why a novel that is not here yet is not begun, a sentence for the user; a saved one goes on
+    rows: str = ""          # WITHIN when `units` gives such rows: what Edition.count counts. "": the form says it
 
     def __post_init__(self) -> None:
         self.status = status_word(self.status)
@@ -227,6 +243,8 @@ class Source:
     """`site` is the handler's name; it is part of every novel's identity."""
     site = ""
     built = True                        # False: nothing in the app offers the site (Unbuilt)
+    live = 0.0                          # set by aio_search_cli.py: the seconds in which a search may ask for more than
+                                        # the app knows by itself. Only Blogspot's has such a list (blogspot_live.py)
     keeps: FrozenSet[str] = frozenset()  # what its texts still have, of "italics", "pictures", "count"
     rules = Rules()
 
@@ -234,12 +252,32 @@ class Source:
         """`url` is on today's host (registry.canonical). It may be a chapter's link."""
         raise NotImplementedError
 
+    def posts(self, series: Series) -> FrozenSet[str]:
+        """Only for a site where one novel has several links that do not name each other: the
+        sids of its list. An entry of the library that has at least half of the shorter list is
+        this novel (novels/run.py _known), and `join` is asked for it. Empty: the id decides."""
+        return frozenset()
+
+    def join(self, series: Series, url: str, net: Net) -> Series:
+        """`series` as the entry that is stored with the link `url`: with that one's id, and
+        with what either of the two links leads to."""
+        raise NotImplementedError
+
+    def vet(self, series: Series, saved: Optional[str], net: Net) -> None:
+        """Takes out of series.editions what cannot be used, where only a look at its texts
+        shows that. Called before a translation is chosen, and not for a run that goes on with
+        the `saved` one, so an update check costs nothing here. That one is never taken out:
+        its book would stop being updated."""
+
     def units(self, series: Series, edition: str, net: Net) -> List[dict]:
-        """The whole list in the site's reading order. Each row has exactly: sid (the
-        site's own permanent id), label (what the reader sees), volume ("" when the unit
-        is a chapter), state ("open" | "locked"). Every field is stored, so one that
-        changes by itself would rewrite the book on each run. Raises SourceError rather
-        than returning a list that may be cut short."""
+        """The whole list in the site's reading order. Each row has: sid (the site's own
+        permanent id), label (what the reader sees), volume (the name of the volume that the
+        row IS, "" when it is a chapter), state ("open" | "locked"), and only for a chapter
+        that the site puts into a volume within (that volume's name, "Volume 3"): its book
+        then grows chapter by chapter. Never both, and never an empty within. Every field but
+        the state is stored, so one that changes by itself would rewrite the book on each run.
+        Where the site renames a volume, the engine keeps the book (novels/run.py _volumes).
+        Raises SourceError rather than returning a list that may be cut short."""
         raise NotImplementedError
 
     def facts(self, series: Series, edition: str) -> Dict[str, Any]:

@@ -18,7 +18,7 @@ import { AlertTriangle, Download, Loader2 } from "lucide-react";
 import { Badge, Button, Checkbox } from "@/components/ui/primitives";
 import { Dialog } from "@/components/ui/overlay";
 import { cn } from "@/lib/utils";
-import { askable, count, filesText, listNotes, listPlan, novelFiles, novelRecipe, offered } from "@/lib/novel";
+import { askable, count, filesFor, filesText, growing, listNotes, listPlan, novelFiles, novelRecipe, offered, rowsOf } from "@/lib/novel";
 import ListError from "./ListError";
 import NovelFiles from "./NovelFiles";
 import UnitPicker, { AskHint } from "./UnitPicker";
@@ -56,7 +56,8 @@ export default function NovelDialog({ url, title, settings, onClose, onQueue, on
   const units = useMemo(() => listing?.units || [], [listing]);
   const can = useMemo(() => units.filter(offered), [units]);
   const ask = useMemo(() => units.filter(askable).length, [units]);
-  const form = listing?.form;
+  const rows = rowsOf(listing);
+  const last = growing(units);
   const shown = edition ?? listing?.edition;
   const other = !!listing && listing.saved_edition != null && listing.saved_edition !== shown;
   const fixed = other && listing.fixed === "text";
@@ -66,7 +67,7 @@ export default function NovelDialog({ url, title, settings, onClose, onQueue, on
   // The layout is settled once a book has text; before that, an earlier run's choice is
   // only where the choosing starts.
   const saved = !!listing?.files && listing.fixed === "text";
-  const files = chosenFiles ?? { ...novelFiles(settings), ...listing?.files };
+  const files = filesFor(chosenFiles ?? { ...novelFiles(settings), ...listing?.files }, rows);
   const plan = listPlan(listing, off, on);
   const notes = listNotes(listing);
   const waiting = units.filter((u) => u.is === "waiting").length;
@@ -120,9 +121,9 @@ export default function NovelDialog({ url, title, settings, onClose, onQueue, on
               : status !== "ready"
               ? "Download"
               : plan.finish
-              ? waiting > 0 ? `Put ${count(waiting, form)} in the book` : "Finish the book"
+              ? waiting > 0 ? `Put ${count(waiting, rows)} in the book` : "Finish the book"
               : plan.count > 0
-              ? `Download ${count(plan.count, form)}`
+              ? `Download ${count(plan.count, rows)}`
               : can.length > 0 || ask > 0 ? "Nothing ticked" : "Nothing to download"}
           </Button>
         </div>
@@ -186,7 +187,7 @@ export default function NovelDialog({ url, title, settings, onClose, onQueue, on
                     </span>
                   </span>
                   <span className="shrink-0 text-right font-mono tabular-nums text-muted-foreground">
-                    {count(e.count, form)}
+                    {count(e.count, rows)}
                     {e.locked > 0 && <span className="block text-[11px]">{e.locked.toLocaleString("en-US")} locked</span>}
                   </span>
                 </button>
@@ -217,15 +218,15 @@ export default function NovelDialog({ url, title, settings, onClose, onQueue, on
           <section>
             <Head>Files</Head>
             {saved ? (
-              <p className="text-xs text-muted-foreground">{filesText(listing.files, form)}. Change it on the novel's page in the Library.</p>
+              <p className="text-xs text-muted-foreground">{filesText(listing.files, rows)}. Change it on the novel's page in the Library.</p>
             ) : (
-              <NovelFiles value={files} form={form} onChange={setFiles} idPrefix="novel-dialog" />
+              <NovelFiles value={files} rows={rows} onChange={setFiles} idPrefix="novel-dialog" />
             )}
           </section>
 
           <section>
             <div className="mb-1.5 flex items-center justify-between gap-2">
-              <Head flush>{form === "light_novel" ? "Volumes" : "Chapters"}</Head>
+              <Head flush>{rows === "volumes" ? "Volumes" : "Chapters"}</Head>
               {can.length + ask > 0 && !unread && (
                 <Button type="button" variant="ghost" size="sm" className="h-7 text-xs" aria-expanded={picking} onClick={() => setPicking(!picking)}>
                   {picking ? "Hide the list" : "Choose…"}
@@ -237,10 +238,11 @@ export default function NovelDialog({ url, title, settings, onClose, onQueue, on
                 notes.none && plan.count === 0
                   ? notes.none
                   : extra
-                  ? `${count(plan.count, form)} chosen`
+                  ? `${count(plan.count, rows)} chosen`
                   : plan.count === can.length
-                  ? `All ${count(can.length, form, listing.held > 0 ? "missing" : "")}`
-                  : `${plan.count.toLocaleString("en-US")} of ${count(can.length, form)}`,
+                  ? `All ${count(can.length, rows, listing.held > 0 ? "missing" : "")}`
+                  : `${plan.count.toLocaleString("en-US")} of ${count(can.length, rows)}`,
+                last,
                 listing.held > 0 && `${listing.held.toLocaleString("en-US")} in your book`,
                 waiting > 0 && `${waiting.toLocaleString("en-US")} downloaded, not in a book yet`,
                 ...notes.facts,

@@ -1,0 +1,37 @@
+{
+ "chapter": {
+  "id": 3002,
+  "series_id": 911,
+  "index": "2.0",
+  "chapter_name": "Chapter 2 ",
+  "chapter_title": "Episode 1: Rust (1)",
+  "chapter_thumbnail": null,
+  "chapter_slug": "chapter-2",
+  "chapter_type": "Novel",
+  "created_at": "2026-12-01T13:05:00.060Z",
+  "updated_at": "2026-12-01T13:05:00.060Z",
+  "public": true,
+  "season_id": null,
+  "chapter_data": null,
+  "chapter_unique_id": null,
+  "price": 0,
+  "storage": "local",
+  "release_date": null,
+  "who_bought": [],
+  "chapter_content": "<p>WeTried Translations</p><p>Translator/Editor: Cogwheel</p><p>Discord: <a href=\"https://dsc.gg/wetried\" rel=\"noopener noreferrer nofollow\" target=\"_blank\"><span>https://dsc.gg/wetried</span></a></p><p>◈ The Clockmaker Who Counts Backwards</p><p>First Arc, In Which It Rains</p><p>Chapter 2</p><p>──────</p><p>The rain began at six and ended at five.</p><p>Nobody in the street found that odd.</p><p><br /></p><div><hr /></div><p>Footnotes:&nbsp;</p><p><span>Join our discord at </span><a href=\"https://dsc.gg/wetried\" rel=\"noopener noreferrer nofollow\" target=\"_blank\"><span>https://dsc.gg/wetried</span></a></p><p><br /><br /></p>",
+  "series": {
+   "id": 911,
+   "series_slug": "the-clockmaker-who-counts-backwards",
+   "title": "The Clockmaker Who Counts Backwards",
+   "thumbnail": "https://media.reaperscans.net/file/7BSHk1m/cover911.png",
+   "meta": {}
+  },
+  "chapters_to_be_freed": [],
+  "excerpt": "",
+  "meta": {
+   "continuation": null
+  }
+ },
+ "previous_chapter": null,
+ "next_chapter": null
+}

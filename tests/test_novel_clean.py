@@ -151,7 +151,7 @@ def test_a_mark_behind_a_sentence_is_cut_off_with_the_words_that_lead_to_it(befo
     FREE, bold("freewebnovel.com"), "Panda Novel", "chichipeph.com", "This chapter is updat\U0001d4eed by fre\u0113webnovel.com.",
     "The \U0001d62eost uptodat\U0001d452 novels are published on " + bold("freewebnovel.com"), "Thank you for reading on ReadNovelFull.com",
     "[Read this ad-free at the translator\u2019s site at infinitenoveltranslations.net]", "\u0110\u1ecdc t\u1ea1i sangtacviet.tk",
-    "\u261e We are moving novelbuddy.com to Libread.org, Please visit libread.org for more chapters! \u261c", "(End of this chapter)",
+    "\u261e We are moving novelbuddy.com to Libread.org, Please visit libread.org for more chapters! \u261c", "(End of this chapter)", "(End of chapter)", "The end of the chapter.",
     "Tip: You can use left, right, A and D keyboard keys to browse between chapters.",
     "Feilu reminds you: three things to read \u2013 favorites, recommendations"])
 def test_a_paragraph_that_is_only_a_mark_goes_wherever_it_stands(line):
@@ -242,3 +242,11 @@ def test_a_row_of_a_volume_is_cleaned_like_a_chapter():
     assert all(blocks == STORY[:20] and removed == [["title", f"Chapter {n}"], ["promo", promo]] for n, (blocks, removed) in enumerate(rows, 1))
     joined = [b for n in (1, 2) for b in [p(f"Chapter {n}"), *STORY[:20], p(promo)]]
     assert len(clean.clean(joined, "Volume 1", volume=True)[0]) == len(joined) - 1, "in one piece the middle is not seen"
+
+
+def test_footnotes_do_not_hide_the_end_of_the_text():
+    text = [["p", "", f"Sentence {n} of the story.", []] for n in range(20)]
+    promo = ["p", "", "Support us at patreon.com/abc to read ahead.", []]
+    notes = [["p", "footnote", f"[{n}] Read more on this in a book.", []] for n in range(1, 9)]
+    kept, removed, _flags = clean.clean([*text, promo, *notes], "")
+    assert kept == [*text, *notes] and [t for _rule, t in removed] == [promo[2]]

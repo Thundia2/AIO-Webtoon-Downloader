@@ -1,0 +1,159 @@
+{
+ "novel_id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+ "novel_title": "Lamp and Fox",
+ "novel_slug": "lamp-and-fox",
+ "source_id": "6103",
+ "source_name": "LNCrawler",
+ "source_slug": "lncrawler",
+ "is_dmca": false,
+ "count": 13,
+ "total_pages": 1,
+ "current_page": 1,
+ "has_volumes": true,
+ "chapters": [
+  {
+   "id": 90001,
+   "chapter_id": 1,
+   "title": "Cover",
+   "display_title": "1. Cover",
+   "url": "local://Lamp and Fox - Fanbook 01 [Yen Press][Kobo].epub/Text/cover.xhtml",
+   "volume": 1,
+   "volume_title": "Lamp and Fox: Fanbook 1",
+   "has_content": true,
+   "has_audio": false
+  },
+  {
+   "id": 90002,
+   "chapter_id": 2,
+   "title": "Letters",
+   "display_title": "2. Letters",
+   "url": "local://Lamp and Fox - Fanbook 01 [Yen Press][Kobo].epub/Text/part0002.xhtml",
+   "volume": 1,
+   "volume_title": "Lamp and Fox: Fanbook 1",
+   "has_content": true,
+   "has_audio": false
+  },
+  {
+   "id": 90003,
+   "chapter_id": 3,
+   "title": "Cover",
+   "display_title": "3. Cover",
+   "url": "local://Lamp and Fox - Volume 01 [Yen Press][Kobo].epub/Text/cover.xhtml",
+   "volume": 2,
+   "volume_title": "Lamp and Fox, Vol. 1",
+   "has_content": true,
+   "has_audio": false
+  },
+  {
+   "id": 90004,
+   "chapter_id": 4,
+   "title": "Title Page",
+   "display_title": "4. Title Page",
+   "url": "local://Lamp and Fox - Volume 01 [Yen Press][Kobo].epub/Text/titlepage.xhtml",
+   "volume": 2,
+   "volume_title": "Lamp and Fox, Vol. 1",
+   "has_content": true,
+   "has_audio": false
+  },
+  {
+   "id": 90005,
+   "chapter_id": 5,
+   "title": "Table of Contents",
+   "display_title": "5. Table of Contents",
+   "url": "local://Lamp and Fox - Volume 01 [Yen Press][Kobo].epub/Text/toc.xhtml",
+   "volume": 2,
+   "volume_title": "Lamp and Fox, Vol. 1",
+   "has_content": true,
+   "has_audio": false
+  },
+  {
+   "id": 90006,
+   "chapter_id": 6,
+   "title": "Prologue",
+   "display_title": "6. Prologue",
+   "url": "local://Lamp and Fox - Volume 01 [Yen Press][Kobo].epub/Text/prologue-a.xhtml",
+   "volume": 2,
+   "volume_title": "Lamp and Fox, Vol. 1",
+   "has_content": true,
+   "has_audio": false
+  },
+  {
+   "id": 90007,
+   "chapter_id": 7,
+   "title": "Chapter  1: The Empty House",
+   "display_title": "7. Chapter  1: The Empty House",
+   "url": "local://Lamp and Fox - Volume 01 [Yen Press][Kobo].epub/Text/chap01.xhtml",
+   "volume": 2,
+   "volume_title": "Lamp and Fox, Vol. 1",
+   "has_content": true,
+   "has_audio": false
+  },
+  {
+   "id": 90008,
+   "chapter_id": 8,
+   "title": "Yen Newsletter",
+   "display_title": "8. Yen Newsletter",
+   "url": "local://Lamp and Fox - Volume 01 [Yen Press][Kobo].epub/Text/newsletterSignup.xhtml",
+   "volume": 2,
+   "volume_title": "Lamp and Fox, Vol. 1",
+   "has_content": true,
+   "has_audio": false
+  },
+  {
+   "id": 90009,
+   "chapter_id": 9,
+   "title": "Table of Contents Page",
+   "display_title": "9. Table of Contents Page",
+   "url": "local://Lamp and Fox - Volume 02 [Yen Press][Kobo].epub/Text/section-0004.html#auto_bookmark_toc_top",
+   "volume": 3,
+   "volume_title": "Lamp and Fox, Vol. 2: Cold Harbor",
+   "has_content": true,
+   "has_audio": false
+  },
+  {
+   "id": 90010,
+   "chapter_id": 10,
+   "title": "Cover",
+   "display_title": "10. Cover",
+   "url": "local://Lamp and Fox - Volume 02 [Yen Press][Kobo].epub/Text/cover.xhtml",
+   "volume": 3,
+   "volume_title": "Lamp and Fox, Vol. 2: Cold Harbor",
+   "has_content": true,
+   "has_audio": false
+  },
+  {
+   "id": 90011,
+   "chapter_id": 11,
+   "title": "Chapter One",
+   "display_title": "11. Chapter One",
+   "url": "local://Lamp and Fox - Volume 02 [Yen Press][Kobo].epub/Text/chap01.xhtml",
+   "volume": 3,
+   "volume_title": "Lamp and Fox, Vol. 2: Cold Harbor",
+   "has_content": true,
+   "has_audio": false
+  },
+  {
+   "id": 90012,
+   "chapter_id": 12,
+   "title": "Lost Page",
+   "display_title": "12. Lost Page",
+   "url": "local://Lamp and Fox - Volume 02 [Yen Press][Kobo].epub/Text/chap02.xhtml",
+   "volume": 3,
+   "volume_title": "Lamp and Fox, Vol. 2: Cold Harbor",
+   "has_content": false,
+   "has_audio": false
+  },
+  {
+   "id": 90013,
+   "chapter_id": 13,
+   "title": "Yen Newsletter",
+   "display_title": "13. Yen Newsletter",
+   "url": "local://Lamp and Fox - Volume 02 [Yen Press][Kobo].epub/Text/newsletterSignup.xhtml",
+   "volume": 3,
+   "volume_title": "Lamp and Fox, Vol. 2: Cold Harbor",
+   "has_content": true,
+   "has_audio": false
+  }
+ ],
+ "source_overview_image_url": null
+}

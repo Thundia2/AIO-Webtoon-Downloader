@@ -1,0 +1,104 @@
+{
+ "meta": {
+  "total": 4,
+  "per_page": 1000,
+  "current_page": 1,
+  "page_name": "page",
+  "last_page": 1,
+  "first_page": 1,
+  "first_page_url": "/?page=1",
+  "last_page_url": "/?page=1",
+  "next_page_url": null,
+  "previous_page_url": null
+ },
+ "data": [
+  {
+   "id": 3001,
+   "chapter_slug": "chapter-1",
+   "chapter_name": "Chapter 1",
+   "chapter_title": "Prologue - Three Ways to Wind a Clock",
+   "series_id": 911,
+   "price": 0,
+   "index": "1.0",
+   "public": true,
+   "chapter_thumbnail": null,
+   "chapter_type": "Novel",
+   "created_at": "2026-12-01T13:05:00.060Z",
+   "updated_at": "2026-12-01T13:05:00.060Z",
+   "series": {
+    "series_slug": "the-clockmaker-who-counts-backwards",
+    "id": 911,
+    "meta": {}
+   },
+   "chapters_to_be_freed": [],
+   "excerpt": null,
+   "meta": {}
+  },
+  {
+   "id": 3009,
+   "chapter_slug": "authors-qa",
+   "chapter_name": "Author's Q&A",
+   "chapter_title": "Author's Q&A (1)",
+   "series_id": 911,
+   "price": 0,
+   "index": "1.5",
+   "public": true,
+   "chapter_thumbnail": null,
+   "chapter_type": "Novel",
+   "created_at": "2026-12-01T13:05:00.060Z",
+   "updated_at": "2026-12-01T13:05:00.060Z",
+   "series": {
+    "series_slug": "the-clockmaker-who-counts-backwards",
+    "id": 911,
+    "meta": {}
+   },
+   "chapters_to_be_freed": [],
+   "excerpt": null,
+   "meta": {}
+  },
+  {
+   "id": 3002,
+   "chapter_slug": "chapter-2",
+   "chapter_name": "Chapter 2 ",
+   "chapter_title": "Episode 1: Rust (1)",
+   "series_id": 911,
+   "price": 0,
+   "index": "2.0",
+   "public": true,
+   "chapter_thumbnail": null,
+   "chapter_type": "Novel",
+   "created_at": "2026-12-01T13:05:00.060Z",
+   "updated_at": "2026-12-01T13:05:00.060Z",
+   "series": {
+    "series_slug": "the-clockmaker-who-counts-backwards",
+    "id": 911,
+    "meta": {}
+   },
+   "chapters_to_be_freed": [],
+   "excerpt": null,
+   "meta": {}
+  },
+  {
+   "id": 3003,
+   "chapter_slug": "chapter-3-4",
+   "chapter_name": "Chapter 3 + 4",
+   "chapter_title": "The Bell ⟨End⟩ + Afterword",
+   "series_id": 911,
+   "price": 0,
+   "index": "3.0",
+   "public": true,
+   "chapter_thumbnail": null,
+   "chapter_type": "Novel",
+   "created_at": "2026-12-01T13:05:00.060Z",
+   "updated_at": "2026-12-01T13:05:00.060Z",
+   "series": {
+    "series_slug": "the-clockmaker-who-counts-backwards",
+    "id": 911,
+    "meta": {}
+   },
+   "chapters_to_be_freed": [],
+   "excerpt": null,
+   "meta": {}
+  }
+ ]
+}

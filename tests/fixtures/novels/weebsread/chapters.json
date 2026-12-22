@@ -1,0 +1,452 @@
+{
+ "version": "1.0",
+ "encoding": "UTF-8",
+ "feed": {
+  "id": {
+   "$t": "tag:blogger.com,1999:blog-1000000000000000001"
+  },
+  "updated": {
+   "$t": "2026-12-19T16:00:00.135+08:00"
+  },
+  "category": [
+   {
+    "term": "chapter"
+   },
+   {
+    "term": "The_Baker_of_Low_Street"
+   },
+   {
+    "term": "The_Lamp_Keepers_Quiet_Harbor"
+   },
+   {
+    "term": "novel"
+   },
+   {
+    "term": "I_m_Told_My_Kettle_Can_Sing"
+   },
+   {
+    "term": "featured"
+   },
+   {
+    "term": "completed"
+   },
+   {
+    "term": "dropped"
+   },
+   {
+    "term": "The_Lamp_Keepers_Quiet_Harbo"
+   }
+  ],
+  "title": {
+   "type": "text",
+   "$t": "WeebsRead - Scanlation"
+  },
+  "link": [
+   {
+    "rel": "next",
+    "type": "application/atom+xml",
+    "href": "https://www.blogger.com/feeds/1000000000000000001/posts/default/-/novel?alt=json&start-index=151&max-results=150"
+   }
+  ],
+  "generator": {
+   "version": "7.00",
+   "uri": "http://www.blogger.com",
+   "$t": "Blogger"
+  },
+  "openSearch$totalResults": {
+   "$t": "8"
+  },
+  "openSearch$startIndex": {
+   "$t": "1"
+  },
+  "openSearch$itemsPerPage": {
+   "$t": "4"
+  },
+  "entry": [
+   {
+    "id": {
+     "$t": "tag:blogger.com,1999:blog-1000000000000000001.post-5008"
+    },
+    "published": {
+     "$t": "2026-03-09T08:00:00.000+08:00"
+    },
+    "updated": {
+     "$t": "2026-03-09T08:00:00.000+08:00"
+    },
+    "category": [
+     {
+      "scheme": "http://www.blogger.com/atom/ns#",
+      "term": "chapter"
+     },
+     {
+      "scheme": "http://www.blogger.com/atom/ns#",
+      "term": "The_Lamp_Keepers_Quiet_Harbor"
+     }
+    ],
+    "title": {
+     "type": "text",
+     "$t": "The Lamp Keepers Quiet Harbor - Chapter 8"
+    },
+    "link": [
+     {
+      "rel": "replies",
+      "type": "text/html",
+      "href": "https://www.weebsread.com/2026/03/the-lamp-keepers-quiet-harbor-chapter-8_8.html#comment-form",
+      "title": "0 Comments"
+     },
+     {
+      "rel": "self",
+      "type": "application/atom+xml",
+      "href": "https://www.blogger.com/feeds/1000000000000000001/posts/default/5008"
+     },
+     {
+      "rel": "alternate",
+      "type": "text/html",
+      "href": "https://www.weebsread.com/2026/03/the-lamp-keepers-quiet-harbor-chapter-8_8.html",
+      "title": "The Lamp Keepers Quiet Harbor - Chapter 8"
+     }
+    ],
+    "summary": {
+     "type": "text",
+     "$t": "Translation by: Weebsread👹\n​\nChapter 8: The Bell Again!\n​\nIt rang twice."
+    }
+   },
+   {
+    "id": {
+     "$t": "tag:blogger.com,1999:blog-1000000000000000001.post-5003"
+    },
+    "published": {
+     "$t": "2026-03-08T19:59:29.000+08:00"
+    },
+    "updated": {
+     "$t": "2026-03-08T19:59:29.000+08:00"
+    },
+    "category": [
+     {
+      "scheme": "http://www.blogger.com/atom/ns#",
+      "term": "chapter"
+     },
+     {
+      "scheme": "http://www.blogger.com/atom/ns#",
+      "term": "The_Lamp_Keepers_Quiet_Harbor"
+     }
+    ],
+    "title": {
+     "type": "text",
+     "$t": "The Lamp Keepers Quiet Harbor - Chapter 3"
+    },
+    "link": [
+     {
+      "rel": "replies",
+      "type": "text/html",
+      "href": "https://www.weebsread.com/2026/03/the-lamp-keepers-quiet-harbor-chapter-3_3.html#comment-form",
+      "title": "0 Comments"
+     },
+     {
+      "rel": "self",
+      "type": "application/atom+xml",
+      "href": "https://www.blogger.com/feeds/1000000000000000001/posts/default/5003"
+     },
+     {
+      "rel": "alternate",
+      "type": "text/html",
+      "href": "https://www.weebsread.com/2026/03/the-lamp-keepers-quiet-harbor-chapter-3_3.html",
+      "title": "The Lamp Keepers Quiet Harbor - Chapter 3"
+     }
+    ],
+    "summary": {
+     "type": "text",
+     "$t": "&nbsp;Chapter 3: Fog…Translation by: Weebsread👹The fog came in from the sea, as it did each year."
+    }
+   },
+   {
+    "id": {
+     "$t": "tag:blogger.com,1999:blog-1000000000000000001.post-5007"
+    },
+    "published": {
+     "$t": "2026-03-07T08:00:00.000+08:00"
+    },
+    "updated": {
+     "$t": "2026-03-07T08:00:00.000+08:00"
+    },
+    "category": [
+     {
+      "scheme": "http://www.blogger.com/atom/ns#",
+      "term": "chapter"
+     },
+     {
+      "scheme": "http://www.blogger.com/atom/ns#",
+      "term": "The_Lamp_Keepers_Quiet_Harbor"
+     }
+    ],
+    "title": {
+     "type": "text",
+     "$t": "The Lamp Keepers Quiet Harbor - Chapter 7"
+    },
+    "link": [
+     {
+      "rel": "replies",
+      "type": "text/html",
+      "href": "https://www.weebsread.com/2026/03/the-lamp-keepers-quiet-harbor-chapter-7_7.html#comment-form",
+      "title": "0 Comments"
+     },
+     {
+      "rel": "self",
+      "type": "application/atom+xml",
+      "href": "https://www.blogger.com/feeds/1000000000000000001/posts/default/5007"
+     },
+     {
+      "rel": "alternate",
+      "type": "text/html",
+      "href": "https://www.weebsread.com/2026/03/the-lamp-keepers-quiet-harbor-chapter-7_7.html",
+      "title": "The Lamp Keepers Quiet Harbor - Chapter 7"
+     }
+    ],
+    "summary": {
+     "type": "text",
+     "$t": "Episode 7. A Visitor\n​\nTranslation by : Noir || Part of Weebsread👹 \n​\nSomebody knocked."
+    }
+   },
+   {
+    "id": {
+     "$t": "tag:blogger.com,1999:blog-1000000000000000001.post-5006"
+    },
+    "published": {
+     "$t": "2026-03-06T08:00:00.000+08:00"
+    },
+    "updated": {
+     "$t": "2026-03-06T08:00:00.000+08:00"
+    },
+    "category": [
+     {
+      "scheme": "http://www.blogger.com/atom/ns#",
+      "term": "chapter"
+     },
+     {
+      "scheme": "http://www.blogger.com/atom/ns#",
+      "term": "The_Lamp_Keepers_Quiet_Harbor"
+     }
+    ],
+    "title": {
+     "type": "text",
+     "$t": "The Lamp Keepers Quiet Harbor - Chapter 6"
+    },
+    "link": [
+     {
+      "rel": "replies",
+      "type": "text/html",
+      "href": "https://www.weebsread.com/2026/03/the-lamp-keepers-quiet-harbor-chapter-6_6.html#comment-form",
+      "title": "0 Comments"
+     },
+     {
+      "rel": "self",
+      "type": "application/atom+xml",
+      "href": "https://www.blogger.com/feeds/1000000000000000001/posts/default/5006"
+     },
+     {
+      "rel": "alternate",
+      "type": "text/html",
+      "href": "https://www.weebsread.com/2026/03/the-lamp-keepers-quiet-harbor-chapter-6_6.html",
+      "title": "The Lamp Keepers Quiet Harbor - Chapter 6"
+     }
+    ],
+    "summary": {
+     "type": "text",
+     "$t": "Chapter 6: Going Live – Author’s Note\n​\nThe author thanks everybody for reading this far."
+    }
+   },
+   {
+    "id": {
+     "$t": "tag:blogger.com,1999:blog-1000000000000000001.post-5004"
+    },
+    "published": {
+     "$t": "2026-03-05T08:00:00.000+08:00"
+    },
+    "updated": {
+     "$t": "2026-03-05T08:00:00.000+08:00"
+    },
+    "category": [
+     {
+      "scheme": "http://www.blogger.com/atom/ns#",
+      "term": "chapter"
+     },
+     {
+      "scheme": "http://www.blogger.com/atom/ns#",
+      "term": "The_Lamp_Keepers_Quiet_Harbor"
+     }
+    ],
+    "title": {
+     "type": "text",
+     "$t": "The Lamp Keepers Quiet Harbor - Chapter 4"
+    },
+    "link": [
+     {
+      "rel": "replies",
+      "type": "text/html",
+      "href": "https://www.weebsread.com/2026/03/the-lamp-keepers-quiet-harbor-chapter-4_4.html#comment-form",
+      "title": "0 Comments"
+     },
+     {
+      "rel": "self",
+      "type": "application/atom+xml",
+      "href": "https://www.blogger.com/feeds/1000000000000000001/posts/default/5004"
+     },
+     {
+      "rel": "alternate",
+      "type": "text/html",
+      "href": "https://www.weebsread.com/2026/03/the-lamp-keepers-quiet-harbor-chapter-4_4.html",
+      "title": "The Lamp Keepers Quiet Harbor - Chapter 4"
+     }
+    ],
+    "summary": {
+     "type": "text",
+     "$t": "Chapter 5 – The Second Lamp: Lit\n​\nTranslation by: Weebsread👹\n​\nNobody had asked for it."
+    }
+   },
+   {
+    "id": {
+     "$t": "tag:blogger.com,1999:blog-1000000000000000001.post-9002"
+    },
+    "published": {
+     "$t": "2026-03-04T08:00:00.000+08:00"
+    },
+    "updated": {
+     "$t": "2026-03-04T08:00:00.000+08:00"
+    },
+    "category": [
+     {
+      "scheme": "http://www.blogger.com/atom/ns#",
+      "term": "chapter"
+     },
+     {
+      "scheme": "http://www.blogger.com/atom/ns#",
+      "term": "The_Lamp_Keepers_Quiet_Harbor"
+     }
+    ],
+    "title": {
+     "type": "text",
+     "$t": "The Lamp Keepers Quiet Harbor - Chapter 2"
+    },
+    "link": [
+     {
+      "rel": "replies",
+      "type": "text/html",
+      "href": "https://www.weebsread.com/2026/03/the-lamp-keepers-quiet-harbor-chapter-2_2.html#comment-form",
+      "title": "0 Comments"
+     },
+     {
+      "rel": "self",
+      "type": "application/atom+xml",
+      "href": "https://www.blogger.com/feeds/1000000000000000001/posts/default/9002"
+     },
+     {
+      "rel": "alternate",
+      "type": "text/html",
+      "href": "https://www.weebsread.com/2026/03/the-lamp-keepers-quiet-harbor-chapter-2_2.html",
+      "title": "The Lamp Keepers Quiet Harbor - Chapter 2"
+     }
+    ],
+    "summary": {
+     "type": "text",
+     "$t": "Chapter 2: Oil and Rope\n​\nTranslation by: Weebsread👹\n​\nThe rope was wet, and the oil was nearly gone by then."
+    }
+   },
+   {
+    "id": {
+     "$t": "tag:blogger.com,1999:blog-1000000000000000001.post-5002"
+    },
+    "published": {
+     "$t": "2026-03-02T08:00:00.000+08:00"
+    },
+    "updated": {
+     "$t": "2026-03-02T08:00:00.000+08:00"
+    },
+    "category": [
+     {
+      "scheme": "http://www.blogger.com/atom/ns#",
+      "term": "chapter"
+     },
+     {
+      "scheme": "http://www.blogger.com/atom/ns#",
+      "term": "The_Lamp_Keepers_Quiet_Harbor"
+     }
+    ],
+    "title": {
+     "type": "text",
+     "$t": "The Lamp Keepers Quiet Harbor - Chapter 02"
+    },
+    "link": [
+     {
+      "rel": "replies",
+      "type": "text/html",
+      "href": "https://www.weebsread.com/2026/03/the-lamp-keepers-quiet-harbor-chapter-02_2.html#comment-form",
+      "title": "0 Comments"
+     },
+     {
+      "rel": "self",
+      "type": "application/atom+xml",
+      "href": "https://www.blogger.com/feeds/1000000000000000001/posts/default/5002"
+     },
+     {
+      "rel": "alternate",
+      "type": "text/html",
+      "href": "https://www.weebsread.com/2026/03/the-lamp-keepers-quiet-harbor-chapter-02_2.html",
+      "title": "The Lamp Keepers Quiet Harbor - Chapter 02"
+     }
+    ],
+    "summary": {
+     "type": "text",
+     "$t": "Chapter 2: Oil and RopeTranslation by: Weebsread👹The rope was wet, and the oil was nearly gone by then."
+    }
+   },
+   {
+    "id": {
+     "$t": "tag:blogger.com,1999:blog-1000000000000000001.post-5001"
+    },
+    "published": {
+     "$t": "2026-03-01T08:00:00.000+08:00"
+    },
+    "updated": {
+     "$t": "2026-03-01T08:00:00.000+08:00"
+    },
+    "category": [
+     {
+      "scheme": "http://www.blogger.com/atom/ns#",
+      "term": "chapter"
+     },
+     {
+      "scheme": "http://www.blogger.com/atom/ns#",
+      "term": "The_Lamp_Keepers_Quiet_Harbor"
+     }
+    ],
+    "title": {
+     "type": "text",
+     "$t": "The Lamp Keepers Quiet Harbor - Chapter 1"
+    },
+    "link": [
+     {
+      "rel": "replies",
+      "type": "text/html",
+      "href": "https://www.weebsread.com/2026/03/the-lamp-keepers-quiet-harbor-chapter-1_1.html#comment-form",
+      "title": "0 Comments"
+     },
+     {
+      "rel": "self",
+      "type": "application/atom+xml",
+      "href": "https://www.blogger.com/feeds/1000000000000000001/posts/default/5001"
+     },
+     {
+      "rel": "alternate",
+      "type": "text/html",
+      "href": "https://www.weebsread.com/2026/03/the-lamp-keepers-quiet-harbor-chapter-1_1.html",
+      "title": "The Lamp Keepers Quiet Harbor - Chapter 1"
+     }
+    ],
+    "summary": {
+     "type": "text",
+     "$t": "Chapter 1: “Is Anybody There?”Translation by: Weebsread👹The keeper called into the dark."
+    }
+   }
+  ]
+ }
+}

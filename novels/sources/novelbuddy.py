@@ -17,7 +17,7 @@ Facts that cost something to get wrong:
 - `word_count` is exact once tags, named and decimal entities count as spaces (_counted):
   "don&apos;t" is two words.
 - No field says web or light novel, and "(LN)" titles are split into chapters like any
-  other. A few titles have whole volumes as rows (_whole_volumes).
+  other. A few titles have whole volumes as rows (whole_volumes).
 - Nothing is locked here, and no text but those of such volumes has had a picture, from
   another host.
 """
@@ -35,7 +35,7 @@ from novels.sources import LIGHT, UNKNOWN, BadBody, Edition, Empty, Net, Page, S
 _SITE = "https://novelbuddy.me"
 _API = "https://api.novelbuddy.me"
 _ID = re.compile(r"[A-Za-z0-9]+")
-_MTL = re.compile(r"MTL\b[\s-]*(?=.)")  # always in the name; `is_mtl` is in search results only
+MTL = re.compile(r"MTL\b[\s-]*(?=.)")  # always in the name; `is_mtl` is in search results only
 _VOLUME = re.compile(r"vol(?:ume)?\.?\s*(\d+(?:\.\d+)?)", re.I)
 
 
@@ -49,7 +49,7 @@ def _names(value: Any) -> List[str]:
     return list(dict.fromkeys(filter(None, (_name(x.get("name")) for x in value or [] if isinstance(x, dict)))))
 
 
-def _whole_volumes(labels: List[str]) -> bool:
+def whole_volumes(labels: List[str]) -> bool:
     """The rows are volumes: nearly all begin with "Volume N", and N moves on from row to
     row. Where a volume is split into chapters, N repeats."""
     numbers = [m[1] for m in map(_VOLUME.match, labels) if m]
@@ -101,10 +101,10 @@ class NovelBuddy(Source):
             raise SourceError(f"novelbuddy.me returned only {len(rows)} of {said} chapters")
         title, labels = _name(t["name"]), [label for _i, label in rows]
         return Series(
-            id=sid, title=title, url=f"{_SITE}/titles/{sid}", form=LIGHT if _whole_volumes(labels) else UNKNOWN,
+            id=sid, title=title, url=f"{_SITE}/titles/{sid}", form=LIGHT if whole_volumes(labels) else UNKNOWN,
             authors=_names(t.get("authors")), description=markup.html_text(str(t.get("summary") or "")), tags=_names(t.get("genres")),
             status=t.get("status"), cover=t.get("cover") or None,
-            editions=[Edition("", "Novel Buddy", len(rows), ai=bool(_MTL.match(title)), first=labels[0], last=labels[-1])] if rows else [],
+            editions=[Edition("", "Novel Buddy", len(rows), ai=bool(MTL.match(title)), first=labels[0], last=labels[-1])] if rows else [],
             extra={"rows": rows})
 
     def units(self, series: Series, edition: str, net: Net) -> List[dict]:
@@ -130,7 +130,7 @@ class NovelBuddy(Source):
             title, count = _name(t.get("name")), (t.get("stats") or {}).get("chapters_count")
             if not t.get("id") or not title or count == 0:
                 continue
-            m = _MTL.match(title)
+            m = MTL.match(title)
             out.append(Hit(
                 site=self.site, url=f"{_SITE}/titles/{t['id']}", title=title[m.end():] if m else title,
                 count=count if isinstance(count, int) else None, ai=bool(m or t.get("is_mtl")),

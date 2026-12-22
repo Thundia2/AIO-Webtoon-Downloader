@@ -30,7 +30,7 @@ import {
 } from "lucide-react";
 import { cn, chapterSpec, getInitials, naturalCompare } from "@/lib/utils";
 import { libraryRecipe } from "@/lib/queueRecipe";
-import { count, isNovelEntry, isVolumes, localRecipe, novelRecipe } from "@/lib/novel";
+import { count, isLight, isNovelEntry, localRecipe, novelRecipe, rowsOf } from "@/lib/novel";
 import NovelUpdates from "./novels/NovelUpdates";
 import { KOMIKKU_VOLUMES_MESSAGE } from "@/lib/downloadArgs";
 import { useSiteCapabilities, volumesSupportedForSite } from "@/lib/siteCapabilities";
@@ -102,11 +102,11 @@ const SORT_OPTIONS = [
 //   type   → novelType() below                Comic | Novel | Light novel
 const FACET_KEYS = ["type", "genres", "tags", "status", "sites"];
 
-// "Light novel" for a site that lists volumes, "Novel" for one that lists chapters;
-// null for a comic.
+// "Light novel" where the site's list is one, by volumes or by the chapters in them, else
+// "Novel"; null for a comic.
 function novelType(entry) {
   if (!isNovelEntry(entry)) return null;
-  return isVolumes(entry.seriesMeta?.novel?.form) ? "Light novel" : "Novel";
+  return isLight(entry.seriesMeta?.novel?.form) ? "Light novel" : "Novel";
 }
 
 function makeEmptyFilters() {
@@ -469,7 +469,7 @@ function MangaCard({ entry, newCount, onClick, onShowDuplicate, syncChip }) {
           <span>{entry.noBook ? "No book yet" : formatSize(entry.totalSize)}</span>
           {!entry.noBook && <span>&middot;</span>}
           {entry.noBook ? null : novel ? (
-            <span>{count(entry.seriesMeta?.novel?.units, entry.seriesMeta?.novel?.form)}</span>
+            <span>{count(entry.seriesMeta?.novel?.units, rowsOf(entry.seriesMeta?.novel))}</span>
           ) : entry.isImageOnly ? (
             <span>{entry.imageCount} image{entry.imageCount !== 1 ? "s" : ""}</span>
           ) : (
@@ -1630,7 +1630,7 @@ function DetailView({
               {meta?.chapters_downloaded?.length > 0 && (
                 <div>{meta.chapters_downloaded.length} chapters</div>
               )}
-              {novel && meta?.novel?.units > 0 && <div>{count(meta.novel.units, meta.novel.form)}</div>}
+              {novel && meta?.novel?.units > 0 && <div>{count(meta.novel.units, rowsOf(meta.novel))}</div>}
               {entry.volumeCount > 0 && (
                 <div>{entry.volumeCount} volume{entry.volumeCount === 1 ? "" : "s"}</div>
               )}

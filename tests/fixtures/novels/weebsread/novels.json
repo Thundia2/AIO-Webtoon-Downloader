@@ -1,0 +1,224 @@
+{
+ "version": "1.0",
+ "encoding": "UTF-8",
+ "feed": {
+  "id": {
+   "$t": "tag:blogger.com,1999:blog-1000000000000000001"
+  },
+  "updated": {
+   "$t": "2026-12-19T16:00:00.135+08:00"
+  },
+  "category": [
+   {
+    "term": "chapter"
+   },
+   {
+    "term": "The_Baker_of_Low_Street"
+   },
+   {
+    "term": "The_Lamp_Keepers_Quiet_Harbor"
+   },
+   {
+    "term": "novel"
+   },
+   {
+    "term": "I_m_Told_My_Kettle_Can_Sing"
+   },
+   {
+    "term": "featured"
+   },
+   {
+    "term": "completed"
+   },
+   {
+    "term": "dropped"
+   },
+   {
+    "term": "The_Lamp_Keepers_Quiet_Harbo"
+   }
+  ],
+  "title": {
+   "type": "text",
+   "$t": "WeebsRead - Scanlation"
+  },
+  "link": [
+   {
+    "rel": "next",
+    "type": "application/atom+xml",
+    "href": "https://www.blogger.com/feeds/1000000000000000001/posts/default/-/novel?alt=json&start-index=151&max-results=150"
+   }
+  ],
+  "generator": {
+   "version": "7.00",
+   "uri": "http://www.blogger.com",
+   "$t": "Blogger"
+  },
+  "openSearch$totalResults": {
+   "$t": "3"
+  },
+  "openSearch$startIndex": {
+   "$t": "1"
+  },
+  "openSearch$itemsPerPage": {
+   "$t": "150"
+  },
+  "entry": [
+   {
+    "id": {
+     "$t": "tag:blogger.com,1999:blog-1000000000000000001.post-9300000000000000003"
+    },
+    "published": {
+     "$t": "2026-12-03T06:55:36.061+08:00"
+    },
+    "updated": {
+     "$t": "2026-12-03T06:55:36.061+08:00"
+    },
+    "category": [
+     {
+      "scheme": "http://www.blogger.com/atom/ns#",
+      "term": "featured"
+     },
+     {
+      "scheme": "http://www.blogger.com/atom/ns#",
+      "term": "novel"
+     },
+     {
+      "scheme": "http://www.blogger.com/atom/ns#",
+      "term": "I_m_Told_My_Kettle_Can_Sing"
+     }
+    ],
+    "title": {
+     "type": "text",
+     "$t": "Im Told, My Kettle Can Sing"
+    },
+    "link": [
+     {
+      "rel": "replies",
+      "type": "text/html",
+      "href": "https://www.weebsread.com/2026/12/im-told-my-kettle-can-sing.html#comment-form",
+      "title": "0 Comments"
+     },
+     {
+      "rel": "self",
+      "type": "application/atom+xml",
+      "href": "https://www.blogger.com/feeds/1000000000000000001/posts/default/9300000000000000003"
+     },
+     {
+      "rel": "alternate",
+      "type": "text/html",
+      "href": "https://www.weebsread.com/2026/12/im-told-my-kettle-can-sing.html",
+      "title": "Im Told, My Kettle Can Sing"
+     }
+    ],
+    "content": {
+     "type": "html",
+     "$t": "<!--Hidden Text-->\n<div class=\"screen-reader-only\">\n    <p>By a lamp and a bell the harbor is described for search engines.</p>\n</div>\n<section class=\"hero-gradient-chapter py-12\">\n    <img alt=\"Im Told, My Kettle Can Sing Novel Cover\" class=\"w-64 h-80\" src=\"https://blogger.googleusercontent.com/img/b/R29vZ2xl/made-up/s1150/kettle.png\" />\n    <div class=\"md:col-span-2 hero-content\">\n        <h1 class=\"text-3xl font-bold\">Im Told, My Kettle Can Sing</h1>\n        <p class=\"text-lg text-gray-300 mb-4\">By <span class=\"text-blue-400 font-semibold\">Unknown</span></p>\n        <span><span id=\"chapterCount\">Loading...</span> Chapters</span>\n        <h3>Genres:</h3>\n        <span class=\"genre-tag px-3 py-1\">Comedy</span>\n    </div>\n    <div class=\"flex justify-between\"><span>Status:</span> <span class=\"text-green-400\">Ongoing</span></div>\n</section>\n<div class=\"tab-content active\" id=\"synopsis\">\n    <h3>Synopsis</h3>\n    <div class=\"prose prose-invert max-w-none\">\n        <p class=\"text-gray-300 mb-4\">A kettle sings.</p>\n    </div>\n</div>\n<div class=\"space-y-3 hidden\" id=\"chapterList\"></div>\n<div class=\"screen-reader-only\" id=\"novel-alt-names-extra\">\n    会唱歌的水壶,\n    I’m Told My Kettle Can Sing\n</div>"
+    }
+   },
+   {
+    "id": {
+     "$t": "tag:blogger.com,1999:blog-1000000000000000001.post-700000000000000001"
+    },
+    "published": {
+     "$t": "2026-02-03T08:00:00.000+08:00"
+    },
+    "updated": {
+     "$t": "2026-02-03T08:00:00.000+08:00"
+    },
+    "category": [
+     {
+      "scheme": "http://www.blogger.com/atom/ns#",
+      "term": "completed"
+     },
+     {
+      "scheme": "http://www.blogger.com/atom/ns#",
+      "term": "The_Lamp_Keepers_Quiet_Harbo"
+     },
+     {
+      "scheme": "http://www.blogger.com/atom/ns#",
+      "term": "novel"
+     }
+    ],
+    "title": {
+     "type": "text",
+     "$t": "The Lamp Keepers Quiet Harbor "
+    },
+    "link": [
+     {
+      "rel": "replies",
+      "type": "text/html",
+      "href": "https://www.weebsread.com/2026/02/the-lamp-keepers-quiet-harbor.html#comment-form",
+      "title": "0 Comments"
+     },
+     {
+      "rel": "self",
+      "type": "application/atom+xml",
+      "href": "https://www.blogger.com/feeds/1000000000000000001/posts/default/700000000000000001"
+     },
+     {
+      "rel": "alternate",
+      "type": "text/html",
+      "href": "https://www.weebsread.com/2026/02/the-lamp-keepers-quiet-harbor.html",
+      "title": "The Lamp Keepers Quiet Harbor "
+     }
+    ],
+    "content": {
+     "type": "html",
+     "$t": "<!--Hidden Text-->\n<div class=\"screen-reader-only\">\n    <p>By a lamp and a bell the harbor is described for search engines.</p>\n</div>\n<section class=\"hero-gradient-chapter py-12\">\n    <img alt=\"The Lamp Keepers Quiet Harbor Novel Cover\" class=\"w-64 h-80\" src=\"https://blogger.googleusercontent.com/img/b/R29vZ2xl/made-up/s1150/lamp%20keeper.png\" />\n    <div class=\"md:col-span-2 hero-content\">\n        <h1 class=\"text-3xl font-bold\">The Lamp Keepers Quiet Harbor</h1>\n        <p class=\"text-lg text-gray-300 mb-4\">By <span class=\"text-blue-400 font-semibold\">Invented Author</span></p>\n        <span><span id=\"chapterCount\">Loading...</span> Chapters</span>\n        <h3>Genres:</h3>\n        <span class=\"genre-tag px-3 py-1\">Slice of Life</span>\n<span class=\"genre-tag px-3 py-1\">Mystery &amp; Fog</span>\n    </div>\n    <div class=\"flex justify-between\"><span>Status:</span> <span class=\"text-green-400\">Ongoing</span></div>\n</section>\n<div class=\"tab-content active\" id=\"synopsis\">\n    <h3>Synopsis</h3>\n    <div class=\"prose prose-invert max-w-none\">\n        <p class=\"text-gray-300 mb-4\"><strong>Also known as: The Quiet Lamp.</strong></p>\n\n<p class=\"text-gray-300 mb-4\">A keeper looks after a lamp &amp; a bell.</p>\n    </div>\n</div>\n<div class=\"space-y-3 hidden\" id=\"chapterList\"></div>\n<div class=\"screen-reader-only\" id=\"novel-alt-names-extra\">\n    安静的港口,\n    点灯人的故事,\n    The Lamp Keeper’s Quiet Harbor, or the Bell,\n    A Beacon for Nobody\n</div>"
+    }
+   },
+   {
+    "id": {
+     "$t": "tag:blogger.com,1999:blog-1000000000000000001.post-8100000000000000002"
+    },
+    "published": {
+     "$t": "2025-06-05T08:00:00.000+08:00"
+    },
+    "updated": {
+     "$t": "2025-06-05T08:00:00.000+08:00"
+    },
+    "category": [
+     {
+      "scheme": "http://www.blogger.com/atom/ns#",
+      "term": "dropped"
+     },
+     {
+      "scheme": "http://www.blogger.com/atom/ns#",
+      "term": "novel"
+     },
+     {
+      "scheme": "http://www.blogger.com/atom/ns#",
+      "term": "The_Baker_of_Low_Street"
+     }
+    ],
+    "title": {
+     "type": "text",
+     "$t": "The Baker of Low Street"
+    },
+    "link": [
+     {
+      "rel": "replies",
+      "type": "text/html",
+      "href": "https://www.weebsread.com/2025/06/the-baker-of-low-street.html#comment-form",
+      "title": "0 Comments"
+     },
+     {
+      "rel": "self",
+      "type": "application/atom+xml",
+      "href": "https://www.blogger.com/feeds/1000000000000000001/posts/default/8100000000000000002"
+     },
+     {
+      "rel": "alternate",
+      "type": "text/html",
+      "href": "https://www.weebsread.com/2025/06/the-baker-of-low-street.html",
+      "title": "The Baker of Low Street"
+     }
+    ],
+    "content": {
+     "type": "html",
+     "$t": "<!--Hidden Text-->\n<div class=\"screen-reader-only\">\n    <p>By a lamp and a bell the harbor is described for search engines.</p>\n</div>\n<section class=\"hero-gradient-chapter py-12\">\n    <img alt=\"The Baker of Low Street Novel Cover\" class=\"w-64 h-80\" src=\"https://blogger.googleusercontent.com/img/b/R29vZ2xl/made-up/s1150/baker.jpg\" />\n    <div class=\"md:col-span-2 hero-content\">\n        <h1 class=\"text-3xl font-bold\">The Baker of Low Street</h1>\n        <p class=\"text-lg text-gray-300 mb-4\">By <span class=\"text-blue-400 font-semibold\">Second Writer</span></p>\n        <span><span id=\"chapterCount\">Loading...</span> Chapters</span>\n        <h3>Genres:</h3>\n        <span class=\"genre-tag px-3 py-1\">Drama</span>\n    </div>\n    <div class=\"flex justify-between\"><span>Status:</span> <span class=\"text-green-400\">Ongoing</span></div>\n</section>\n<div class=\"tab-content active\" id=\"synopsis\">\n    <h3>Synopsis</h3>\n    <div class=\"prose prose-invert max-w-none\">\n        <p class=\"text-gray-300 mb-4\">Bread rises.</p>\n    </div>\n</div>\n<div class=\"space-y-3 hidden\" id=\"chapterList\"></div>\n<div class=\"screen-reader-only\" id=\"novel-alt-names-extra\">\n    低街的面包师\n</div>"
+    }
+   }
+  ]
+ }
+}

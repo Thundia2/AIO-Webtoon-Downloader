@@ -260,6 +260,9 @@ export const DEFAULT_SETTINGS = {
   // How a novel without a layout of its own is cut into files (lib/novel.js; the core's
   // copy: aio_core/recipe.py NOVEL_FILES). Not in `defaults`: those are the comics'.
   novelFiles: { ...NOVEL_FILES },
+  // A search for novels also asks the known Blogspot blogs for new ones. Absent = on
+  // (aio_core/search.py _blogs); SearchTab has the same switch.
+  blogSearch: true,
   // When true, update checks scan actual files on disk instead of
   // trusting .aio_series.json. Saved as a top-level setting.
   useFileBasedChapterCheck: false,
@@ -2458,14 +2461,33 @@ export default function SettingsTab({ settings, settingsLoaded = true, onSave, o
   const renderNovels = () => (
     <div className="space-y-3">
       <p className="text-[11px] text-muted-foreground leading-snug">
-        For novels you have not downloaded yet. A saved novel keeps its own files; change them on its page in the Library. Volumes
-        of light novels are always one book each.
+        For novels you have not downloaded yet. A saved novel keeps its own files; change them on its page in the Library. Where a
+        site lists volumes, each is one book. Where it lists the chapters of volumes, a volume is a book that grows, unless you
+        choose one book per chapter.
       </p>
       <NovelFiles value={novelFiles(local)} onChange={(v) => set("novelFiles", v)} idPrefix="settings-novel" />
       <p className="text-[11px] text-muted-foreground leading-snug">
         Novels are saved as EPUB, whatever the comic format and Komikku settings say. Tsundoku and e-book readers show them;
         Komikku cannot show the text.
       </p>
+    </div>
+  );
+
+  // SearchTab has the same switch (settings.blogSearch).
+  const renderNovelSearch = () => (
+    <div className="flex items-center justify-between gap-3">
+      <div className="flex-1">
+        <Label htmlFor="settings-blog-search" className="text-xs cursor-pointer">Check blogs for new novels</Label>
+        <p className="text-[10px] text-muted-foreground mt-0.5">
+          When you search for novels, asks the known Blogspot blogs for their lists, each at most once a day. Off: only the blog
+          novels built into the app are found. A pasted link works either way.
+        </p>
+      </div>
+      <Switch
+        id="settings-blog-search"
+        checked={local.blogSearch !== false}
+        onCheckedChange={(v) => set("blogSearch", v)}
+      />
     </div>
   );
 
@@ -2920,6 +2942,7 @@ export default function SettingsTab({ settings, settingsLoaded = true, onSave, o
     { group: "output",      title: "Chapter Behavior",              render: renderChapters },
     { group: "output",      title: "Processing Toggles",            render: renderToggles },
     { group: "novels",      title: "Files",                         render: renderNovels },
+    { group: "novels",      title: "Search",                        render: renderNovelSearch },
     ...(hasCap("modernize") ? [{ group: "compression", title: "Modernize (JXL / AVIF)", render: renderModernize }] : []),
     { group: "compression", title: "LINE Webtoon Recompress",       render: renderWebtoon },
     { group: "network",     title: "Resource Limits",               render: renderResourceLimits },

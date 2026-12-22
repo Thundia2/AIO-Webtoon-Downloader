@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import sys
 import threading
+from dataclasses import replace
 
 import pytest
 
@@ -158,12 +159,27 @@ def test_a_machine_translation_is_below_everything():
     assert "most chapters" not in hits[2]["why"] and hits[0]["story"] == hits[2]["story"]
 
 
+def test_a_site_the_user_put_under_others(monkeypatch):
+    real = S.BY_NAME["lnori"]
+    monkeypatch.setattr(S, "BY_NAME", {"good": real, "copy": replace(real, under=("good",)), "low": replace(real, under=("*",))})
+
+    def order(**counts):
+        return [h["site"] for h in look("Story", *(Site(s, hit(s, "Story", n)) for s, n in counts.items()))]
+    assert order(low=90, copy=50, other=20, good=10) == ["other", "good", "copy", "low"]
+    assert order(low=90, copy=50, other=20) == ["copy", "other", "low"], "only lnori's presence puts its copy down"
+    assert order(low=5, copy=3) == ["copy", "low"]
+    assert [h["site"] for h in look("Story", Site("low", hit("low", "Story", 9)), Site("ai", hit("ai", "Story", 99, ai=True)),
+                                    Site("shut", hit("shut", "Story", 5, locked=5)))][0] == "low", "above what has nothing to read, and AI"
+
+
 def test_volumes_are_not_measured_against_chapters():
     hits = look("overlord", Site("a", hit("a", "Overlord (LN)", 173), hit("a", "Overlord [LN]", 137), keeps={"italics"}),
                 Site("b", hit("b", "Overlord", 16, form=LIGHT)))
     assert [h["count"] for h in hits] == [16, 173, 137]
     assert [h["why"] for h in hits] == [["keeps italics and pictures"], ["most chapters", "keeps italics"], ["keeps italics"]]
     assert hits[1]["lacks"] == ["no pictures"]
+    own = look("overlord", Site("a", hit("a", "Overlord", 16, keeps=["italics", "pictures"]), hit("a", "Overlord", 9), keeps={"italics"}))
+    assert [h["lacks"] for h in own] == [[], ["no pictures"]], "a hit can say what its site does not"
 
 
 # -- sample chapters ------------------------------------------------------------------------

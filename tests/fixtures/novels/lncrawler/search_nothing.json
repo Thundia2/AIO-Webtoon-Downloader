@@ -1,0 +1,16 @@
+{
+ "count": 0,
+ "total_pages": 1,
+ "current_page": 1,
+ "results": [],
+ "hidden_adult": 0,
+ "filters": {
+  "statuses": [
+   "Ongoing",
+   "Completed",
+   "Unknown",
+   "On Hiatus",
+   "Cancelled"
+  ]
+ }
+}

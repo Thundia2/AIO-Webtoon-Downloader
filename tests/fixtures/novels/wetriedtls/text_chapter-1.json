@@ -1,0 +1,37 @@
+{
+ "chapter": {
+  "id": 3001,
+  "series_id": 911,
+  "index": "1.0",
+  "chapter_name": "Chapter 1",
+  "chapter_title": "Prologue - Three Ways to Wind a Clock",
+  "chapter_thumbnail": null,
+  "chapter_slug": "chapter-1",
+  "chapter_type": "Novel",
+  "created_at": "2026-12-01T13:05:00.060Z",
+  "updated_at": "2026-12-01T13:05:00.060Z",
+  "public": true,
+  "season_id": null,
+  "chapter_data": null,
+  "chapter_unique_id": null,
+  "price": 0,
+  "storage": "local",
+  "release_date": null,
+  "who_bought": [],
+  "chapter_content": "<p><span><strong>WE TRIED TRANSLATIONS</strong></span></p><p><br /></p><p><span><strong>Translator: Cogwheel</strong></span></p><p></p><p><span><strong>Editor: pend_ulum<br />Discord: </strong></span><a href=\"https://dsc.gg/wetried\" rel=\"noopener noreferrer nofollow\" target=\"_blank\"><span>https://dsc.gg/wetried</span></a></p><p><br /></p><div><hr /></div><p></p><div class=\"image\"><img height=\"auto\" src=\"https://media.reaperscans.net/file/7BSHk1m/page1.png\" width=\"100%\" /></div><br /><p><span><strong>◈ The Clockmaker Who Counts Backwards ◈</strong></span></p><p><br /></p><p><span><strong>Chapter 1: Prologue. Three Ways to Wind a Clock</strong></span></p><p><br /></p><div><hr /></div><p></p><p><span>“Editor: nobody,” the form said.</span></p><p><br /></p><p>A spring cost three coins.<sup class=\"fn-ref\"><a href=\"#fn-1\" id=\"fnref-1\" rel=\"noopener noreferrer nofollow\">1</a></sup> A <em>good</em> one cost nine.<sup class=\"fn-ref\"><a href=\"#fn-2\" id=\"fnref-2\" rel=\"noopener noreferrer nofollow\">2</a></sup></p><p>──────</p><blockquote data-box=\"thread\"><p><span data-fx=\"font\" style=\"font-family: monospace;\">[The bell has been wound.]</span></p></blockquote><p>The shop was quiet again.</p><p><br /><br /></p><section class=\"footnotes\"><ol><li id=\"fn-1\"><span>A coin is worth about one egg.</span> <a href=\"#fnref-1\" class=\"fn-back\" rel=\"noopener noreferrer nofollow\">↩︎</a></li><li id=\"fn-2\"><span>Nine eggs.</span> <a href=\"#fnref-2\" class=\"fn-back\" rel=\"noopener noreferrer nofollow\">↩︎</a></li></ol></section><p><span>Join our discord at </span><a href=\"https://dsc.gg/wetried\" rel=\"noopener noreferrer nofollow\" target=\"_blank\"><span>https://dsc.gg/wetried</span></a></p><p><br /><br /></p>",
+  "series": {
+   "id": 911,
+   "series_slug": "the-clockmaker-who-counts-backwards",
+   "title": "The Clockmaker Who Counts Backwards",
+   "thumbnail": "https://media.reaperscans.net/file/7BSHk1m/cover911.png",
+   "meta": {}
+  },
+  "chapters_to_be_freed": [],
+  "excerpt": "",
+  "meta": {
+   "continuation": null
+  }
+ },
+ "previous_chapter": null,
+ "next_chapter": null
+}

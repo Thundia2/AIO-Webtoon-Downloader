@@ -24,7 +24,7 @@ import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Search, Undo2, X } from "lucide-react";
 import { Badge, Button, Checkbox, Input } from "@/components/ui/primitives";
 import { cn } from "@/lib/utils";
-import { askable, between, chosen, crossable, offered, onlyBetween, unitTag } from "@/lib/novel";
+import { askable, between, chosen, crossable, offered, onlyBetween, unitName, unitTag } from "@/lib/novel";
 
 const ROW = 36; // px; the row's h-9
 const SPARE = 6; // rows kept above and below the view
@@ -60,7 +60,7 @@ export default function UnitPicker({ units, off, onOff, on = NONE, onOn, onCross
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return q ? units.filter((u) => `${u.volume || ""} ${u.label}`.toLowerCase().includes(q)) : units;
+    return q ? units.filter((u) => `${u.volume || u.within || ""} ${u.label}`.toLowerCase().includes(q)) : units;
   }, [units, query]);
   const can = useMemo(() => (onOff ? shown.filter(offered) : []), [shown, onOff]);
   const picked = useMemo(() => chosen(units, off, on).length, [units, off, on]);
@@ -177,13 +177,13 @@ export default function UnitPicker({ units, off, onOff, on = NONE, onOn, onCross
                   {tickable(u) && (
                     <Checkbox
                       checked={ticked(u)}
-                      aria-label={offered(u) || !tag ? u.label : `${u.label}, ${tag.text}`}
+                      aria-label={offered(u) || !tag ? unitName(u) : `${unitName(u)}, ${tag.text}`}
                       onCheckedChange={() => press(u, false)}
                     />
                   )}
                 </span>
-                <span className={cn("min-w-[5.5rem] flex-1 truncate", u.ignored && crossable(u) && "line-through")} title={u.label}>
-                  {u.volume && u.volume !== u.label ? `${u.volume} · ` : ""}{u.label}
+                <span className={cn("min-w-[5.5rem] flex-1 truncate", u.ignored && crossable(u) && "line-through")} title={unitName(u)}>
+                  {u.volume && u.volume !== u.label ? `${u.volume} · ` : ""}{unitName(u, " · ")}
                 </span>
                 {/* On a phone the tag gives way before the label's number does. */}
                 {tag && <Badge variant={TONE[tag.tone]} className="min-w-0 text-[10px]" title={tag.text}><span className="truncate">{tag.text}</span></Badge>}
@@ -196,7 +196,7 @@ export default function UnitPicker({ units, off, onOff, on = NONE, onOn, onCross
                       onCross([u.uid], !u.ignored);
                     }}
                     title={u.ignored ? "Offer this chapter again" : "Cross out: never offer this chapter again"}
-                    aria-label={`${u.ignored ? "Restore" : "Cross out"} ${u.label}`}
+                    aria-label={`${u.ignored ? "Restore" : "Cross out"} ${unitName(u)}`}
                     className="touch-hit shrink-0 rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
                   >
                     {u.ignored ? <Undo2 className="h-3 w-3" /> : <X className="h-3 w-3" />}

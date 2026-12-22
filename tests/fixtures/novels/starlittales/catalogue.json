@@ -1,0 +1,140 @@
+{
+ "items": [
+  {
+   "id": 907,
+   "title": "After the Rain, the Lamplighter's Cat Came Back",
+   "slug": "after-the-rain-the-lamplighter-s-cat-came-back",
+   "coverImage": "/uploads/covers/907.jpg",
+   "status": "Ongoing",
+   "isAdult": false,
+   "views": 1,
+   "chapterCount": 40,
+   "commentCount": 0,
+   "genres": [
+    "Drama"
+   ],
+   "translators": [
+    "Marigold"
+   ],
+   "averageRating": 0,
+   "ratingCount": 0,
+   "totalStarsEarned": 0,
+   "premiumChapterCount": 10,
+   "isDraft": false,
+   "blurb": null,
+   "lastChapterAt": null,
+   "freeChapterCount": null,
+   "recentChapters": null
+  },
+  {
+   "id": 901,
+   "title": "The Lamplighter’s “Quiet” Cat [Quick Transmigration] ",
+   "slug": "the-lamplighter-s-quiet-cat-quick-transmigration",
+   "coverImage": "/uploads/covers/901.jpg",
+   "status": "Completed",
+   "isAdult": false,
+   "views": 1,
+   "chapterCount": 8,
+   "commentCount": 0,
+   "genres": [
+    "Drama"
+   ],
+   "translators": [
+    "Marigold"
+   ],
+   "averageRating": 0,
+   "ratingCount": 0,
+   "totalStarsEarned": 0,
+   "premiumChapterCount": 2,
+   "isDraft": false,
+   "blurb": null,
+   "lastChapterAt": null,
+   "freeChapterCount": null,
+   "recentChapters": null
+  },
+  {
+   "id": 903,
+   "title": " The Lamplighter’s Cat",
+   "slug": "the-lamplighter-s-cat",
+   "coverImage": "/uploads/covers/903.jpg",
+   "status": "Completed",
+   "isAdult": false,
+   "views": 1,
+   "chapterCount": 120,
+   "commentCount": 0,
+   "genres": [
+    "Drama"
+   ],
+   "translators": [
+    "Marigold"
+   ],
+   "averageRating": 0,
+   "ratingCount": 0,
+   "totalStarsEarned": 0,
+   "premiumChapterCount": 0,
+   "isDraft": false,
+   "blurb": null,
+   "lastChapterAt": null,
+   "freeChapterCount": null,
+   "recentChapters": null
+  },
+  {
+   "id": 904,
+   "title": "The Lamplighter’s Cat Is Not Open",
+   "slug": "the-lamplighter-s-cat-is-not-open",
+   "coverImage": "/uploads/covers/904.jpg",
+   "status": "Completed",
+   "isAdult": false,
+   "views": 1,
+   "chapterCount": 5,
+   "commentCount": 0,
+   "genres": [
+    "Drama"
+   ],
+   "translators": [
+    "Marigold"
+   ],
+   "averageRating": 0,
+   "ratingCount": 0,
+   "totalStarsEarned": 0,
+   "premiumChapterCount": 5,
+   "isDraft": false,
+   "blurb": null,
+   "lastChapterAt": null,
+   "freeChapterCount": null,
+   "recentChapters": null
+  },
+  {
+   "id": 905,
+   "title": "My Fiancé Keeps Bees",
+   "slug": "my-fiance-keeps-bees",
+   "coverImage": "/uploads/covers/905.jpg",
+   "status": "Completed",
+   "isAdult": false,
+   "views": 1,
+   "chapterCount": 12,
+   "commentCount": 0,
+   "genres": [
+    "Drama"
+   ],
+   "translators": [
+    "Marigold"
+   ],
+   "averageRating": 0,
+   "ratingCount": 0,
+   "totalStarsEarned": 0,
+   "premiumChapterCount": 0,
+   "isDraft": false,
+   "blurb": null,
+   "lastChapterAt": null,
+   "freeChapterCount": null,
+   "recentChapters": null
+  }
+ ],
+ "totalCount": 5,
+ "page": 1,
+ "pageSize": 5000,
+ "totalPages": 1,
+ "hasNext": false,
+ "hasPrev": false
+}

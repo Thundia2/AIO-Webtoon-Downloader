@@ -9560,6 +9560,14 @@ def main():
              "own list, `novels`, in the JSON.",
     )
     p.add_argument(
+        "--no-blog-search",
+        dest="blog_search",
+        action="store_false",
+        help="Search Blogspot by the list of novels built into the program alone. "
+             "By default a search for novels also asks the known blogs for new "
+             "ones, each at most once a day.",
+    )
+    p.add_argument(
         "--search-json",
         action="store_true",
         help="Emit the --search candidate list as JSON on stdout. This is "
@@ -9838,8 +9846,10 @@ def main():
         "--chapters",
         default="all",
         help="Which items to download: 'all', ranges like '1-10,15', or '-3' for the "
-        "last three. With --download-volumes, and for a light novel that a site has volume by volume, "
-        "these are VOLUME numbers. Novels also take names, or enough of one: 'part 5 volume 6'.",
+        "last three. With --download-volumes, and for a novel that a site lists in volumes, "
+        "these are VOLUME numbers: '2' is all of volume 2, also where the site lists its chapters. "
+        "Novels also take names, or enough of one: 'part 5 volume 6', 'volume 2 chapter 3', "
+        "'volume 2 chapter 3-5', 'volume 11 - volume 12', and 'chapter -3' for the last three chapters.",
     )
     p.add_argument(
         "--list-chapters",
@@ -10056,7 +10066,7 @@ def main():
         "--regroup",
         action="store_true",
         help="Novels only: rearrange a novel you already have into the files asked for now "
-        "(--split, --keep-chapters, --komikku, or none for one book). Without it a novel keeps its files.",
+        "(--split, --keep-chapters, --komikku, or none for one book, or one per volume). Without it a novel keeps its files.",
     )
     p.add_argument(
         "--replace-longer",

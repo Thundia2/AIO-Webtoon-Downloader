@@ -1,0 +1,66 @@
+{
+ "success": true,
+ "data": {
+  "stats": {
+   "wordCount": 35,
+   "characterCount": 268,
+   "lineCount": 6,
+   "rawsCharacterCount": 5,
+   "preProofreadCharacterCount": 0
+  },
+  "novelTitleId": "the-lamp-keepers-ledger",
+  "novelTitle": "The Lamp Keeper's Ledger",
+  "chapterNumber": 1,
+  "chapterContentMarkdown": "(left out)",
+  "chapterContentHtml": "<p>The keeper read <em>{The Book of Wicks}(#aa11bb22cc33)</em> by the window.</p>\n<p>It would burn {forever…}(#dd44ee55ff66) &amp; a day.</p>\n<hr>\n<p>She closed {The Book}(#aa11bb22cc33) and {the shutters}(#nothing00000).</p>\n<p>{<em>a thought in braces</em>}</p>\n<p>@</p>\n<p>The {tide}(#ee0000000000) came in.</p>\n",
+  "chapterContentPreProofread": "An older state of it.",
+  "chapterRaws": "등대",
+  "contentType": "normal",
+  "postedAt": "2026-07-10T03:13:59.016Z",
+  "raeiNovels": {
+   "chapterStatus": "posted",
+   "isProofread": false,
+   "isBonus": false,
+   "bonusPostAt": null,
+   "bonusMessage": null
+  },
+  "footnotes": [],
+  "processingErrors": [],
+  "novelBlocks": [],
+  "chapterTag": "",
+  "chapterTitle": "",
+  "marks": [
+   {
+    "id": "aa11bb22cc33",
+    "kind": "annotation",
+    "anchorText": "The Book of Wicks",
+    "anchorIndex": 0,
+    "content": "a play on <wax> & words"
+   },
+   {
+    "id": "dd44ee55ff66",
+    "kind": "inline",
+    "anchorText": "forever…",
+    "anchorIndex": 0,
+    "content": "lol",
+    "role": "translator",
+    "authorId": "u1"
+   },
+   {
+    "id": "ee0000000000",
+    "kind": "annotation",
+    "anchorText": "tide",
+    "anchorIndex": 0,
+    "content": " "
+   }
+  ],
+  "id": "6a50c0ffee00000000000101",
+  "adjacentChapters": {
+   "prev": null,
+   "next": {
+    "chapterNumber": 2,
+    "status": "posted"
+   }
+  }
+ }
+}

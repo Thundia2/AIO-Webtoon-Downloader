@@ -1,0 +1,241 @@
+{
+ "success": true,
+ "data": {
+  "novels": [
+   {
+    "novelCover": {
+     "positioning": {
+      "objectPosition": "center",
+      "objectFit": "cover"
+     },
+     "bucket": "novel-covers",
+     "imageName": "Lamp cover_1783.webp"
+    },
+    "premiumChapters": {
+     "visible": true,
+     "tiers": [
+      {
+       "tierId": "t1",
+       "chaptersAhead": 6,
+       "tierName": "Tier 1",
+       "price": 3
+      }
+     ]
+    },
+    "stats": {
+     "totalChapters": 663,
+     "postedChapters": 619,
+     "readyChapters": 4,
+     "scheduledChapters": 0,
+     "lastPostedChapterNumber": 618,
+     "totalViews": 10
+    },
+    "novelTitle": "The Locked Lamp",
+    "novelTitleId": "the-locked-lamp",
+    "sourceTitle": "잠긴 등",
+    "nationality": "KR",
+    "novelAuthor": "등대 ",
+    "novelSummary": "A keeper counts lamps. \n\nOne is missing.",
+    "translatorId": "u1",
+    "novelAbbreviation": "LKL",
+    "novelTags": [
+     "fantasy",
+     "slow burn"
+    ],
+    "initialChapterNumber": 0,
+    "claudeProjectsLink": "https://claude.ai/project/x",
+    "hasIllustrations": false,
+    "raeiNovels": {
+     "novelStatus": "ongoing",
+     "showNovelCover": true,
+     "showNovelTitle": true,
+     "accessLevel": "private",
+     "visibleIn": [
+      "homepage"
+     ]
+    },
+    "createdAt": "2025-11-23T05:20:02.856Z",
+    "updatedAt": "2026-12-19T19:10:24.859Z",
+    "novelNotes": "",
+    "genre": [
+     "fantasy",
+     "drama"
+    ],
+    "coverUrl": "https://ewr1.vultrobjects.com/novel-covers/the-locked-lamp/Lamp cover_1783.webp",
+    "id": "6a50c0ffee00000000000002",
+    "translatorUsername": "someone"
+   },
+   {
+    "novelCover": {
+     "positioning": {
+      "objectPosition": "center",
+      "objectFit": "cover"
+     },
+     "bucket": "novel-covers",
+     "imageName": "Lamp cover_1783.webp"
+    },
+    "premiumChapters": {
+     "visible": true,
+     "tiers": [
+      {
+       "tierId": "t1",
+       "chaptersAhead": 6,
+       "tierName": "Tier 1",
+       "price": 3
+      }
+     ]
+    },
+    "stats": {
+     "totalChapters": 48,
+     "postedChapters": 6,
+     "readyChapters": 2,
+     "scheduledChapters": 0,
+     "lastPostedChapterNumber": 5,
+     "totalViews": 10
+    },
+    "novelTitle": "The Lamp Keeper's Ledger",
+    "novelTitleId": "the-lamp-keepers-ledger",
+    "sourceTitle": "등대지기의 장부",
+    "nationality": "KR",
+    "novelAuthor": "등대 ",
+    "novelSummary": "A keeper counts lamps. \n\nOne is missing.",
+    "translatorId": "u1",
+    "novelAbbreviation": "LKL",
+    "novelTags": [
+     "fantasy",
+     "slow burn"
+    ],
+    "initialChapterNumber": 0,
+    "claudeProjectsLink": "https://claude.ai/project/x",
+    "hasIllustrations": false,
+    "raeiNovels": {
+     "novelStatus": "ongoing",
+     "showNovelCover": true,
+     "showNovelTitle": true,
+     "accessLevel": "public",
+     "visibleIn": [
+      "homepage"
+     ]
+    },
+    "createdAt": "2025-11-23T05:20:02.856Z",
+    "updatedAt": "2026-12-19T19:10:24.859Z",
+    "novelNotes": "",
+    "genre": [
+     "fantasy",
+     "drama"
+    ],
+    "coverUrl": "https://ewr1.vultrobjects.com/novel-covers/the-lamp-keepers-ledger/Lamp cover_1783.webp",
+    "id": "6a50c0ffee00000000000001",
+    "translatorUsername": "someone"
+   },
+   {
+    "novelCover": {
+     "positioning": {
+      "objectPosition": "center",
+      "objectFit": "cover"
+     },
+     "bucket": "novel-covers",
+     "imageName": "Lamp cover_1783.webp"
+    },
+    "premiumChapters": {
+     "visible": true,
+     "tiers": [
+      {
+       "tierId": "t1",
+       "chaptersAhead": 6,
+       "tierName": "Tier 1",
+       "price": 3
+      }
+     ]
+    },
+    "stats": {
+     "totalChapters": 49,
+     "postedChapters": 0,
+     "readyChapters": 9,
+     "scheduledChapters": 0,
+     "lastPostedChapterNumber": -1,
+     "totalViews": 10
+    },
+    "novelTitle": "Lamp Without a Word",
+    "novelTitleId": "lamp-without-a-word",
+    "sourceTitle": "",
+    "nationality": "KR",
+    "novelAuthor": "",
+    "novelSummary": "A keeper counts lamps. \n\nOne is missing.",
+    "translatorId": "u1",
+    "novelAbbreviation": "LKL",
+    "novelTags": [],
+    "initialChapterNumber": 0,
+    "claudeProjectsLink": "https://claude.ai/project/x",
+    "hasIllustrations": false,
+    "raeiNovels": {
+     "novelStatus": "ongoing",
+     "showNovelCover": true,
+     "showNovelTitle": true,
+     "accessLevel": "public",
+     "visibleIn": [
+      "homepage"
+     ]
+    },
+    "createdAt": "2025-11-23T05:20:02.856Z",
+    "updatedAt": "2026-12-19T19:10:24.859Z",
+    "novelNotes": "",
+    "genre": [],
+    "coverUrl": "https://ewr1.vultrobjects.com/novel-covers/lamp-without-a-word/Lamp cover_1783.webp",
+    "id": "6a50c0ffee00000000000003",
+    "translatorUsername": "someone"
+   },
+   {
+    "novelCover": null,
+    "premiumChapters": {
+     "visible": true,
+     "tiers": [
+      {
+       "tierId": "t1",
+       "chaptersAhead": 6,
+       "tierName": "Tier 1",
+       "price": 3
+      }
+     ]
+    },
+    "stats": {
+     "totalChapters": 52,
+     "postedChapters": 12,
+     "readyChapters": 0,
+     "scheduledChapters": 0,
+     "lastPostedChapterNumber": 11,
+     "totalViews": 10
+    },
+    "novelTitle": "Lamp Oil",
+    "novelTitleId": "lamp-oil",
+    "sourceTitle": "",
+    "nationality": "KR",
+    "novelAuthor": "",
+    "novelSummary": "A keeper counts lamps. \n\nOne is missing.",
+    "translatorId": "u1",
+    "novelAbbreviation": "LKL",
+    "novelTags": [],
+    "initialChapterNumber": 0,
+    "claudeProjectsLink": "https://claude.ai/project/x",
+    "hasIllustrations": false,
+    "raeiNovels": {
+     "novelStatus": "dropped",
+     "showNovelCover": true,
+     "showNovelTitle": true,
+     "accessLevel": "public",
+     "visibleIn": [
+      "homepage"
+     ]
+    },
+    "createdAt": "2025-11-23T05:20:02.856Z",
+    "updatedAt": "2026-12-19T19:10:24.859Z",
+    "novelNotes": "",
+    "genre": [],
+    "coverUrl": null,
+    "id": "6a50c0ffee00000000000004",
+    "translatorUsername": "someone"
+   }
+  ],
+  "total": 4
+ }
+}

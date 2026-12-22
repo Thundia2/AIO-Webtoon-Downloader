@@ -28,7 +28,7 @@ from novels import clean, locks
 from novels import text as T
 from novels.run import hid_for
 from novels.search import Hit
-from novels.sources import Net, Page, SourceError, best_edition
+from novels.sources import CHAPTERS, LIGHT, VOLUMES, Net, Page, SourceError, best_edition, rows_are
 from novels.sources.registry import BY_NAME, canonical, is_novel_link
 
 
@@ -118,6 +118,7 @@ class NovelSiteContract:
         """(source, series, best edition, rows) of the first link."""
         src, net = self.source, self.net()
         s = src.series(canonical(next(iter(self.links))), net)
+        src.vet(s, None, net)
         e = best_edition(s.editions)
         return src, s, e, src.units(s, e.id, net)
 
@@ -149,8 +150,11 @@ class NovelSiteContract:
         assert [r["label"] for r in rows] == list(self.labels)
         assert [r["label"] for r in rows if r["state"] == "locked"] == list(self.locked)
         for r in rows:
-            assert set(r) == {"sid", "label", "volume", "state"} and all(isinstance(v, str) for v in r.values()), r
+            assert set(r) - {"within"} == {"sid", "label", "volume", "state"} and all(isinstance(v, str) for v in r.values()), r
             assert r["sid"] and r["label"] and r["state"] in ("open", "locked"), r
+            if "within" in r:
+                assert r["within"] and not r["volume"], "a chapter of a volume, or a volume: never both"
+        assert rows_are(rows) == (s.rows or (VOLUMES if s.form == LIGHT else CHAPTERS)), "the series says what its list is made of"
         assert len({r["sid"] for r in rows}) == len(rows)
         assert len({x.id for x in s.editions}) == len(s.editions)
         assert (e.count, e.locked) == (len(rows), len(self.locked))

@@ -1,0 +1,42 @@
+{
+ "success": true,
+ "data": {
+  "stats": {
+   "wordCount": 44,
+   "characterCount": 282,
+   "lineCount": 5,
+   "rawsCharacterCount": 5,
+   "preProofreadCharacterCount": 0
+  },
+  "novelTitleId": "the-lamp-keepers-ledger",
+  "novelTitle": "The Lamp Keeper's Ledger",
+  "chapterNumber": 2,
+  "chapterContentMarkdown": "(left out)",
+  "chapterContentHtml": "    title: A New Task!\n    Light &lt;seven&gt; lamps.\n    Reward: oil\n\n<p>The words hung in the air.</p>\n    title: [Talk] Who lit the old tower?\n    - It was not me\n      &gt; Nor me\n\n    - Somebody did\n\n<p>She scrolled down.</p>\n<ul>\n<li><p>First remark</p>\n</li>\n<li><p>Second remark</p>\n</li>\n</ul>\n<p>Then it was dark.</p>\n",
+  "chapterContentPreProofread": "An older state of it.",
+  "chapterRaws": "등대",
+  "contentType": "normal",
+  "postedAt": "2026-07-10T03:13:59.016Z",
+  "raeiNovels": {
+   "chapterStatus": "posted",
+   "isProofread": false,
+   "isBonus": false,
+   "bonusPostAt": null,
+   "bonusMessage": null
+  },
+  "footnotes": [],
+  "processingErrors": [],
+  "novelBlocks": [],
+  "chapterTag": "",
+  "chapterTitle": "",
+  "marks": [],
+  "id": "6a50c0ffee00000000000102",
+  "adjacentChapters": {
+   "prev": null,
+   "next": {
+    "chapterNumber": 3,
+    "status": "posted"
+   }
+  }
+ }
+}

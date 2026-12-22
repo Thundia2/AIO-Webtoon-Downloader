@@ -1,0 +1,133 @@
+{
+ "data": {
+  "id": 4711,
+  "user_id": 7,
+  "title": "The Lamp Keeper Who Was Sent Away  Comes Home ~I'm Done With the Sea~",
+  "slug": "the-lamp-keeper-who-was-sent-away-comes-home",
+  "author_name": "燈台 守",
+  "tagline": "null",
+  "description": "<p style=\"text-align: justify;\"><br></p><p style=\"text-align: justify;\">Filler synopsis, first paragraph.</p><p>Second &amp; last.</p>",
+  "featured_image": "novels/00000000-1111-2222-3333-444444444444/cover.jpg",
+  "featured_image_key": "novels/00000000-1111-2222-3333-444444444444/cover.webp",
+  "featured_image_thumb_small_key": "novels/00000000-1111-2222-3333-444444444444/cover.webp",
+  "featured_image_thumb_medium_key": "novels/00000000-1111-2222-3333-444444444444/cover.webp",
+  "status": "published",
+  "total_views": 1,
+  "novel_status": "completed",
+  "bookmarks_count": 0,
+  "reviews_count": 0,
+  "reviews_overall_avg": null,
+  "last_read_chapter": null,
+  "chapters_pagination": {
+   "current_page": 1,
+   "last_page": 2,
+   "per_page": 500,
+   "total": 7
+  },
+  "is_bookmarked": false,
+  "current_user_id": null,
+  "via_author_subscription": false,
+  "via_tier_subscription": false,
+  "has_full_subscription": false,
+  "included_author_tiers": [],
+  "author_user_name": "uploader",
+  "author_socials": {
+   "name": "uploader"
+  },
+  "author": {
+   "id": 7,
+   "name": "uploader"
+  },
+  "genres": [
+   {
+    "id": 17,
+    "name": "Romance"
+   },
+   {
+    "id": 20,
+    "name": "Rated 18"
+   }
+  ],
+  "tags": [
+   {
+    "id": 4,
+    "name": "romance"
+   },
+   {
+    "id": 51,
+    "name": "#Lighthouse"
+   }
+  ],
+  "volumes": [
+   {
+    "id": 164,
+    "novel_id": 4711,
+    "title": "Chapter 1-100",
+    "order": 1,
+    "chapters": [
+     {
+      "id": 901,
+      "volume_id": 164,
+      "title": "Chapter 1 : The Lamp",
+      "status": "published",
+      "slug": "chapter-1-the-lamp",
+      "coin_amount": 79,
+      "word_count": 69,
+      "scheduled_for": null,
+      "order": 1,
+      "sort_order": 1,
+      "is_locked": false,
+      "user_has_access": false,
+      "views_count": 1,
+      "likes_count": 0
+     },
+     {
+      "id": 902,
+      "volume_id": 164,
+      "title": "Chapter 2_ The Grey  Cat",
+      "status": "published",
+      "slug": "chapter-2-the-grey-cat",
+      "coin_amount": 79,
+      "word_count": 50,
+      "scheduled_for": null,
+      "order": 1,
+      "sort_order": 2,
+      "is_locked": false,
+      "user_has_access": false,
+      "views_count": 1,
+      "likes_count": 0
+     }
+    ]
+   },
+   {
+    "id": 165,
+    "novel_id": 4711,
+    "title": "Vol 7 - Low Tide",
+    "order": 2,
+    "chapters": [
+     {
+      "id": 880,
+      "volume_id": 165,
+      "title": "Vol 6 Chapter 81",
+      "status": "published",
+      "slug": "vol-6-chapter-81",
+      "coin_amount": 79,
+      "word_count": 30,
+      "scheduled_for": null,
+      "order": 1,
+      "sort_order": 1,
+      "is_locked": false,
+      "user_has_access": false,
+      "views_count": 1,
+      "likes_count": 0
+     }
+    ]
+   }
+  ],
+  "reviews": []
+ },
+ "meta": {
+  "current_user_id": null,
+  "is_bookmarked": false
+ }
+}

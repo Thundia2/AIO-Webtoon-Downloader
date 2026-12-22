@@ -213,11 +213,14 @@ def configure_throttling(
     gaps: Optional[Dict[str, float]] = None,
     jitter: float = 0.6,
     max_retries: int = 4,
-    backoff_base: float = 12.0
+    backoff_base: float = 12.0,
+    per_host: bool = False,
 ) -> None:
     """
     Patches a scraper session to apply rate limiting and Cloudflare-aware retries
     only for requests to specific domains.
+    per_host: the gap is kept between requests to one host, where `domains` stands
+    for many independent sites (every blog of Blogspot, sites/novel_only.py).
     """
     if getattr(scraper, "_hardening_patched", False):
         return
@@ -231,6 +234,7 @@ def configure_throttling(
         }
 
     limiter = MonotonicRateLimiter(gaps=gaps, jitter_s=jitter)
+    limiters: Dict[str, MonotonicRateLimiter] = {}
     
     # Store origin request method
     orig_request = scraper.request
@@ -259,7 +263,10 @@ def configure_throttling(
 
         # 3. Apply throttle and retries
         kind = get_request_kind(url)
-        limiter.wait(kind)
+        if per_host:  # setdefault: several threads may meet a new host at once, and have to share one
+            limiters.setdefault(host, MonotonicRateLimiter(gaps=gaps, jitter_s=jitter)).wait(kind)
+        else:
+            limiter.wait(kind)
 
         last_err: Optional[Exception] = None
         last_resp = None

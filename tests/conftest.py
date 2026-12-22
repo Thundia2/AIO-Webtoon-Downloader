@@ -58,3 +58,16 @@ def _no_site_check_leak():
     cf_state.reset()
     yield
     cf_state.reset()
+
+
+@pytest.fixture(autouse=True)
+def _no_real_blog_cache(tmp_path_factory):
+    """A test that searches for novels through main() would put its made-up answers into the
+    user's own list of blogs (novels/sources/blogspot_live.py PATH), for a day.
+
+    A MonkeyPatch of its own: the shared one, made here for every test, would be undone only after the
+    tests' own fixtures, and those that look whether a test has cleaned up would see its patches."""
+    from novels.sources import blogspot_live
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(blogspot_live, "PATH", str(tmp_path_factory.getbasetemp() / "novel_blogs" / "none.json"))
+        yield

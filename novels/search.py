@@ -28,8 +28,8 @@ from dataclasses import asdict, dataclass, field
 from difflib import SequenceMatcher
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
-from novels.sources import LIGHT, UNKNOWN, BadBody, Check, Empty, Gone, Locked, Net, Page, Source, best_edition, status_word
-from novels.sources.registry import label
+from novels.sources import LIGHT, UNKNOWN, VOLUMES, BadBody, Check, Empty, Gone, Locked, Net, Page, Source, best_edition, status_word
+from novels.sources.registry import BY_NAME, label
 from novels.titles import split_title, volume_of
 
 PER_SITE = 12     # hits of one site at most; of them LOOSE of fit 0
@@ -52,7 +52,7 @@ class Hit:
     site: str
     url: str
     title: str
-    form: str = UNKNOWN            # LIGHT: `count` is volumes
+    form: str = UNKNOWN            # LIGHT: `count` is volumes, unless `rows` says otherwise
     count: Optional[int] = None    # chapters of the largest translation
     locked: int = 0                # of `count`, as far as the site says so
     ai: bool = False               # a machine translation, as far as the site says so
@@ -62,6 +62,8 @@ class Hit:
     year: Optional[int] = None
     status: Optional[str] = None   # any spelling goes in, status_word's comes out
     description: str = ""
+    keeps: Optional[List[str]] = None  # only where it is not what Source.keeps says of the whole site
+    rows: str = ""                 # WITHIN: `count` is chapters, of a light novel too (novels/sources Series.rows)
 
     label: str = ""                # the site's name for people
     # Set by search(), not for a pasted link.
@@ -130,8 +132,13 @@ def search(query: str, sources: List[Tuple[Source, Net]], timeout: float) -> Tup
 
 # -- the order ---------------------------------------------------------------------------
 
+def _whole(x: Any) -> bool:
+    """A hit or a series whose list is of whole volumes. Twin: UI-source/src/lib/novel.js rowsOf."""
+    return x.rows == VOLUMES or (not x.rows and x.form == LIGHT)
+
+
 def _version(h: Hit) -> Tuple[str, str]:
-    """split_title, where a list of whole volumes is the light novel though its title does not say so."""
+    """split_title, where a list of volumes is the light novel though its title does not say so."""
     words, mark = split_title(h.title)
     return words, mark or ("ln" if h.form == LIGHT else "")
 
@@ -188,15 +195,18 @@ def _arrange(query: str, found: List[Tuple[Source, List[Hit]]]) -> List[Hit]:
 
 def _best_first(row: List[Hit], keeps: Dict[str, FrozenSet[str]]) -> List[Hit]:
     """Machine translations below everything else, then the most open chapters, less PLAIN.
-    Volumes are compared with volumes only, chapters with chapters."""
+    Volumes are compared with volumes only, chapters with chapters. A site that the
+    registry puts `under` others follows the last of them that has something open."""
+    def keeps_of(h: Hit) -> FrozenSet[str]:
+        return keeps[h.site] if h.keeps is None else frozenset(h.keeps)
     score: Dict[int, float] = {}
     for h in row:
-        light, kept = h.form == LIGHT, keeps[h.site]
-        counts = [_open(x) for x in row if not x.ai and x.count is not None and (x.form == LIGHT) == light]
+        whole, kept = _whole(h), keeps_of(h)
+        counts = [_open(x) for x in row if not x.ai and x.count is not None and _whole(x) == whole]
         most = max(counts, default=0)
         score[id(h)] = _open(h) / (most or 1) - (0 if "italics" in kept else PLAIN)
         if not h.ai and _open(h) == most > min(counts, default=most):
-            h.why.append("most volumes" if light else "most chapters")
+            h.why.append("most volumes" if whole else "most chapters")
         has = [x for x in ("italics", "pictures") if x in kept]
         if has:
             h.why.append("keeps " + " and ".join(has))
@@ -204,7 +214,13 @@ def _best_first(row: List[Hit], keeps: Dict[str, FrozenSet[str]]) -> List[Hit]:
             h.lacks.append("no " + " or ".join(x for x in ("italics", "pictures") if x not in has))
         if h.locked:
             h.lacks.append(f"{h.locked} locked")
-    row = sorted(row, key=lambda h: (h.ai, -score[id(h)], -len(keeps[h.site])))
+    row = sorted(row, key=lambda h: (h.ai, -score[id(h)], -len(keeps_of(h))))
+    under = {name: site.under for name, site in BY_NAME.items()}
+    for h in [h for h in row if under.get(h.site)]:
+        above = [n for n, x in enumerate(row) if x.ai == h.ai and (_open(x) or x.count is None) and (
+            x.site in under[h.site] or ("*" in under[h.site] and "*" not in under.get(x.site, ())))]
+        if above and above[-1] > row.index(h):
+            row.insert(above[-1], row.pop(row.index(h)))
     first = next((h for h in row if _open(h) or h.count is None), None)
     if first:
         first.suggested = True
@@ -218,7 +234,7 @@ def _probe(hits: List[Hit], sources: List[Tuple[Source, Net]], seconds: float) -
     middle and last open chapter of each entry: words received against words stated. Sites
     are read at once, each one request at a time; what is not there after `seconds` is left
     out. Whole volumes are not read, they are many requests each."""
-    full = [h for h in hits if h.fit == 5 and not h.ai and h.form != LIGHT]
+    full = [h for h in hits if h.fit == 5 and not h.ai and not _whole(h)]
     rows = list(dict.fromkeys(h.story for h in full))[:PROBE_STORIES]
     end, threads = _now() + seconds, []
     pages: Dict[int, List[Page]] = {}  # id(hit) -> what was read of it so far; taken out when it turns out to be volumes
@@ -229,8 +245,9 @@ def _probe(hits: List[Hit], sources: List[Tuple[Source, Net]], seconds: float) -
                 if _now() >= end:
                     return
                 s = source.series(h.url, net)
+                source.vet(s, None, net)
                 e = best_edition(s.editions)  # what a download takes by itself
-                if s.form == LIGHT or e is None or e.ai:
+                if _whole(s) or e is None or e.ai:
                     del pages[id(h)]
                     continue
                 if _now() >= end:
@@ -276,8 +293,9 @@ def _measured(pages: List[Page]) -> dict:
 def of_link(url: str, source: Source, net: Net) -> dict:
     """The novel behind a link, as a hit. Raises what the source raises."""
     s = source.series(url, net)
+    source.vet(s, None, net)
     best = best_edition(s.editions)
     return asdict(Hit(
-        site=source.site, url=s.url, title=s.title, form=s.form, count=best.count if best else None, locked=best.locked if best else 0,
+        site=source.site, url=s.url, title=s.title, form=s.form, rows=s.rows, count=best.count if best else None, locked=best.locked if best else 0,
         ai=bool(best and best.ai), authors=s.authors, cover=s.cover, status=s.status, description=s.description[:600],
         label=label(source.site)))

@@ -39,7 +39,8 @@ trans ("own" | "other" | "ai"), placed (proven to be the right chapter), edited,
 fill (the source chapter a stand-in came from), absorbed (hashes of edits already
 taken in), nopic (pictures the site no longer had), parts (of a volume put together from
 several rows: how many the site had), part + layout (split books), retired (the site split or merged it),
-info (label, title, site id, volume; opaque here apart from label and volume).
+info (label, title, site id, volume or within; opaque here apart from label and those two,
+which name the book: _volume).
 
 Read by: novels/run.py. Tests: tests/test_novel_store.py stops at every write of
 every operation, in memory with a toy codec.
@@ -258,6 +259,13 @@ class State:
 
 def _rank(c: Copy) -> tuple:
     return c.rec["rev"], c.rec.get("layout") or 0
+
+
+def _volume(rec: dict) -> str:
+    """The volume whose book a unit goes into: the one it is, or the one it is a chapter of.
+    "": the site names none, and those chapters share a book (novels/epub.py OTHER)."""
+    info = rec.get("info") or {}
+    return info.get("volume") or info.get("within") or ""
 
 
 def _is_export(path: str) -> bool:
@@ -629,21 +637,23 @@ class Store:
         for uid in sorted(s.live, key=lambda u: (s.recs[u]["key"], u)):
             r = s.recs[uid]
             slot = {"book": "book", "split": f"part:{r.get('part')}", "chapter": f"ch:{uid}",
-                    "volume": f"vol:{(r.get('info') or {}).get('volume', '')}"}[group]
+                    "volume": f"vol:{_volume(r)}"}[group]
             out.setdefault(slot, []).append(uid)
             if s.settings["keep"] and group != "chapter":
                 out[f"ch:{uid}"] = [uid]
         return out
 
     def _gaps(self, s: State, uids: List[str], order: List[dict]) -> list:
-        """Chapters known to be absent BETWEEN the ones in this book."""
+        """Chapters known to be absent BETWEEN the ones in this book. In a volume's book only
+        its own: those without a volume can stand at both ends of the novel."""
         if len(uids) < 2:
             return []
         lo, hi = s.recs[uids[0]]["key"], s.recs[uids[-1]]["key"]
+        volume = _volume(s.recs[uids[0]]) if s.settings["group"] == "volume" else None
         out = []
         for r in order:
             note = s.notes.get(r["uid"]) or {}
-            if lo < r["key"] < hi and not note.get("ignored"):
+            if lo < r["key"] < hi and not note.get("ignored") and volume in (None, _volume(r)):
                 out.append([r["key"], (r.get("info") or {}).get("label", ""), note.get("state", "missing")])
         return out
 

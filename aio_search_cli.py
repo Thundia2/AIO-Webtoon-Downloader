@@ -615,6 +615,8 @@ def _search_novels(query: str, args: Any, factory: Callable, request: Callable, 
     for handler, source in novel_sources():
         if handler.name.lower() not in off:
             scraper = factory(handler)
+            # Less than the search waits for a site: what it knows without asking must not be lost with it.
+            source.live = max(0.0, min(8.0, timeout - 2.0)) if getattr(args, "blog_search", True) else 0.0
             sources.append((source, Net(lambda url, s=scraper, **kw: request(url, s, **kw), scraper)))
     hits, failed = search(query, sources, timeout)
     return {"novels": hits, "novel_errors": failed}

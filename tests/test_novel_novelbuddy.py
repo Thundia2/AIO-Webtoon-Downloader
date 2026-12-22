@@ -16,7 +16,7 @@ from PIL import Image
 
 from novels import clean, markup
 from novels.sources import LIGHT, UNKNOWN, BadBody, Empty, Gone, SourceError
-from novels.sources.novelbuddy import NovelBuddy, _whole_volumes
+from novels.sources.novelbuddy import NovelBuddy, whole_volumes
 from tests.novel_site_contract import Answer, NovelSiteContract
 
 FIXTURES = Path(__file__).parent / "fixtures" / "novels" / "novelbuddy"
@@ -166,7 +166,7 @@ def test_a_title_whose_rows_are_volumes_gives_one_book_each():
     (["Vol. 1", "Vol. 2: The Lamp", "Volume 3.5"], True), (["Volume 1 Prologue"], False), (["Volume 1 Prologue", "Volume 1 Chapter 1"], False),
     (["Volume 1", "Volume 2", "Afterword", "Notes"], False), ([], False)])
 def test_rows_that_are_volumes(labels, want):
-    assert _whole_volumes(labels) is want
+    assert whole_volumes(labels) is want
 
 
 @pytest.mark.parametrize("sid,marks", [

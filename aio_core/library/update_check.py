@@ -460,7 +460,7 @@ def diff_novel(prepared: dict, listing: Any) -> tuple:
         **{part: sum(1 for u in units if _offered(u) and u.get("why") == why) for why, part in _PART.items()},
         "held": int(listing.get("held") or 0), "unproven": int(listing.get("unproven") or 0),
         "unfinished": bool(listing.get("unfinished")), "busy": bool(listing.get("busy")),
-        "form": listing.get("form"), "edition": {k: edition.get(k) for k in ("id", "name", "ai")},
+        "form": listing.get("form"), "rows": listing.get("rows"), "edition": {k: edition.get(k) for k in ("id", "name", "ai")},
         "items": _named(units),
     }
     updated = {k: _get(listing, k) for k in ("status", "authors", "cover", "genres")}

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from novels.choose import Unclear, choose, number, tokens
+from novels.choose import Unclear, choose, extent, number, tokens
 
 
 def rows(*labels, volumes=False):
@@ -50,6 +50,51 @@ def test_what_fits_several_or_none_is_never_guessed(listed, spec, says):
     with pytest.raises(Unclear) as e:
         choose(spec, listed)
     assert all(x in str(e.value) for x in says), e.value
+
+
+def within(*pairs):
+    return [{"label": label, "volume": "", **({"within": v} if v else {})} for v, label in pairs]
+
+
+# 0 a prologue, 1-2 volume 1, 3-5 volume 2, 6 between volumes, 7-8 volume 3, 9 not in a volume yet
+INSIDE = within(("", "Prologue"), ("Volume 1", "Chapter 1"), ("Volume 1", "Chapter 2: Lamp"),
+                ("Volume 2: Dusk", "Chapter 1"), ("Volume 2: Dusk", "Chapter 2"), ("Volume 2: Dusk", "Afterword"),
+                ("", "Side Story"), ("Volume 3", "Chapter 1"), ("Volume 3", "Volume 3 Chapter 2"), ("", "Chapter 41"))
+RUNNING = within(*((f"Volume {1 + n // 10}", f"Chapter {n}") for n in range(1, 40)))  # chapters 10-19 are volume 2
+
+
+@pytest.mark.parametrize("listed, spec, want", [
+    (INSIDE, "2", [3, 4, 5]), (INSIDE, "volume 2", [3, 4, 5]), (INSIDE, "Vol. 02", [3, 4, 5]), (INSIDE, "dusk", [3, 4, 5]),
+    (INSIDE, "volume 2 chapter 2", [4]), (INSIDE, "volume 1 chapter 2", [2]), (INSIDE, "volume 3 chapter 2", [8]),
+    (INSIDE, "volume 2 chapter 9, 1", "called \"volume 2 chapter 9\""), (INSIDE, "lamp", [2]), (INSIDE, "afterword", [5]), (INSIDE, "prologue", [0]),
+    (INSIDE, "volume 1 - volume 2", [1, 2, 3, 4, 5]), (INSIDE, "volume 2 - volume 3", [3, 4, 5, 6, 7, 8]),
+    (INSIDE, "1-2", [1, 2, 3, 4, 5]), (INSIDE, "2-3", [3, 4, 5, 6, 7, 8]), (INSIDE, "volume 2 - 3", [3, 4, 5, 6, 7, 8]),
+    (INSIDE, "1,3", [1, 2, 7, 8]), (INSIDE, "3-", [7, 8, 9]), (INSIDE, "volume 2 chapter 2 - volume 3 chapter 1", [4, 5, 6, 7]),
+    (INSIDE, "-1", [7, 8, 9]), (INSIDE, "-2", [3, 4, 5, 6, 7, 8, 9]), (INSIDE, "-9", list(range(1, 10))), (INSIDE, "41", []), (INSIDE, "chapter 41", [9]),
+    (INSIDE, "all", list(range(10))), (INSIDE, "chapter 1", "Volume 2: Dusk Chapter 1"), (INSIDE, "volume 2 chapter 1 - 2", [3, 4]),
+    (INSIDE, "vol 2 chapters 1-2, 1", [1, 2, 3, 4]), (INSIDE, "volume 2 chapter 1-7", "called \"volume 2 chapter 7\""),
+    (INSIDE, "chapter -3", [7, 8, 9]), (INSIDE, "chapters -99", list(range(10))), (INSIDE, "chapter -0", []), (PLAIN, "chapter -2", [3, 4]),
+    (INSIDE, "afterword - 3", "3 alone is a volume"),
+    (RUNNING, "2", list(range(9, 19))), (RUNNING, "chapter 12", [11]), (RUNNING, "chapter 12 - chapter 14", [11, 12, 13]),
+    (RUNNING, "chapter 12 - 14", [11, 12, 13]), (RUNNING, "4", list(range(29, 39))), (RUNNING, "9", []),
+    (within(("Volume 1", "Chapter 1"), ("Year 2 Volume 1", "Chapter 1")), "1", "Year 2 Volume 1"),
+    (within(("Volume 1", "Chapter 1"), ("Year 2 Volume 1", "Chapter 1")), "volume 1", [0]),
+    (within(("Extras", "Extras"), ("Extras", "More")), "extras", [0, 1]),
+    (within(("Dawn", "Chapter 1"), ("Dusk", "Chapter 1")), "1", "no numbers"),
+    ([*rows("Volume 1", "Volume 2", volumes=True), *within(("Volume 3", "Chapter 1"), ("Volume 3", "Chapter 2"))], "2-3", [1, 2, 3]),
+])
+def test_a_number_is_the_volume_where_chapters_lie_in_volumes(listed, spec, want):
+    if isinstance(want, str):
+        with pytest.raises(Unclear) as e:
+            choose(spec, listed)
+        assert want in str(e.value)
+    else:
+        assert choose(spec, listed)[0] == want
+
+
+def test_what_the_list_has_in_words():
+    assert extent(INSIDE) == "the site has volumes 1 to 3" and extent(PLAIN) == "the site has chapters 1 to 5"
+    assert extent(rows("Dawn", "Dusk", volumes=True)) == "the list has 2 volumes" and extent(within(("Dawn", "a"), ("Dawn", "b"))) == "the list has 2 chapters"
 
 
 def test_what_the_site_lacks_is_told():

@@ -15,7 +15,7 @@ import React, { useState } from "react";
 import { AlertTriangle, BookOpen, Download, Globe, Loader2, RefreshCw } from "lucide-react";
 import { Badge, Button } from "@/components/ui/primitives";
 import { Dialog } from "@/components/ui/overlay";
-import { askable, count, filesText, isVolumes, listNotes, listPlan, localRecipe, novelFiles, novelRecipe, offered, sameFiles, siteLabel } from "@/lib/novel";
+import { askable, count, filesFor, filesText, growing, listNotes, listPlan, localRecipe, novelFiles, novelRecipe, offered, rowsOf, sameFiles, siteLabel } from "@/lib/novel";
 import { cn } from "@/lib/utils";
 import { useSiteCapabilities } from "@/lib/siteCapabilities";
 import ListError from "./ListError";
@@ -43,7 +43,7 @@ export default function NovelUpdates({ entry, settings, onStartDownload, onSwitc
     );
   }
 
-  const form = listing?.form || block.form;
+  const rows = rowsOf(listing || block);
   const files = listing?.files || block.files || null;
   const units = listing?.units || [];
   const can = units.filter(offered);
@@ -57,8 +57,8 @@ export default function NovelUpdates({ entry, settings, onStartDownload, onSwitc
   // From what the last run wrote down; a listing names the chapters themselves.
   const missing = listing ? 0 : block.missing || 0;
   const away = listing ? [] : [
-    block.locked > 0 && count(block.locked, form, "locked"),
-    block.empty > 0 && `${count(block.empty, form)} without text`,
+    block.locked > 0 && count(block.locked, rows, "locked"),
+    block.empty > 0 && `${count(block.empty, rows)} without text`,
   ].filter(Boolean);
   const unproven = (listing ? listing.unproven : block.unproven) || 0;
 
@@ -110,22 +110,22 @@ export default function NovelUpdates({ entry, settings, onStartDownload, onSwitc
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         <BookOpen className="h-3.5 w-3.5" />
         {/* No `files`: a library entry written before they were kept there. */}
-        <span>{entry.noBook ? "No book yet" : files ? filesText(files, form) : "Check for updates to see how it is cut into files"}</span>
-        {!entry.noBook && !isVolumes(form) && (
+        <span>{entry.noBook ? "No book yet" : files ? filesText(files, rows) : "Check for updates to see how it is cut into files"}</span>
+        {!entry.noBook && rows !== "volumes" && (
           <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => setChanging(true)}>Change files…</Button>
         )}
       </div>
 
       {block.asks?.length > 0 && onDecide && (
         <div className="flex items-center justify-between gap-2 rounded-md border border-warning/30 bg-warning/[.08] px-3 py-2 text-xs">
-          <span>The site has a longer version of {count(block.asks.length, form)}. Yours {block.asks.length === 1 ? "stays" : "stay"} until you choose.</span>
+          <span>The site has a longer version of {count(block.asks.length, rows)}. Yours {block.asks.length === 1 ? "stays" : "stay"} until you choose.</span>
           <Button variant="outline" size="sm" className="h-7 shrink-0 text-xs" onClick={onDecide}>Choose…</Button>
         </div>
       )}
       {unproven > 0 && (
-        <Warn>{count(unproven, form)} in your book {unproven === 1 ? "is" : "are"} unproven: nothing shows that the text belongs there.</Warn>
+        <Warn>{count(unproven, rows)} in your book {unproven === 1 ? "is" : "are"} unproven: nothing shows that the text belongs there.</Warn>
       )}
-      {missing > 0 && <Warn>{count(missing, form)} could not be downloaded last time. Check for updates to get {missing === 1 ? "it" : "them"}.</Warn>}
+      {missing > 0 && <Warn>{count(missing, rows)} could not be downloaded last time. Check for updates to get {missing === 1 ? "it" : "them"}.</Warn>}
       {away.length > 0 && <p className="text-xs text-muted-foreground">At the last download the site had {away.join(" and ")}.</p>}
       {saveError && <p className="text-xs text-destructive">{saveError}</p>}
       {error && <ListError error={error} code={code} accepted={accepted} onRetry={() => check()} onAccept={() => check(true)} />}
@@ -138,7 +138,7 @@ export default function NovelUpdates({ entry, settings, onStartDownload, onSwitc
           ) : status === "error" ? (
             <p className="text-xs text-muted-foreground">This is still the list of the check before.</p>
           ) : can.length > 0 ? (
-            <p className="text-xs font-semibold text-orange-600 dark:text-orange-400">{count(can.length, form)} to download</p>
+            <p className="text-xs font-semibold text-orange-600 dark:text-orange-400">{count(can.length, rows)} to download</p>
           ) : waiting > 0 || listing.unfinished ? (
             <p className="text-xs font-semibold text-orange-600 dark:text-orange-400">Downloaded chapters are waiting to go into the book</p>
           ) : (
@@ -148,7 +148,8 @@ export default function NovelUpdates({ entry, settings, onStartDownload, onSwitc
           )}
           <p className="text-[11px] text-muted-foreground">
             {[
-              `${count(listing.units_total, form)} on the site`,
+              `${count(listing.units_total, rows)} on the site`,
+              growing(units),
               `${listing.held.toLocaleString("en-US")} in your book`,
               waiting > 0 && `${waiting} waiting for the book`,
               ...notes.facts,
@@ -158,7 +159,7 @@ export default function NovelUpdates({ entry, settings, onStartDownload, onSwitc
           {ask && <AskHint />}
           {nopic.length > 0 && !listing.busy && (
             <div className="flex items-center justify-between gap-2 text-xs text-warn-fg">
-              <span>{count(nopic.length, form)} in your book {nopic.length === 1 ? "is" : "are"} without some pictures.</span>
+              <span>{count(nopic.length, rows)} in your book {nopic.length === 1 ? "is" : "are"} without some pictures.</span>
               <Button variant="outline" size="sm" className="h-7 shrink-0 text-xs" disabled={status !== "ready"} onClick={again}>Try the pictures again</Button>
             </div>
           )}
@@ -171,21 +172,21 @@ export default function NovelUpdates({ entry, settings, onStartDownload, onSwitc
               onClick={() => (plan.finish ? local() : download())}
             >
               <Download className="h-3 w-3" />
-              {plan.finish ? "Finish the book" : plan.count === 0 ? "Tick chapters to download" : `Download ${count(plan.count, form)}`}
+              {plan.finish ? "Finish the book" : plan.count === 0 ? "Tick chapters to download" : `Download ${count(plan.count, rows)}`}
             </Button>
           )}
         </div>
       )}
 
       {changing && (
-        <ChangeFiles before={files} settings={settings} form={form} onClose={() => setChanging(false)} onApply={local} />
+        <ChangeFiles before={files} settings={settings} rows={rows} onClose={() => setChanging(false)} onApply={local} />
       )}
     </div>
   );
 }
 
-function ChangeFiles({ before, settings, form, onClose, onApply }) {
-  const [files, setFiles] = useState(() => ({ ...novelFiles(settings), ...before }));
+function ChangeFiles({ before, settings, rows, onClose, onApply }) {
+  const [files, setFiles] = useState(() => filesFor({ ...novelFiles(settings), ...before }, rows));
   return (
     <Dialog
       open
@@ -200,7 +201,7 @@ function ChangeFiles({ before, settings, form, onClose, onApply }) {
         </>
       }
     >
-      <NovelFiles value={files} form={form} onChange={setFiles} idPrefix="novel-change" />
+      <NovelFiles value={files} rows={rows} onChange={setFiles} idPrefix="novel-change" />
       <p className="mt-3 text-[11px] text-muted-foreground">
         The present files are replaced by others, so a reader app may lose your place.
       </p>

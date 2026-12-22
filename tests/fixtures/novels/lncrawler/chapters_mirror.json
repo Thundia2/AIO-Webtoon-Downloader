@@ -1,0 +1,148 @@
+{
+ "novel_id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+ "novel_title": "Lamp and Fox",
+ "novel_slug": "lamp-and-fox",
+ "source_id": "6377",
+ "source_name": "novelphoenix.com",
+ "source_slug": "novelphoenix-com",
+ "is_dmca": false,
+ "count": 12,
+ "total_pages": 1,
+ "current_page": 1,
+ "has_volumes": false,
+ "chapters": [
+  {
+   "id": 3855001,
+   "chapter_id": 1,
+   "title": "1 Chapter 1 - Wick 4 years ago",
+   "display_title": "1 Chapter 1 - Wick 4 years ago",
+   "url": "https://novelphoenix.com/lamp-and-fox/chapter-1",
+   "volume": 1,
+   "volume_title": "Volume 1",
+   "has_content": true,
+   "has_audio": false
+  },
+  {
+   "id": 3855002,
+   "chapter_id": 2,
+   "title": "2 Chapter 2 - Oil 4 years ago",
+   "display_title": "2 Chapter 2 - Oil 4 years ago",
+   "url": "https://novelphoenix.com/lamp-and-fox/chapter-2",
+   "volume": 1,
+   "volume_title": "Volume 1",
+   "has_content": true,
+   "has_audio": false
+  },
+  {
+   "id": 3855003,
+   "chapter_id": 3,
+   "title": "3 Chapter 3 - Soot 4 years ago",
+   "display_title": "3 Chapter 3 - Soot 4 years ago",
+   "url": "https://novelphoenix.com/lamp-and-fox/chapter-3",
+   "volume": 1,
+   "volume_title": "Volume 1",
+   "has_content": true,
+   "has_audio": false
+  },
+  {
+   "id": 3855004,
+   "chapter_id": 4,
+   "title": "4 Chapter 4 - Glass 4 years ago",
+   "display_title": "4 Chapter 4 - Glass 4 years ago",
+   "url": "https://novelphoenix.com/lamp-and-fox/chapter-4",
+   "volume": 1,
+   "volume_title": "Volume 1",
+   "has_content": true,
+   "has_audio": false
+  },
+  {
+   "id": 3855005,
+   "chapter_id": 5,
+   "title": "5 Chapter 5 - Stairs 4 years ago",
+   "display_title": "5 Chapter 5 - Stairs 4 years ago",
+   "url": "https://novelphoenix.com/lamp-and-fox/chapter-5",
+   "volume": 1,
+   "volume_title": "Volume 1",
+   "has_content": true,
+   "has_audio": false
+  },
+  {
+   "id": 3855006,
+   "chapter_id": 6,
+   "title": "6 Chapter 6 - Door 4 years ago",
+   "display_title": "6 Chapter 6 - Door 4 years ago",
+   "url": "https://novelphoenix.com/lamp-and-fox/chapter-6",
+   "volume": 1,
+   "volume_title": "Volume 1",
+   "has_content": true,
+   "has_audio": false
+  },
+  {
+   "id": 3855007,
+   "chapter_id": 7,
+   "title": "7 Chapter 7 - Snow 4 years ago",
+   "display_title": "7 Chapter 7 - Snow 4 years ago",
+   "url": "https://novelphoenix.com/lamp-and-fox/chapter-7",
+   "volume": 1,
+   "volume_title": "Volume 1",
+   "has_content": true,
+   "has_audio": false
+  },
+  {
+   "id": 3855008,
+   "chapter_id": 8,
+   "title": "8 Chapter 8 - Tracks 4 years ago",
+   "display_title": "8 Chapter 8 - Tracks 4 years ago",
+   "url": "https://novelphoenix.com/lamp-and-fox/chapter-8",
+   "volume": 1,
+   "volume_title": "Volume 1",
+   "has_content": true,
+   "has_audio": false
+  },
+  {
+   "id": 3855009,
+   "chapter_id": 9,
+   "title": "9 Chapter 9 - Den 4 years ago",
+   "display_title": "9 Chapter 9 - Den 4 years ago",
+   "url": "https://novelphoenix.com/lamp-and-fox/chapter-9",
+   "volume": 1,
+   "volume_title": "Volume 1",
+   "has_content": true,
+   "has_audio": false
+  },
+  {
+   "id": 3855010,
+   "chapter_id": 10,
+   "title": "10 Chapter 10 - Teeth 4 years ago",
+   "display_title": "10 Chapter 10 - Teeth 4 years ago",
+   "url": "https://novelphoenix.com/lamp-and-fox/chapter-10",
+   "volume": 1,
+   "volume_title": "Volume 1",
+   "has_content": false,
+   "has_audio": false
+  },
+  {
+   "id": 3855011,
+   "chapter_id": 11,
+   "title": "11 Chapter 11 - Ash 4 years ago",
+   "display_title": "11 Chapter 11 - Ash 4 years ago",
+   "url": "https://novelphoenix.com/lamp-and-fox/chapter-11",
+   "volume": 1,
+   "volume_title": "Volume 1",
+   "has_content": true,
+   "has_audio": false
+  },
+  {
+   "id": 3855012,
+   "chapter_id": 12,
+   "title": "12 Chapter 12 - Embers 4 years ago",
+   "display_title": "12 Chapter 12 - Embers 4 years ago",
+   "url": "https://novelphoenix.com/lamp-and-fox/chapter-12",
+   "volume": 1,
+   "volume_title": "Volume 1",
+   "has_content": true,
+   "has_audio": false
+  }
+ ],
+ "source_overview_image_url": null
+}

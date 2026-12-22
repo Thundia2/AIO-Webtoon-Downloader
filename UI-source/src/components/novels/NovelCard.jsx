@@ -12,7 +12,7 @@ import { AlertTriangle, BookOpen, Check, Download, Minus } from "lucide-react";
 import { Badge, Button } from "@/components/ui/primitives";
 import { coverUrl } from "@/lib/fileUrl";
 import { cn } from "@/lib/utils";
-import { count, hitNotes, probeNote } from "@/lib/novel";
+import { count, hitNotes, probeNote, rowsOf } from "@/lib/novel";
 
 export default function NovelCard({ hit, suggested, fallbackCover, onOpen }) {
   const covers = [hit.cover, fallbackCover].filter(Boolean);
@@ -22,7 +22,7 @@ export default function NovelCard({ hit, suggested, fallbackCover, onOpen }) {
   const { why, lacks } = hitNotes(hit);
   const probe = probeNote(hit.probe);
   const site = hit.label || hit.site;
-  const facts = [hit.count > 0 && count(hit.count, hit.form), hit.status].filter(Boolean).join(" · ");
+  const facts = [hit.count > 0 && count(hit.count, rowsOf(hit)), hit.status].filter(Boolean).join(" · ");
   return (
     <div
       className={cn(

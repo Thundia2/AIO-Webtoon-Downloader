@@ -4,7 +4,7 @@ Read by novels/search.py (which hits are one row, how well a title fits) and by 
 of sites that sell a series volume by volume (volume_of). Vol.key is stored: it stands in
 novelarchive.st links and is the base of those series' ids (novels/sources/novelarchive.py
 _series_id), so a change to fold_title, split_title or volume_of must keep old keys
-findable. Pure functions; imports nothing of the project. The patterns are those of real titles: tests/test_novel_titles.py
+findable. row_name is for single chapters. Pure functions; imports nothing of the project. The patterns are those of real titles: tests/test_novel_titles.py
 has every one that was met.
 
 The version is part of the comparable title, because the texts differ: a light novel
@@ -54,6 +54,14 @@ def fold_title(s: str) -> str:
     spelled: "Overlord (Light Novel)" and "OVERLORD [LN]" are "overlord (ln)"."""
     words, mark = split_title(s)
     return f"{words} ({mark})" if mark else words
+
+
+def row_name(row: dict) -> str:
+    """A chapter by its full name, from a list's row or a stored info. Many lists begin again at
+    "Chapter 1" in every volume, so wherever a chapter stands alone (a file, a line of the log,
+    --chapters) its volume goes before it. Twin: UI-source/src/lib/novel.js unitName."""
+    within, label = row.get("within") or "", row.get("label") or ""
+    return f"{within} {label}" if within and within.casefold() not in label.casefold() else label
 
 
 class Vol(NamedTuple):

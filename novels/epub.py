@@ -48,12 +48,14 @@ from urllib.parse import quote, unquote
 
 from novels import text as T
 from novels.store import Book, Copy, Damaged, DEFAULT_SETTINGS, INDEX, Stale
+from novels.titles import row_name
 
 MANIFEST = "META-INF/aio-novel.json"
 OPF = "EPUB/content.opf"
 COVER = "EPUB/images/cover.jpg"
 CSS = "EPUB/style.css"
 FORMAT = 1
+OTHER = "Other chapters"  # names the book of those that the site puts into no volume, beside the volumes' books
 _FIXED = {"mimetype", "META-INF/container.xml", MANIFEST, OPF, COVER, CSS, "EPUB/nav.xhtml", "EPUB/toc.ncx",
           "EPUB/cover.xhtml"}
 META_KEYS = ("title", "authors", "description", "tags", "publisher", "cover")
@@ -91,7 +93,8 @@ img { max-width: 100%; max-height: 100%; }
 figcaption { font-size: 0.85em; }
 p.break { margin: 1em 0; text-align: center; text-indent: 0; }
 p.quote, p.note { margin: 0.8em 1.5em; text-indent: 0; }
-p.note { font-size: 0.9em; }
+p.note, p.footnote { font-size: 0.9em; }
+p.footnote { margin: 0.5em 0; text-indent: 0; }
 div.system, div.window { margin: 1em 0.5em; padding: 0.6em 0.8em; border: 1px solid; }
 div.system p, div.window p { text-indent: 0; }
 p.constellation, p.outerGod { text-indent: 0; font-style: italic; }
@@ -385,11 +388,11 @@ def seal(body: T.Body) -> str:
 
 @functools.lru_cache(maxsize=4)
 def _tails(index: str, _stamp: Tuple[int, int]) -> frozenset:
-    """Every chapter and volume name in a series' index (novels/store.py INDEX)."""
+    """Every chapter and volume name in a series' index (novels/store.py INDEX), as _slot_title uses them."""
     with open(index, encoding="utf-8", errors="surrogatepass") as fh:
         units = json.load(fh)["units"].values()
     infos = [u.get("info") or {} for u in units]
-    return frozenset(_text(i.get(k)) for i in infos for k in ("label", "volume") if i.get(k))
+    return frozenset(_text(n) for i in infos for n in (i.get("label"), i.get("volume"), i.get("within"), row_name(i)) if n)
 
 
 def is_generated_title(path: str, title: str) -> bool:
@@ -407,7 +410,7 @@ def is_generated_title(path: str, title: str) -> bool:
         if title == man["shown"]:
             return True
         tails = [title[len(n) + 3:] for n in names if title.startswith(f"{n} - ")]
-        if any(re.fullmatch(r"Part \d{3,}", t) for t in tails):
+        if any(re.fullmatch(rf"Part \d{{3,}}|{OTHER}", t) for t in tails):
             return True
         for folder in (os.path.dirname(path), os.path.dirname(os.path.dirname(path))):  # or Chapters/
             index = os.path.join(folder, INDEX)
@@ -488,11 +491,11 @@ class Epub:
     def _slot_title(self, slot: str, title: str, label: str = "") -> str:
         kind, _, which = slot.partition(":")
         return {"book": title, "part": f"{title} - Part {which.zfill(3)}",
-                "vol": f"{title} - {which}" if which else title, "ch": f"{title} - {label}"}[kind]
+                "vol": f"{title} - {which or OTHER}", "ch": f"{title} - {label}"}[kind]
 
     def name(self, slot: str, rec: Optional[dict]) -> str:
         if rec is not None:  # led by the sort key, so any program lists them in order
-            return self._stem(f"{rec['key']} {(rec.get('info') or {}).get('label', '')}".strip())
+            return self._stem(f"{rec['key']} {row_name(rec.get('info') or {})}".strip())
         if slot.startswith("vol:"):
             slot = "vol:" + re.sub(r"\d+", lambda m: m[0].zfill(2), slot[4:], count=1)
         return self._stem(self.title, self._slot_title(slot, ""))
@@ -791,7 +794,7 @@ class Epub:
             toc.append((rel, e.info["label"] or "Untitled", [(f"{rel}#{i}", h) for i, h in e.info["heads"]]))
             place([e.uid])
         place(list(pages))  # the chapter they followed has left the book
-        label = entries[0].info["label"] if entries else ""
+        label = row_name(entries[0].info["rec"].get("info") or {}) if entries else ""
         shown = self._slot_title(book.slot, book.meta.get("title") or self.title, label)
         if book.meta.get("title") != book.written.get("title"):
             shown = book.meta.get("title") or self.title

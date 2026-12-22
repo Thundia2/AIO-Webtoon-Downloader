@@ -1,0 +1,70 @@
+{
+ "id": 911,
+ "title": "The Clockmaker Who Counts Backwards",
+ "series_slug": "the-clockmaker-who-counts-backwards",
+ "thumbnail": "https://media.reaperscans.net/file/7BSHk1m/cover911.png",
+ "description": "<p dir=\"auto\">Filler synopsis, first paragraph.</p>\r\n<p>Second &amp;&nbsp;last.</p>",
+ "series_type": "Novel",
+ "tags": [
+  {
+   "id": 8,
+   "name": "Clocks",
+   "description": "",
+   "color": "#000000",
+   "meta": {
+    "pivot_series_id": 911,
+    "pivot_tag_id": 8
+   }
+  },
+  {
+   "id": 13,
+   "name": "Slow Life",
+   "description": null,
+   "color": "#000000",
+   "meta": {
+    "pivot_series_id": 911,
+    "pivot_tag_id": 13
+   }
+  }
+ ],
+ "rating": 4.5,
+ "status": "Ongoing",
+ "release_schedule": {},
+ "seasons": [],
+ "alternative_names": "거꾸로 세는 시계공 | TCWCB",
+ "studio": "Filler",
+ "author": "Ora Dial",
+ "authors": [
+  {
+   "id": 36,
+   "name": "Ora Dial",
+   "slug": "ora-dial"
+  }
+ ],
+ "is_original": false,
+ "language": "en",
+ "collections": [],
+ "release_year": "2019",
+ "plans": [],
+ "comic_chapter": null,
+ "meta": {
+  "metadata": {},
+  "is_pinned": false,
+  "who_bookmarked_count": "2",
+  "ratings_count": "1",
+  "chapters_count": "6"
+ },
+ "editions": [
+  {
+   "language": "vi",
+   "series_slug": "tho-dong-ho",
+   "title": "Thợ Đồng Hồ"
+  }
+ ],
+ "release_cadence": {
+  "recent_count": 6,
+  "days": 30,
+  "per_week": 1.4
+ },
+ "reading_format": "strip"
+}

@@ -1,0 +1,85 @@
+{
+ "success": true,
+ "data": {
+  "stats": {
+   "wordCount": 18,
+   "characterCount": 161,
+   "lineCount": 5,
+   "rawsCharacterCount": 5,
+   "preProofreadCharacterCount": 0
+  },
+  "novelTitleId": "the-lamp-keepers-ledger",
+  "novelTitle": "The Lamp Keeper's Ledger",
+  "chapterNumber": 3,
+  "chapterContentMarkdown": "(left out)",
+  "chapterContentHtml": "<p>The tower stood.</p>\n<p>{<em>Drawing by somebody, with thanks.</em>}<br>[[block:pics00000001]]</p>\n<hr>\n<p>[[block:cards0000001]]</p>\n<p>[[block:gone00000001]]</p>\n<p>And it went on standing.</p>\n",
+  "chapterContentPreProofread": "An older state of it.",
+  "chapterRaws": "등대",
+  "contentType": "normal",
+  "postedAt": "2026-07-10T03:13:59.016Z",
+  "raeiNovels": {
+   "chapterStatus": "posted",
+   "isProofread": false,
+   "isBonus": false,
+   "bonusPostAt": null,
+   "bonusMessage": null
+  },
+  "footnotes": [],
+  "processingErrors": [],
+  "novelBlocks": [
+   {
+    "id": "pics00000001",
+    "novelTitleId": "the-lamp-keepers-ledger",
+    "kind": "illustrations",
+    "slides": [
+     {
+      "image": {
+       "bucket": "novel-covers",
+       "imageName": "The Keeper_1784.webp"
+      },
+      "title": "The Keeper",
+      "novel": null,
+      "imageUrl": "https://ewr1.vultrobjects.com/novel-covers/the-lamp-keepers-ledger/The Keeper_1784.webp"
+     },
+     {
+      "image": {
+       "bucket": "novel-covers",
+       "imageName": "The Tower & Sea_1784.webp"
+      },
+      "title": "The Tower & Sea",
+      "novel": null,
+      "imageUrl": "https://ewr1.vultrobjects.com/novel-covers/the-lamp-keepers-ledger/The Tower & Sea_1784.webp"
+     }
+    ],
+    "kicker": "",
+    "border": "none",
+    "style": "cinematic"
+   },
+   {
+    "id": "cards0000001",
+    "novelTitleId": "the-lamp-keepers-ledger",
+    "kind": "novels",
+    "slides": [
+     {
+      "title": "Another novel",
+      "novel": {
+       "novelTitleId": "x"
+      },
+      "imageUrl": "https://ewr1.vultrobjects.com/novel-covers/x/cover.webp"
+     }
+    ]
+   }
+  ],
+  "chapterTag": "",
+  "chapterTitle": "",
+  "marks": [],
+  "id": "6a50c0ffee00000000000103",
+  "adjacentChapters": {
+   "prev": null,
+   "next": {
+    "chapterNumber": 4,
+    "status": "posted"
+   }
+  }
+ }
+}

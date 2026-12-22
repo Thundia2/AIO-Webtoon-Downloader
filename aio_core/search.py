@@ -88,12 +88,17 @@ def _disabled(stored: dict) -> dict:
     return {"disabledSites": d} if isinstance(d, list) and d else {}
 
 
+def _blogs(stored: dict) -> dict:
+    """settings.blogSearch: whether a search for novels asks the known blogs for new ones. Absent: it does."""
+    return {"blogSearch": False} if stored.get("blogSearch") is False else {}
+
+
 def tab_options(stored: dict, opts: Any) -> dict:
     """The Search tab's options as it shows them (session `opts`): the global
     settings every search honours, then the tab's own opts, which win. Was
     useSearch.js runSearch's finalOpts. The tab's "Disable & re-search" passes
     its own disabledSites, so a settings save racing the search cannot drop it."""
-    return {"collapseSplits": stored.get("collapseSplits") is True, **_disabled(stored), **jsval.spread(opts)}
+    return {"collapseSplits": stored.get("collapseSplits") is True, **_blogs(stored), **_disabled(stored), **jsval.spread(opts)}
 
 
 def tab_argv_options(stored: dict, shown: dict) -> dict:
@@ -139,6 +144,8 @@ def build_search_args(query: str, opts: dict) -> list:
             args += [flag, jsval.string(g(key))]
     if g("searchKind") in ("novels", "both"):
         args += ["--search-kind", g("searchKind")]
+        if g("blogSearch") is False:
+            args.append("--no-blog-search")
     if jsval.truthy(g("seededOnly")):
         args.append("--seeded-only")
     if jsval.truthy(g("multiSource")):

@@ -1,0 +1,134 @@
+{
+ "data": [
+  {
+   "id": 1,
+   "title": "Lamplight and Other Misfortunes",
+   "slug": "lamplight-and-other-misfortunes",
+   "tagline": "null",
+   "author_name": "Writer One",
+   "featured_image_key": "novels/00000000-1111-2222-3333-444444444444/cover.webp",
+   "featured_image_thumb_small_key": "novels/00000000-1111-2222-3333-444444444444/cover.webp",
+   "featured_image_thumb_medium_key": "novels/00000000-1111-2222-3333-444444444444/cover.webp",
+   "total_views": 0,
+   "novel_status": "ongoing",
+   "primary_genre": {
+    "id": 17,
+    "name": "Romance"
+   },
+   "genres": [
+    {
+     "id": 17,
+     "name": "Romance"
+    },
+    {
+     "id": 3,
+     "name": "Comedy"
+    }
+   ]
+  },
+  {
+   "id": 4711,
+   "title": "The Lamp Keeper Who Was Sent Away  Comes Home ~I'm Done With the Sea~",
+   "slug": "the-lamp-keeper-who-was-sent-away-comes-home",
+   "tagline": "null",
+   "author_name": "燈台 守",
+   "featured_image_key": "novels/00000000-1111-2222-3333-444444444444/cover.webp",
+   "featured_image_thumb_small_key": "novels/00000000-1111-2222-3333-444444444444/cover.webp",
+   "featured_image_thumb_medium_key": "novels/00000000-1111-2222-3333-444444444444/cover.webp",
+   "total_views": 0,
+   "novel_status": "completed",
+   "primary_genre": {
+    "id": 17,
+    "name": "Romance"
+   },
+   "genres": [
+    {
+     "id": 17,
+     "name": "Romance"
+    },
+    {
+     "id": 3,
+     "name": "Comedy"
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "title": "A Cook Who Thinks He’s a Baker",
+   "slug": "a-cook-who-thinks-he-s-a-baker",
+   "tagline": "パン屋ではない料理人",
+   "author_name": "Writer Two",
+   "featured_image_key": "novels/00000000-1111-2222-3333-444444444444/cover.webp",
+   "featured_image_thumb_small_key": "novels/00000000-1111-2222-3333-444444444444/cover.webp",
+   "featured_image_thumb_medium_key": "novels/00000000-1111-2222-3333-444444444444/cover.webp",
+   "total_views": 0,
+   "novel_status": "ongoing",
+   "primary_genre": {
+    "id": 17,
+    "name": "Romance"
+   },
+   "genres": [
+    {
+     "id": 17,
+     "name": "Romance"
+    },
+    {
+     "id": 3,
+     "name": "Comedy"
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "title": "Nothing to See Here",
+   "slug": "nothing-to-see-here",
+   "tagline": "Enjoy the fun!",
+   "author_name": null,
+   "featured_image_key": null,
+   "featured_image_thumb_small_key": null,
+   "featured_image_thumb_medium_key": null,
+   "total_views": 0,
+   "novel_status": "ongoing",
+   "primary_genre": {
+    "id": 17,
+    "name": "Romance"
+   },
+   "genres": [
+    {
+     "id": 17,
+     "name": "Romance"
+    },
+    {
+     "id": 3,
+     "name": "Comedy"
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "title": "The Last Lamp",
+   "slug": "the-last-lamp",
+   "tagline": "hiatus story",
+   "author_name": "Lampwright",
+   "featured_image_key": "novels/00000000-1111-2222-3333-444444444444/cover.webp",
+   "featured_image_thumb_small_key": "novels/00000000-1111-2222-3333-444444444444/cover.webp",
+   "featured_image_thumb_medium_key": "novels/00000000-1111-2222-3333-444444444444/cover.webp",
+   "total_views": 0,
+   "novel_status": "hiatus",
+   "primary_genre": {
+    "id": 17,
+    "name": "Romance"
+   },
+   "genres": [
+    {
+     "id": 17,
+     "name": "Romance"
+    },
+    {
+     "id": 3,
+     "name": "Comedy"
+    }
+   ]
+  }
+ ]
+}

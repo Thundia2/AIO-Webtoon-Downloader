@@ -44,6 +44,10 @@ LINKS = {
     "https://asurascans.com/novels/": False, "https://asurascans.com/novels": False, "https://asurascans.com/": False,
     "https://freewebnovel.io/old-slug": True, "https://freewebnovel.com/old-slug": False, "https://novelfull.com/x": False,
     "https://novelarchive.cc/novel?id=1": True, "https://lightnovel.to/novel/x": True, "https://lightnovel.top/novel/x": False,
+    "https://lantern.blogspot.com/2024/01/x.html": True, "http://WWW.lantern-2.blogspot.co.uk/p/x.html?m=1": True, "https://lantern.blogspot.de/": True,
+    "https://www.sousetsuka.com/p/x.html": True, "https://sousetsuka.com/p/x.html": True, "https://weebsread.blogspot.com/x": True,
+    "https://evilblogspot.com/x": False, "https://blogspot.com/x": False, "https://www.blogspot.com/x": False, "https://a.b.blogspot.com/x": False,
+    "https://lantern.blogspot.com.evil.com/x": False, "https://notsousetsuka.com/x": False, "https://lantern.blogspot.evil/x": False,
     "https://mangafire.to/title/x": False, "not a link": False, "": False,
 }
 
@@ -64,11 +68,14 @@ def test_the_screens_follow_the_same_rule(monkeypatch):
     module = (Path(__file__).resolve().parents[1] / "UI-source" / "src" / "lib" / "novel.js").as_uri()
     code = f"""const N = await import({json.dumps(module)}); const rows = {json.dumps([r for r in rows if r["novels"]])};
     const links = {json.dumps(list(LINKS))};
+    const asura = rows.map((r) => r.name === "asura" ? {{...r, domains: [...r.domains, "lantern.blogspot.com"]}} : r);
     process.stdout.write(JSON.stringify([links.map((l) => N.novelLink(l, rows)), N.novelLink(null, null),
+      [asura, [...asura].reverse()].map((x) => N.novelLink("https://lantern.blogspot.de/novels/x", x) + N.novelLink("https://other.blogspot.de/novels/x", x)),
       N.siteLabel("asura", rows), N.siteLabel("else", rows)]));"""
     r = subprocess.run(["node", "--input-type=module", "-e", code], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
-    got, none, *names = json.loads(r.stdout)
+    got, none, first, *names = json.loads(r.stdout)
+    assert first == ["pathonly"] * 2, "a host that a site names comes before the blogs of any name"
     assert {u: bool(k) for u, k in zip(LINKS, got)} == LINKS and none is None and names == ["Asura Scans", "else"]
     assert {k for k in got if k} == {"maybe", "path", "only"}
 
@@ -79,17 +86,22 @@ def test_every_host_has_its_handler_and_todays_host_is_the_one_asked():
         for h in (host, f"www.{host}"):
             url = f"http://{h}{site.path or '/novel'}/Ab-1?id=2#volumes=k"
             assert sites.get_handler_for_url(url) is handlers[site.name], url
-            assert canonical(url) == f"https://{site.hosts[0]}{site.path or '/novel'}/Ab-1?id=2#volumes=k"
+            want = f"https://www.{host}/novel/Ab-1" if site.blogs else f"https://{site.hosts[0]}{site.path or '/novel'}/Ab-1?id=2#volumes=k"
+            assert canonical(url) == want
     for s in SITES:  # a domain of the handler that no row knows would lose its novels
         assert {d.removeprefix("www.") for d in handlers[s.name].domains} == set(s.hosts)
         src = handlers[s.name].novel_source()
         assert type(src) is type(s.source()) and src.site == s.name and "~" not in s.name
     assert canonical("https://asuracomic.net/comics/x") == "https://asuracomic.net/comics/x"
+    for url in ("http://www.lantern.blogspot.co.id/p/x.html?m=1#top", "https://lantern.blogspot.com/p/x.html"):
+        assert sites.get_handler_for_url(url) is handlers["blogspot"] and canonical(url) == "https://lantern.blogspot.com/p/x.html"
+    assert canonical("https://lantern.blogspot.com/p/x.html#novel=a&page=b") == "https://lantern.blogspot.com/p/x.html#novel=a&page=b"
+    assert sites.get_handler_for_url("https://weebsread.blogspot.de/x") is handlers["weebsread"]
 
 
 def test_comics_do_not_notice_the_sites_without_comics():
     only = {s.name for s in SITES if s.only}
-    assert len(only) == 4 and not only & {h.name for h in sites.iter_search_capable_handlers()}
+    assert len(only) == 13 and not only & {h.name for h in sites.iter_search_capable_handlers()}
     assert not only & {h.name for h in sites._BASE_HANDLERS}
     assert sites.get_handler_for_url("https://freewebnovel.com/x") is None
 
@@ -489,3 +501,16 @@ def test_an_old_host_never_reaches_the_source_or_the_folder(env, monkeypatch):  
     assert seen[-1] == "https://volfake.test/s?x=1"
     assert [p.name for p in env.root.iterdir() if p.is_dir()] == [TITLE] and env.labels() == chapters(1, 2, 3, 4, 5)
     assert next(e for e in env.events if e["kind"] == "series")["url"] == "https://volfake.test/s?x=1"
+
+
+def test_each_blog_has_a_pause_of_its_own(monkeypatch):
+    """The pause is for one blog's sake; a search asks a dozen of them."""
+    from sites import hardening
+
+    waits = []
+    monkeypatch.setattr(hardening.MonotonicRateLimiter, "wait", lambda self, kind: waits.append(self))
+    web = type("S", (), {"headers": {}, "request": lambda self, method, url: type("R", (), {"status_code": 200, "text": "", "headers": {}})()})()
+    sites.get_handler_by_name("blogspot").configure_session(web, None)
+    for url in ("https://a.blogspot.com/p/x.html", "https://b.blogspot.com/p/x.html", "https://a.blogspot.com/p/y.html"):
+        web.request("GET", url)
+    assert waits[0] is waits[2] is not waits[1]

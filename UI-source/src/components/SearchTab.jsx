@@ -692,6 +692,27 @@ export default function SearchTab({
 
         )}
 
+        {/* settings.blogSearch, absent = on: aio_core/search.py _blogs. The same switch is in Settings,
+            Light Novels. Kept apart from the comics' filters: it is the only one that novels have. */}
+        {kind !== "comics" && (
+          <div className="flex items-center justify-between gap-3 rounded-lg border bg-card/50 p-3">
+            <div>
+              <Label htmlFor="opt-blog-search" className="text-xs font-medium block">
+                Check blogs for new novels
+              </Label>
+              <p className="text-[10px] text-muted-foreground mt-0.5">
+                Asks the known Blogspot blogs at most once a day. Off: only the blog novels built into the app.
+              </p>
+            </div>
+            <Switch
+              id="opt-blog-search"
+              checked={settings?.blogSearch !== false}
+              onCheckedChange={(v) => onSaveSettings?.({ blogSearch: v })}
+              disabled={isRunning}
+            />
+          </div>
+        )}
+
         {/* ── Advanced (collapsed) ── */}
         {kind !== "novels" && (
         <Collapsible title="Advanced search options">

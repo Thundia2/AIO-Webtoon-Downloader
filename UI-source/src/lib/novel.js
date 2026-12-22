@@ -3,9 +3,11 @@
 //
 // The engine's listing (electronAPI.previewNovel → novels/run.py list_json) and a
 // check row's `novel` block (aio_core/library/update_check.py diff_novel) name a
-// chapter as {uid, sid, label, volume?, is, why?, ignored?, met?, parts?}. `is`, `why`,
+// chapter as {uid, sid, label, volume?, within?, is, why?, ignored?, met?, parts?}. `is`, `why`,
 // `met` and `parts` are novels/plan.py's. A chapter is known by `uid` ONLY: labels repeat, may be
 // empty and are no numbers, so nothing here sorts or compares them.
+// What the rows are (volumes, or chapters) decides every count and the choice of files:
+// rowsOf. The form cannot say it, a site may list a light novel by its chapters.
 // The other input is a search result: the `novels` of --search-json, one
 // novels/search.py Hit each (novelRows, probeNote, hitNotes).
 //
@@ -35,7 +37,8 @@ export function splitFrom(how, text) {
 
 // What a link is, by the rows of --site-capabilities (sites.handler_capabilities): "only"
 // or "path" = a novel, "maybe" = known when the site is read, null = not a novel. Hosts
-// are compared whole. Twin: novels/sources/registry.py is_novel_link.
+// are compared whole, a listed one before those that only fit a site's pattern (blogs:
+// novel_hosts). Twin: novels/sources/registry.py site_of, is_novel_link.
 export function novelLink(url, sites) {
   let u;
   try {
@@ -44,7 +47,10 @@ export function novelLink(url, sites) {
     return null;
   }
   const host = u.hostname.toLowerCase().replace(/^www\./, "");
-  const s = (Array.isArray(sites) ? sites : []).find((x) => x.novels && (x.domains || []).includes(host));
+  const all = (Array.isArray(sites) ? sites : []).filter((x) => x.novels);
+  const blog = all.find((x) => x.novel_hosts && new RegExp(`^(?:${x.novel_hosts})$`).test(host));
+  const exact = blog ? host.replace(/^([^.]+\.[^.]+)\..*$/, "$1.com") : host;
+  const s = all.find((x) => (x.domains || []).includes(exact)) || blog;
   if (!s) return null;
   const under = s.novel_path;
   return under && !(u.pathname.startsWith(under) && u.pathname !== under) ? null : s.novels;
@@ -53,20 +59,45 @@ export function novelLink(url, sites) {
 // A site's name for people, from its stored handler name.
 export const siteLabel = (name, sites) => (Array.isArray(sites) ? sites : []).find((s) => s.name === name)?.display_name || name;
 
-export const isVolumes = (form) => form === "light_novel";
+export const isLight = (form) => form === "light_novel";
 
-export function count(n, form, word = "") {
-  const noun = isVolumes(form) ? "volume" : "chapter";
+// "volumes" = each row is a whole volume, "within" = chapters that lie in volumes,
+// "chapters" (novels/sources/__init__.py rows_are). Of a listing, a library entry's novel
+// block, a check row's or a search result. Without `rows` (an entry from before there was
+// one, most results) a light novel was listed by volumes.
+export const rowsOf = (x) => x?.rows || (isLight(x?.form) ? "volumes" : "chapters");
+
+// `rows`: rowsOf's answer.
+export function count(n, rows, word = "") {
+  const noun = rows === "volumes" ? "volume" : "chapter";
   return `${Number(n || 0).toLocaleString("en-US")} ${word ? `${word} ` : ""}${noun}${n === 1 ? "" : "s"}`;
 }
 
-export function filesText(files, form) {
-  if (isVolumes(form)) return "One book per volume";
+// A chapter by its full name: "Chapter 1" alone stands in every volume. Twin: novels/titles.py row_name.
+export const unitName = (u, between = " ") =>
+  u.within && !u.label.toLowerCase().includes(u.within.toLowerCase()) ? `${u.within}${between}${u.label}` : u.label;
+
+// "Volume 3, 4 chapters so far": the last volume of a list whose volumes grow by chapters,
+// as far as the site has it; null for any other list.
+export function growing(units) {
+  const name = [...(units || [])].reverse().find((u) => u.within)?.within;
+  return name ? `${name}, ${count(units.filter((u) => u.within === name).length, "within")} so far` : null;
+}
+
+// What a choice of files comes to for such rows. Twin: novels/run.py _for_rows.
+export function filesFor(files, rows) {
+  if (rows === "chapters") return files;
+  const single = rows === "within" && files.group === "chapter";
+  return { group: single ? "chapter" : "volume", split: null, keep: rows === "within" && !single && !!files.keep };
+}
+
+export function filesText(files, rows) {
+  if (rows === "volumes") return "One book per volume";
   const f = { ...NOVEL_FILES, ...(files || {}) };
   if (f.group === "chapter") return "One book per chapter";
   const text = f.group === "split" && f.split
     ? f.split[0] === "size" ? `A new book every ${splitShown(f.split)} MB` : `A new book every ${f.split[1]} chapters`
-    : "One book that grows";
+    : f.group === "volume" ? "One book per volume" : "One book that grows";
   return f.keep ? `${text}, and each chapter as its own file` : text;
 }
 
@@ -143,7 +174,7 @@ export function jobUnits(units, off, on = new Set()) {
   const all = units.every((u) => (offered(u) ? !off.has(u.uid) : !(askable(u) && on.has(u.uid))));
   return all ? undefined : named(chosen(units, off, on));
 }
-const named = (units) => units.map((u) => ({ uid: u.uid, sid: u.sid, label: u.label }));
+const named = (units) => units.map((u) => ({ uid: u.uid, sid: u.sid, label: unitName(u) }));
 
 // A "novel" recipe (aio_core/recipe.py novel_args); undefined fields are left out.
 export function novelRecipe({ job = {}, site, folderPath, title, editionName }) {
@@ -246,7 +277,7 @@ export function listNotes(listing) {
 export function novelFacts(n) {
   if (!n) return [];
   const out = [];
-  if (n.new) out.push(count(n.new, n.form, "new"));
+  if (n.new) out.push(count(n.new, rowsOf(n), "new"));
   if (n.opened) out.push(`${n.opened} no longer locked`);
   const grown = n.grown || 0;
   if (n.recheck > grown) out.push(`${n.recheck - grown} to replace with the site's text`);
@@ -282,10 +313,11 @@ export function runNotes(progress) {
 
 // ── Search results ──
 
-// The results as rows, {main, loose: [{title, light, hits}]}, all in the order given:
+// The results as rows, {main, loose: [{title, light, whole, hits}]}, all in the order given:
 // novels/search.py _arrange has sorted them and numbered the rows (`story`). A hit without
 // a number (a pasted link, an older result) is a row of its own. loose: no title in the row
-// fits what was asked. light: the site lists volumes and the title does not say otherwise.
+// fits what was asked. light: a site lists volumes and the title does not say otherwise;
+// whole: whole ones, not their chapters.
 export function novelRows(hits) {
   const rows = [];
   for (const h of hits || []) {
@@ -293,7 +325,10 @@ export function novelRows(hits) {
     if (last && h.story != null && last.story === h.story) last.hits.push(h);
     else rows.push({ story: h.story ?? null, title: h.title, hits: [h] });
   }
-  for (const r of rows) r.light = r.hits.some((h) => isVolumes(h.form)) && !/\b(?:wn|web\s*novel)\b/i.test(r.title);
+  for (const r of rows) {
+    r.light = r.hits.some((h) => isLight(h.form)) && !/\b(?:wn|web\s*novel)\b/i.test(r.title);
+    r.whole = r.hits.some((h) => rowsOf(h) === "volumes");
+  }
   const loose = (r) => r.hits.every((h) => h.fit === 0);
   return { main: rows.filter((r) => !loose(r)), loose: rows.filter(loose) };
 }

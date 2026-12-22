@@ -19,7 +19,8 @@ from aio_core import recipe as R
 from aio_core.library import update_check
 from novels import plan, search
 from novels import run as novel_run
-from novels.sources import LIGHT, Page, Source
+from novels.sources import LIGHT, WITHIN, Page, Source, rows_are
+from novels.titles import row_name
 
 MODULE = (Path(__file__).resolve().parents[1] / "UI-source" / "src" / "lib" / "novel.js").as_uri()
 
@@ -120,6 +121,38 @@ def test_a_size_is_bytes_on_the_way_to_the_engine_and_mb_on_the_screen(out):
     """Read as bytes, "5 MB" once gave every chapter its own book."""
     assert out["size"] == [["size", 5 * 1048576], 5, 100, ["ch", 1], "A new book every 5 MB"]
     assert "about 5.0 MB" in novel_run._describe({"group": "split", "split": out["size"][0]})
+
+
+def test_the_words_go_by_what_the_rows_are():
+    """82 chapters of a light novel are no 82 volumes."""
+    old, light, web = {"form": LIGHT}, {"form": LIGHT, "rows": WITHIN}, {"form": "unknown", "rows": "chapters"}
+    assert js("a[0].map((x) => [N.rowsOf(x), N.count(82, N.rowsOf(x)), N.count(1, N.rowsOf(x), 'new')])", [old, light, web, None]) == [
+        ["volumes", "82 volumes", "1 new volume"], ["within", "82 chapters", "1 new chapter"],
+        ["chapters", "82 chapters", "1 new chapter"], ["chapters", "82 chapters", "1 new chapter"]]
+    assert js("[N.novelFacts(a[0]), N.novelFacts(a[1])]", {**light, "new": 2}, {**old, "new": 2}) == [["2 new chapters"], ["2 new volumes"]]
+    hits = [asdict(search.Hit(site="one", url="u", title="Lantern", form=LIGHT, count=82, rows=r)) for r in ("", WITHIN)]
+    assert js("a[0].map(N.rowsOf)", hits) == ["volumes", "within"]
+    assert js("N.novelRows(a[0]).main.map((r) => [r.light, r.whole])", hits) == [[True, True], [True, False]]
+
+
+def test_a_choice_of_files_comes_to_the_same_here_and_in_the_engine():
+    kinds = [([{"volume": "Volume 1"}], "volumes"), ([{"volume": "", "within": "Volume 1"}, {"volume": ""}], "within"), ([{"volume": ""}], "chapters")]
+    assert [rows_are(r) for r, _kind in kinds] == [k for _r, k in kinds]
+    layouts = [{"group": g, "split": ["ch", 5] if g == "split" else None, "keep": keep} for g in ("book", "split", "chapter", "volume") for keep in (False, True)]
+    layouts = [novel_run.parse(json.dumps({"v": 1, "layout": x})).layout for x in layouts]
+    for _rows, kind in kinds:
+        assert js("a[0].map((f) => N.filesFor(f, a[1]))", layouts, kind) == [novel_run._for_rows(x, kind) for x in layouts], kind
+    assert js("a[0].map((f) => N.filesText(N.filesFor(f, 'within'), 'within'))", [layouts[0], layouts[1], layouts[4]]) == [
+        "One book per volume", "One book per volume, and each chapter as its own file", "One book per chapter"]
+
+
+def test_a_chapter_of_a_volume_by_its_full_name():
+    units = [{"label": "Prologue"}, {"label": "Chapter 1", "within": "Volume 2"}, {"label": "VOLUME 3 Chapter 1", "within": "Volume 3"},
+             {"label": "Chapter 2", "within": "Volume 3"}, {"label": "Extra"}]
+    want = ["Prologue", "Volume 2 Chapter 1", "VOLUME 3 Chapter 1", "Volume 3 Chapter 2", "Extra"]
+    assert js("a[0].map((u) => N.unitName(u))", units) == want == [row_name(u) for u in units]
+    assert js("[N.growing(a[0]), N.growing(a[0].slice(0, 2)), N.growing([a[0][0]]), N.growing(undefined)]", units) == [
+        "Volume 3, 2 chapters so far", "Volume 2, 1 chapter so far", None, None]
 
 
 def test_a_restored_chapter_does_not_bring_back_what_was_dismissed(out):

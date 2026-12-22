@@ -17,7 +17,9 @@ without asking the site again. Losing that note, like all of them, costs request
 What decides the file layout: the series' own stored settings. Flags count only
 when a series is new, or with --regroup: a script sends the same ones with every
 update, and those must not merge a split series or scatter a single book. The app
-sends a job instead (novels/job.py), and then no comic flag counts at all.
+sends a job instead (novels/job.py), and then no comic flag counts at all. Which layouts
+there are depends on what the site's rows are (novels/sources rows_are), so it is decided
+after the list was read.
 
 The tmp folder (tmpnovel_<hid>) holds units/ (novels/pending.py), run_params.json (what
 was asked, for a resume) and run_meta.json: for the app's lists, under "chosen" the chapters
@@ -49,10 +51,12 @@ from item_kinds import NOVEL_TMP_PREFIX
 from novels import choose, clean, epub, identity, locks, plan
 from novels.job import Job, parse
 from novels.pending import CHOICE, Pending
-from novels.sources import LIGHT, UNKNOWN, BadBody, Empty, Gone, Locked, Net, Page, Series, Source, SourceError, best_edition
+from novels.sources import (CHAPTERS, UNKNOWN, VOLUMES, WITHIN, BadBody, Empty, Gone, Locked, Net, Page, Series, Source, SourceError,
+                            best_edition, rows_are)
 from novels.sources.registry import canonical, label
 from novels.store import DEFAULT_SETTINGS, INDEX, SCHEMA, Busy, Newer, Stale, State, Store
 from novels.text import Body, canon, words, xml_safe
+from novels.titles import row_name
 
 # Starts every novel's hid. "~" turns up in no site's slug, so a novel can never be
 # taken for a comic of that name (aio-dl.py _series_identity_matches, grep is_novel_hid).
@@ -118,10 +122,10 @@ def hid_for(site: str, sid: str) -> str:
 # What was asked for
 # --------------------------------------------------------------------------
 
-def layout_from(args: Any, form: str, parse_size: Callable[[str], int]) -> dict:
-    """The layout this command line asks for (a new series, or --regroup)."""
+def layout_from(args: Any, rows: str, parse_size: Callable[[str], int]) -> dict:
+    """The layout this command line asks for (a new series, or --regroup). `rows`: rows_are."""
     asked = getattr(args, "_user_set_dests", set())
-    out = {"group": "volume" if form == LIGHT else "book", "split": None, "keep": False}
+    out = {"group": "book" if rows == CHAPTERS else "volume", "split": None, "keep": False}
     if getattr(args, "komikku", False) or "no_final_file" in asked:
         out["group"] = "chapter"
     elif getattr(args, "split", None):
@@ -254,9 +258,9 @@ def list_json(series: Series, hid: str, site: str, edition: str, rows: List[dict
     `chapters` stays empty: what compares chapter NUMBERS must find none here."""
     return {"hid": hid, "title": series.title, "url": series.url, "site": site, "site_label": label(site), "status": series.status,
             "authors": series.authors, "cover": series.cover, "genres": series.tags, "description": series.description, "kind": "novel", "form": series.form,
-            "total": 0, "chapters": [], "units_total": len(rows),
+            "rows": rows_are(rows, series.form), "total": 0, "chapters": [], "units_total": len(rows),
             "units": [{"uid": u, "sid": r["sid"], "label": r["label"], "is": units[u].cls,
-                       **({"volume": r["volume"]} if r["volume"] else {}), **({"why": units[u].why} if units[u].why else {}),
+                       **({"volume": r["volume"]} if r["volume"] else {}), **({"within": r["within"]} if r.get("within") else {}), **({"why": units[u].why} if units[u].why else {}),
                        **({"ignored": True} if units[u].ignored else {}), **({"failed": True} if units[u].last and units[u].why != "again" else {}),
                        **({"nopic": True} if units[u].nopic else {}), **({"ask": True} if units[u].ask else {}), **({"met": units[u].met} if units[u].met else {}),
                        **({"parts": list(units[u].parts)} if units[u].parts else {})}
@@ -283,6 +287,8 @@ class Run:
         self.vanished = 0                      # chosen chapters the site does not list any more
         self.picture: Optional[bytes] = None   # the cover, until a book has it
         self.local = False
+        self.things = "chapters"               # what the rows are, for the log
+        self.sizes: Dict[str, Tuple[str, int]] = {}  # book -> (its slot, chapters in it)
         # What a typed --chapters meant, [{uid, sid, label}]: kept in run_meta.json, so that a
         # resume takes the same chapters though the list has changed, or "-3" moved on.
         self.chosen: Optional[List[dict]] = None
@@ -304,6 +310,7 @@ class Run:
             self.series = s = self.source.series(self.url, self.net)
         except (SourceError, *_ODD) as e:
             raise Stop(f"The novel's page could not be read: {e}") from e
+        self.series = s = self._known(s)
         s.title = " ".join(xml_safe(s.title).split()) or "novel"
         self.hid = hid_for(self.site, s.id)
         if getattr(self.args, "list_chapters", False):
@@ -312,6 +319,37 @@ class Run:
         for r in s.remarks:
             print(f"[i] {r}")
         self._guarded(self._download)
+
+    def _known(self, s: Series) -> Series:
+        """The novel as the library has it, where a site's links do not say which novel they
+        lead to (Source.posts): else another link to it would begin a second entry. Not the
+        source's work, which knows nothing of the library."""
+        mine = self.source.posts(s)
+        if not mine:
+            return s
+        root, best = os.path.abspath(self.args.output_dir), (0, "")
+        for name in sorted(os.listdir(root)) if os.path.isdir(root) else ():
+            folder = os.path.join(root, name)
+            ledger = series_ledger.load_series_meta(folder) or {}
+            url = ledger.get("url") or ""
+            if ledger.get("site") != self.site or not url:
+                continue
+            if url in (s.url, self.url):
+                return s
+            if ledger.get("hid") == hid_for(self.site, s.id):
+                best = (float("inf"), url)
+                break
+            units = (_read_json(os.path.join(folder, INDEX)).get("units") or {}).values()
+            theirs = {(u.get("info") or {}).get("sid") for u in units} - {None}
+            shared = len(mine & theirs)
+            if shared * 2 >= min(len(mine), len(theirs)) > 0:
+                best = max(best, (shared, url))
+        if not best[0]:
+            return s
+        try:
+            return self.source.join(s, best[1], self.net)
+        except (SourceError, *_ODD) as e:
+            raise Stop(f"The novel's page could not be read: {e}") from e
 
     def _guarded(self, work: Callable[[], None], lock: bool = True) -> None:
         try:
@@ -330,6 +368,19 @@ class Run:
         except identity.ListingShrank as e:
             raise Stop(f"Nothing was changed: {e}. That looks like a fault of the site.", "novel_list_shrank") from e
 
+    def _vet(self, saved: Optional[str], other: bool) -> None:
+        """`saved`: the translation that the books have. `other`: one was asked for."""
+        if saved is None or other:
+            told = list(self.series.remarks)
+            try:
+                self.source.vet(self.series, saved, self.net)
+            except (SourceError, *_ODD) as e:
+                raise Stop(f"The translations on the site could not be read: {e}") from e
+            if not getattr(self.args, "list_chapters", False):  # which sends all of them in its answer
+                for r in self.series.remarks:
+                    if r not in told:
+                        print(f"[i] {r}")
+
     def _units(self, edition: str) -> List[dict]:
         try:
             rows = self.source.units(self.series, edition, self.net)
@@ -339,9 +390,13 @@ class Run:
         if not rows:
             raise Stop("The site lists no chapters of this translation.")
         for n, r in enumerate(rows, 1):
-            for k in ("label", "volume"):
-                r[k] = " ".join(xml_safe(r[k]).split())
+            for k in ("label", "volume", "within"):
+                if k in r:
+                    r[k] = " ".join(xml_safe(r[k]).split())
             r["label"] = r["label"] or f"Chapter {n}"
+            if r["volume"] or not r.get("within"):
+                r.pop("within", None)  # it is stored: an empty one would rewrite the books of every older novel
+        self.things = VOLUMES if rows_are(rows) == VOLUMES else CHAPTERS
         return rows
 
     def _store(self, folder: str, settings: dict) -> Store:
@@ -429,7 +484,7 @@ class Run:
 
     def _peek(self, row: dict) -> Optional[list]:
         """A listed chapter's text, only to compare it; None when the site does not give it."""
-        self.h.beat("chapter", row["label"])
+        self.h.beat("chapter", row_name(row))
         try:
             return self._page(row)[1]
         except (*_ONE, *_SHUT):
@@ -470,6 +525,9 @@ class Run:
         # Another translation than the saved one can be looked at, as if nothing were here.
         asked = self.job.edition if self.job else None
         look = asked is not None or bool(self.args.group)
+        if s.refuse and not fixed:
+            raise Stop(s.refuse)
+        self._vet(had if fixed else None, bool(self.args.group) or asked not in (None, had))
         edition = choose_edition(s, had if fixed and not look else None, self.args.group, asked, before=had)
         if edition != had:
             waiting = self._waiting(tmp, edition).left(tidy=False)
@@ -510,19 +568,21 @@ class Run:
         stored, sound = self._stored(folder, state)
         pending = self._waiting(tmp, stored.get("edition"))
         waiting = pending.left()
+        rows = rows_are((r.get("info") or {} for r in [*(state.recs if state else {}).values(), *waiting.values()]), s.form)
+        self.things = VOLUMES if rows == VOLUMES else CHAPTERS
         told = self._answers(folder, state, pending, job.answers or {})
         waiting = pending.left() if told else waiting
         settings = None
         if job.layout or (not sound and stored):
             settings = {**{k: stored[k] for k in ("edition", "site", "hid", "title") if k in stored},
-                        **(_for_form(job.layout, s.form) if job.layout else _layout_of(stored))}
+                        **(_for_rows(job.layout, rows) if job.layout else _layout_of(stored))}
             if folder and job.layout:
                 print(f"  Files: {_describe({**stored, **settings})}")
         if not (folder or (waiting and settings)) or not (waiting or told or job.layout or (state and state.stages)):
             print("There is nothing to finish for this novel.")
             return h.emit("done", ok=True, aborted=False, output_dir=folder or root)
         if waiting:
-            print(f"  {len(waiting)} downloaded chapters are put into the book.")
+            print(f"  {len(waiting)} downloaded {self.things} are put into the book.")
         folder = h.claim_folder(s.title, root=root, on_claim=lambda f: claim(f, settings, state), **self._where())
         try:
             with open(os.path.join(tmp, "cover.jpg"), "rb") as f:
@@ -566,7 +626,10 @@ class Run:
         empty = not any(r.get("hash") for r in (state.recs if state else {}).values())
         had = stored.get("edition")
         waits = list(self._waiting(tmp, had).left()) if had is not None else []
+        if s.refuse and empty and not waits:
+            raise Stop(s.refuse)
         asked = job.edition if job else None
+        self._vet(had if waits or not empty else None, bool(a.group) if not job else asked not in (None, had))
         if job and job.discard and empty and waits and asked not in (None, had):
             choose_edition(s, None, [], asked)  # it exists: else nothing is dropped
             for uid in waits:
@@ -581,26 +644,26 @@ class Run:
         waiting = pending.left()
         synced, units, _known = self._compare(rows, state, had, edition, waiting, folder)
         if synced.moved:
-            print(f"[i] The site now lists {synced.moved} known chapters in another place. They stay where they are in the book.")
+            print(f"[i] The site now lists {synced.moved} known {self.things} in another place. They stay where they are in the book.")
 
-        settings = None
+        settings, kind = None, rows_are(rows)
         fresh = had is None or empty or getattr(a, "regroup", False)
         if fresh or not sound or (job and job.layout):
             if not job and fresh:
-                layout = layout_from(a, s.form, h.parse_size)
+                layout = layout_from(a, kind, h.parse_size)
             elif job and (job.layout or had is None):
-                layout = _for_form(job.layout or job.default_layout or {"group": "book", "split": None, "keep": False}, s.form)
+                layout = _for_rows(job.layout or job.default_layout or {"group": "book", "split": None, "keep": False}, kind)
             else:  # an earlier run's choice: no text yet, or its index is lost
                 layout = _layout_of(stored)
             settings = {**layout, "edition": edition, "site": self.site, "hid": self.hid, "title": stored.get("title") or s.title}
             print(f"  Files: {_describe({**stored, **settings})}")
         elif not job and ("split" in getattr(a, "_user_set_dests", ()) or getattr(a, "komikku", False)) and any(
-                stored[k] != v for k, v in layout_from(a, s.form, h.parse_size).items()):
+                stored[k] != v for k, v in layout_from(a, kind, h.parse_size).items()):
             print(f"[i] This novel keeps its file layout ({_describe(stored)}). Add --regroup to change it.")
 
         if waiting:
             h.emit("phase", phase="resuming")
-            print(f"  {len(waiting)} chapters from an earlier run are waiting and will be used.")
+            print(f"  {len(waiting)} {self.things} from an earlier run are waiting and will be used.")
         live = state.live if state else {}
         typed = (a.chapters or "all").strip().lower() != "all" and (not job or job.places)
         # The app sends --chapters beside a job only for a pasted link started at once,
@@ -613,32 +676,31 @@ class Run:
             there = {r["sid"]: u for u, r in zip(synced.order, rows)}
             ours, called = set(synced.order), {}
             for u, r in zip(synced.order, rows):
-                name = tuple(choose.tokens(r["label"]))
-                called[name] = None if name in called or not name else u
+                for name in {tuple(choose.tokens(n)) for n in (r["label"], row_name(r))}:
+                    called[name] = None if name in called or not name else u
             chosen = [p["uid"] if p["uid"] in ours else there.get(p["sid"]) or called.get(tuple(choose.tokens(p.get("label") or "")))
                       for p in picks or ()]
             picked = set(chosen)
             wanted = [u for u in synced.order if not named or u in picked]
             self.vanished = chosen.count(None)
             if self.vanished:
-                print(f"[i] {self.vanished} chosen chapters are no longer on the site.")
+                print(f"[i] {self.vanished} chosen {self.things} are no longer on the site.")
             if self.vanished and not wanted and not waiting:
-                raise Stop("None of the chosen chapters is on the site any more. Nothing was changed.", "novel_selection_gone")
+                raise Stop(f"None of the chosen {self.things} is on the site any more. Nothing was changed.", "novel_selection_gone")
         else:
             try:
                 at, lacking = choose.choose(a.chapters, rows)
             except choose.Unclear as e:
                 raise Stop(f"--chapters: {e}\nNothing was downloaded.", "novel_selection_unclear") from e
             wanted = [synced.order[i] for i in at]
-            real = [x for x in map(choose.number, rows) if x is not None]
-            has = f"the site has {'volumes' if rows[0]['volume'] else 'chapters'} {min(real):g} to {max(real):g}" if real else f"the list has {len(rows)} chapters"
+            has = choose.extent(rows)
             if not wanted and live and re.search(r"\d\s*-\s*$", a.chapters):
                 print(f"Nothing from there on yet: {has}.")
             elif not wanted:
                 raise Stop(f"--chapters {a.chapters}: {has}. Nothing was changed.")
             elif lacking:
                 print(f"[i] Not on the site: {', '.join(lacking)}. For the rest: {has}.")
-            self.chosen = [{"uid": synced.order[i], "sid": rows[i]["sid"], "label": rows[i]["label"]} for i in at]
+            self.chosen = [{"uid": synced.order[i], "sid": rows[i]["sid"], "label": row_name(rows[i])} for i in at]
         row_of = dict(zip(synced.order, rows))
         todo = plan.todo(units, wanted, named)
         self.locked = sum(units[u].cls == plan.LOCKED and not units[u].ignored for u in set(wanted) - set(todo))
@@ -654,7 +716,7 @@ class Run:
             waiting = pending.left() if told else waiting
         lost = [u for u in todo if units[u].why == "lost"]
         if lost:
-            print(f"[i] {len(lost)} chapters were saved before but their file is gone; they are downloaded again.")
+            print(f"[i] {len(lost)} {self.things} were saved before but their file is gone; they are downloaded again.")
         if not todo and not waiting and not told and (settings is None or not folder):
             self.idle = True
             print(self._nothing([units[u] for u in wanted if not units[u].ignored]))
@@ -664,8 +726,8 @@ class Run:
             # Still settles the folder: a book edited, renamed or left half done.
             self._fetch_cover(tmp, state)
             return self._finish(folder, tmp, pending, self._settle(folder, pending, None, synced, {}))
-        print(f"  Selected {len(todo)} of {len(rows)} chapters"
-              + (f": {row_of[todo[0]]['label']} ... {row_of[todo[-1]]['label']}." if todo else "."))
+        print(f"  Selected {len(todo)} of {len(rows)} {self.things}"
+              + (f": {row_name(row_of[todo[0]])} ... {row_name(row_of[todo[-1]])}." if todo else "."))
         h.emit("chapters_selected", total=len(todo))
 
         self.folder = folder = h.claim_folder(s.title, root=root, on_claim=lambda f: claim(f, settings, state, had != edition), **where)
@@ -683,7 +745,7 @@ class Run:
         # A doubtful chapter that could not be had again still has its text, and a locked one
         # is no failure (it is not among the missed).
         if todo and len(self.missed) == len(todo) and any(u not in live for u in todo):
-            raise Stop(f"None of the {len(todo)} chapters could be downloaded. First reason: {next(iter(self.missed.values()))}")
+            raise Stop(f"None of the {len(todo)} {self.things} could be downloaded. First reason: {next(iter(self.missed.values()))}")
 
     @staticmethod
     def _nothing(asked: List[plan.Unit]) -> str:
@@ -738,8 +800,9 @@ class Run:
         sizes: List[Tuple[str, int]] = []  # (label, words) of the chapters fetched here
         for n, uid in enumerate(todo, 1):
             row = row_of[uid]
-            self.h.beat("chapter", row["label"])
-            self.h.emit("chapter_start", chapter=n, label=row["label"], resumed=uid in waiting)
+            name = row_name(row)
+            self.h.beat("chapter", name)
+            self.h.emit("chapter_start", chapter=n, label=name, resumed=uid in waiting)
             if uid in waiting:
                 continue
             held = state.live.get(uid) if state and uid in redo else None
@@ -752,7 +815,7 @@ class Run:
             try:
                 body, flags, nopic, page = self._chapter(row)
             except _SHUT as e:
-                print(f"  [i] {row['label']}: {'locked on the site' if isinstance(e, Locked) else 'the site has no text for it'}")
+                print(f"  [i] {name}: {'locked on the site' if isinstance(e, Locked) else 'the site has no text for it'}")
                 wait = {"met": int(time.time()), "times": ((self.notes.get(uid) or {}).get("times") or 0) + 1}
                 if uid in redo:  # what is held stays, and rests like a lock
                     states[uid] = {"recheck": "failed", **wait}
@@ -763,7 +826,7 @@ class Run:
                 shut += 1
                 if shut >= _SHUT_ROW and n < len(todo):
                     self.unasked = sum(rest not in waiting for rest in todo[n:])
-                    print(f"[i] {shut} chapters in a row are locked or empty, so this run stops asking. What it has is saved.")
+                    print(f"[i] {shut} {self.things} in a row are locked or empty, so this run stops asking. What it has is saved.")
                     break
                 continue
             except SourceError as e:
@@ -771,10 +834,10 @@ class Run:
                 # One that has a text keeps it, and is asked for last from now on.
                 states[uid] = {"recheck": "failed"} if uid in redo else {**_FORGET, "state": "missing"}
                 self.missed[uid] = str(e)
-                print(f"  [!] {row['label']}: {e}", file=sys.stderr)
+                print(f"  [!] {name}: {e}", file=sys.stderr)
                 bad += 0.2 if isinstance(e, _ONE) else 1
                 if bad >= _GIVE_UP - 0.01:
-                    print("[!] Too many chapters in a row failed, so this run stops asking. What it has is saved.", file=sys.stderr)
+                    print(f"[!] Too many {self.things} in a row failed, so this run stops asking. What it has is saved.", file=sys.stderr)
                     for rest in todo[n:]:
                         if rest not in waiting:
                             self.missed[rest] = "not asked for: the site stopped answering"
@@ -782,20 +845,20 @@ class Run:
                 continue
             bad, shut = 0.0, 0
             for f in flags:
-                print(f"  [i] {row['label']}: {f}")
+                print(f"  [i] {name}: {f}")
             got = page.received
             short = bool(page.stated) and got < page.stated * 0.98 and page.stated - got > 5
             if units[uid].nopic and held and (short or nopic >= held.rec["nopic"]):
-                print(f"  [i] {row['label']}: the site does not have it any better. Yours stays.")
+                print(f"  [i] {name}: the site does not have it any better. Yours stays.")
                 continue
             if grown:
                 ours = self._held(self.folder, held, pending, uid)
                 if ours is not None and words(body.blocks) <= words(ours):
-                    print(f"  [i] {row['label']}: the site lists more parts of it, but not more text. Yours stays.")
+                    print(f"  [i] {name}: the site lists more parts of it, but not more text. Yours stays.")
                     states[uid] = {**_FORGET, "recheck": "", "parts": parts.get(row["sid"])}
                     continue
             if not row["volume"]:
-                sizes.append((row["label"], words(body.blocks)))
+                sizes.append((name, words(body.blocks)))
             hash_ = epub.seal(body)
             rec = {**synced.records[uid], "uid": uid, "trans": "own", "placed": True,
                    "size": sum(len(b[2].encode("utf-8")) for b in body.blocks if b[0] != "img") + sum(map(len, body.assets.values()))}
@@ -815,8 +878,8 @@ class Run:
                 rec["redo"] = True  # novels/pending.py ops
             pending.save(rec, hash_, body)
             states[uid] = {**_FORGET, "state": "have", **({"recheck": ""} if uid in redo else {})}
-            print(f"  [{n}/{len(todo)}] {row['label']}")
-            self.h.emit("chapter_saved", chapter=n, label=row["label"], format="text")
+            print(f"  [{n}/{len(todo)}] {name}")
+            self.h.emit("chapter_saved", chapter=n, label=name, format="text")
         for i, (what, n) in enumerate(sizes):
             near = [m for _l, m in sizes[max(0, i - 10):i] + sizes[i + 1:i + 11]]
             usual = statistics.median(near) if len(near) >= 5 else 0
@@ -931,7 +994,7 @@ class Run:
         nopic = sum(not n for n in names.values())
         if nopic:
             flags.append(f"{nopic} of its pictures could not be had from the site. "
-                         + ("Check for updates on the novel's page in the Library to try again" if self.job else "Name this chapter with --chapters to try again"))
+                         + ("Check for updates on the novel's page in the Library to try again" if self.job else f"Name this {self.things[:-1]} with --chapters to try again"))
         if not assets and words(blocks) < 5:
             flags.append(f"it has only {words(blocks)} words")
         return Body(blocks, assets, removed), flags, nopic, page
@@ -1018,11 +1081,13 @@ class Run:
         fetch, so its selection must stay for a resume."""
         h = self.h
         waited = pending.left()
-        short = [(waited[u]["info"]["label"], *waited[u]["short"]) for u in res.done if waited.get(u, {}).get("short")]
+        short = [(row_name(waited[u]["info"]), *waited[u]["short"]) for u in res.done if waited.get(u, {}).get("short")]
         for uid in (*res.done, *res.refused):
             pending.drop(uid)
         for f in res.written:
-            print(f"EPUB saved \u2192 {f}")
+            slot, n = self.sizes.get(f, ("", 0))  # of a volume that grows by chapters: how far it is
+            so_far = f" ({slot[4:] or epub.OTHER}, {n} chapter{'' if n == 1 else 's'} so far)" if slot.startswith("vol:") else ""
+            print(f"EPUB saved \u2192 {f}{so_far}")
             h.emit("file_saved", format="epub", path=os.path.join(folder, *f.split("/")))
         for f in res.kept:
             print(f"[i] An older file with text of its own was moved to '{f}'.")
@@ -1036,16 +1101,16 @@ class Run:
             self._reader_files(folder)
         h.warn_duplicates(folder, hid=self.hid, site=self.site, url=self.series.url)
         if self.missed:
-            print(f"[!] {len(self.missed)} chapters could not be downloaded. The next run tries them again.")
+            print(f"[!] {len(self.missed)} {self.things} could not be downloaded. The next run tries them again.")
             h.emit("still_missed", count=len(self.missed), log_path=None)
         if self.locked and not self.idle:
-            print(f"[i] {self.locked} chapters are locked on the site.")
+            print(f"[i] {self.locked} {self.things} are locked on the site.")
         if self.empty:
-            print(f"[i] {self.empty} chapters have no text on the site. They are not asked for again unless you name them.")
+            print(f"[i] {self.empty} {self.things} have no text on the site. They are not asked for again unless you name them.")
         if self.asked:
             print(f"[i] {self.asked} longer versions wait for your decision. Your books are unchanged until then.")
         if self.unasked:
-            print(f"[i] {self.unasked} chapters behind these were not asked for. The next run goes on there.")
+            print(f"[i] {self.unasked} {self.things} behind these were not asked for. The next run goes on there.")
         self._tell(saved=len(res.done), waiting=len(res.waiting))
         if res.held:
             names = ", ".join(f"'{f}'" for f in res.held)
@@ -1059,7 +1124,7 @@ class Run:
         print("\nDone.")
         # Last in the log, where the user looks for it.
         if short:
-            print(f"\n[!] Parts of {len(short)} saved chapters may be missing: the site sent fewer words than it states.")
+            print(f"\n[!] Parts of {len(short)} saved {self.things} may be missing: the site sent fewer words than it states.")
             for what, got, stated in short:
                 print(f"  {what}: {100 - 100 * got / stated:.0f}% missing ({got:,} of {stated:,} words)")
         h.emit("done", ok=True, aborted=False, output_dir=folder)
@@ -1079,11 +1144,16 @@ class Run:
                 f"<{k}>{escape(epub._text(v), quote=False)}</{k}>" for k, v in tags.items() if v) + "</ComicInfo>\n")
         path = os.path.join(folder, "cover.jpg")
         data = None if os.path.exists(path) else self.codec.cover_of(next(iter(state.files)))
+        self.codec.close()  # an open book cannot be moved on Windows, by a later run in this process either
         if data:
             atomic_io.write_bytes(path, data)
 
     def _ledger(self, folder: str, state: State) -> None:
         s = self.series
+        rows = rows_are((r.get("info") or {} for r in state.recs.values()), s.form)
+        if rows == WITHIN:
+            self.sizes = {os.path.relpath(p, folder).replace("\\", "/"): (b.slot, len(b.units)) for p, b in state.files.items()
+                          if not any((c.rec.get("info") or {}).get("volume") for c in b.units.values())}
         block = {
             "schema": 1, "units": len(state.live),
             "unproven": _unproven(state),
@@ -1097,6 +1167,7 @@ class Run:
             "asks": [{"uid": u, "label": state.recs[u]["info"]["label"], **n["ask"]} for u, n in state.notes.items()
                      if n.get("ask") and u in state.live and not state.live[u].rec.get("edited")],
             "edition": state.settings.get("edition"), "files": _layout_of(state.settings), "form": s.form,
+            "rows": rows,  # what `units` and the other numbers count; a ledger without it is older: lib/novel.js rowsOf
             "language": getattr(self.args, "language", None) or "en", "format": "epub",
         }
         ours = next((e for e in s.editions if e.id == block["edition"]), None)
@@ -1151,9 +1222,14 @@ def _layout_of(settings: dict) -> dict:
     return {k: settings.get(k) for k in ("group", "split", "keep")}
 
 
-def _for_form(layout: dict, form: str) -> dict:
-    """A light novel's units are volumes, and each is a book whatever was chosen."""
-    return {"group": "volume", "split": None, "keep": False} if form == LIGHT else dict(layout)
+def _for_rows(layout: dict, rows: str) -> dict:
+    """What the app's choice comes to (`rows`: rows_are). Whole volumes are a book each, whatever
+    was chosen. Chapters that lie in volumes make a book per volume, or each its own where that
+    was chosen, and may be saved as single files beside it. Twin: lib/novel.js filesFor."""
+    if rows == CHAPTERS:
+        return dict(layout)
+    single = rows == WITHIN and layout["group"] == "chapter"
+    return {"group": "chapter" if single else "volume", "split": None, "keep": rows == WITHIN and not single and bool(layout["keep"])}
 
 
 def _written(state: State) -> dict:
@@ -1181,20 +1257,70 @@ def _describe(s: dict) -> str:
 
 
 def _volumes(rows: List[dict], synced: identity.Synced, known: Dict[str, dict]) -> None:
-    """A volume's name is the name of its book, so it is given once: a known unit keeps
-    the one it has, and two rows called "Volume 3" must not become one book, also when
-    the site no longer lists the first. Changes `rows` and `synced.records`."""
-    taken = {(r.get("info") or {}).get("volume") for r in known.values()}
+    """A volume's name is the name of its book, and a known unit stays in the book it has,
+    also when the site renames the volume or moves the chapter. Changes `rows` and
+    `synced.records` to the books' names.
+
+    Whole volumes: each name is given once; two rows called "Volume 3" must not become one
+    book, also when the site no longer lists the first. Chapters `within` one share its name.
+    A new one goes to the book that the others of its volume are in, whatever the site calls
+    the volume by now (_Books). One that the site had put into no volume before goes to that
+    of the volume it names now; only then does a chapter change its book."""
+    olds = {u: r.get("info") or {} for u, r in known.items()}
+    books = _Books(rows, synced, olds)
     for uid, row in zip(synced.order, rows):
-        info = synced.records[uid]["info"]
-        had = (known.get(uid, {}).get("info") or {}).get("volume")
-        if row["volume"] and not had:
-            had, n = row["volume"], 1
-            while had in taken:
-                n += 1
-                had = f"{row['volume']} ({n})"
-            taken.add(had)
-        row["volume"] = info["volume"] = had or ""
+        info, old = synced.records[uid]["info"], olds.get(uid) or {}
+        whole, within = old.get("volume") or "", old.get("within") or ""
+        if not whole and not within:
+            if row["volume"]:
+                whole = books.new(row["volume"])
+            elif row.get("within"):
+                within = books.of(row["within"])
+        for r in (row, info):
+            r["volume"] = whole
+            r.pop("within", None)
+            if within and not whole:
+                r["within"] = within
+
+
+class _Books:
+    """Which book a volume of the site's list is, told by the chapters they share: a site that
+    puts a "Volume 0" before the others, or calls volume 3 "Dusk" from now on, changes names
+    only. A book's own name counts first, so a chapter that moves to a new volume does not
+    take the old book along."""
+
+    def __init__(self, rows: List[dict], synced: identity.Synced, olds: Dict[str, dict]) -> None:
+        self.taken = {o.get("volume") or o.get("within") for o in olds.values()}
+        now: Dict[str, Dict[str, int]] = {}  # book -> what the site calls the volume of its chapters: how many
+        for uid, row in zip(synced.order, rows):
+            book, name = (olds.get(uid) or {}).get("within"), row.get("within")
+            if book and name:
+                names = now.setdefault(book, {})
+                names[name] = names.get(name, 0) + 1
+        self.found: Dict[str, str] = {}      # the site's name -> the book
+        best: Dict[str, Tuple[bool, int]] = {}
+        for book, names in now.items():
+            name = book if book in names else max(names, key=lambda n: names[n])
+            fit = name == book, names[name]
+            if name not in best or fit > best[name]:
+                best[name], self.found[name] = fit, book
+        # Books whose chapters the site no longer lists: a volume of that name is theirs.
+        self.idle = {o["within"] for o in olds.values() if o.get("within")} - set(now)
+
+    def new(self, name: str, idle: bool = False) -> str:
+        """`name`, or with a number where another volume's book is called so."""
+        book, n = name, 1
+        while book in self.taken and not (idle and book in self.idle):
+            n += 1
+            book = f"{name} ({n})"
+        self.taken.add(book)
+        self.idle.discard(book)
+        return book
+
+    def of(self, name: str) -> str:
+        if name not in self.found:
+            self.found[name] = self.new(name, idle=True)
+        return self.found[name]
 
 
 def claim(folder: str, settings: Optional[dict], state: Optional[State] = None, anew: bool = False) -> None:

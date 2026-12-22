@@ -14,6 +14,7 @@ import sys
 import threading
 import xml.etree.ElementTree as ET
 import zipfile
+from dataclasses import replace
 
 import pytest
 from PIL import Image, ImageCms
@@ -697,3 +698,43 @@ def test_an_update_of_all_reads_what_its_children_write(env, monkeypatch):
     env.mp.setattr(sys, "argv", ["aio-dl.py", "--update-all", "--output-dir", str(env.root)])
     env.aio.main()
     assert seen and all(kw.get("encoding") == "utf-8" and kw.get("errors") == "replace" for kw in seen)
+
+
+def test_a_novel_the_source_advises_against_is_not_begun_but_goes_on(env, monkeypatch):
+    real = env.src.series
+    monkeypatch.setattr(env.src, "series", lambda url, net: replace(real(url, net), refuse="Half of it is missing."))
+    assert env.stop() == "[!] Half of it is missing." and not env.root.exists()
+    assert env.stop("--list-chapters") == "[!] Half of it is missing."
+    monkeypatch.setattr(env.src, "series", real)
+    env.run()
+    monkeypatch.setattr(env.src, "series", lambda url, net: replace(real(url, net), refuse="Half of it is missing."))
+    env.src.lists["g1"].append("Chapter 6")
+    env.run("--list-chapters")
+    env.run()
+    assert env.src.asked == ["Chapter 6"]
+
+
+def test_translations_are_vetted_only_for_a_choice(env, monkeypatch, capsys):
+    seen = []
+
+    def vet(series, saved, net):
+        seen.append(saved)
+        series.editions = [e for e in series.editions if e.id == saved or e.id != "g1"]
+        series.remarks.append("Group g1 is empty.")
+    monkeypatch.setattr(env.src, "vet", vet)
+    env.run("--list-chapters")
+    assert "Group g1 is empty." in json.loads(capsys.readouterr().out.strip().splitlines()[-1])["remarks"]
+    env.run()
+    assert seen == [None, None] and env.meta()["novel"]["edition"] == "g2", "not the larger g1"
+    assert "[i] Group g1 is empty." in capsys.readouterr().out
+    env.run()
+    env.run("--list-chapters")
+    assert len(seen) == 2, "the books have a translation: an update looks at no other"
+    assert "No translation named g1" in env.stop("--group", "g1") and seen[2:] == ["g2"]
+
+
+def test_a_site_that_fails_while_translations_are_vetted_begins_nothing(env, monkeypatch):
+    def vet(*a):
+        raise SourceError("HTTP 500")
+    monkeypatch.setattr(env.src, "vet", vet)
+    assert "could not be read: HTTP 500" in env.stop() and not env.root.exists()

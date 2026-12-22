@@ -108,7 +108,7 @@ _DONE = re.compile("[.!?\u2026\"\u201d'\u2019*)\\]\u300d\u300f~]\\s*$")  # the e
 _REST = re.compile(r"[\s\[\](){}<>~\u261e\u261c\u27a4]*\.?[\s\[\](){}<>~\u261e\u261c\u27a4]*")  # no text: what held the mark
 _LINES = tuple(re.compile(p) for p in (
     rf"\W*we are moving {_NAME}(?:{_END})? to {_NAME}(?:{_END})?\W+please visit {_NAME}(?:{_END})? for more chapters\W*",
-    r"\W*end of this chapter\W*", r"tip: you can use left, right, a and d keyboard keys to browse between chapters\W*",
+    r"\W*(?:the )?end of (?:this |the )?chapter\W*", r"tip: you can use left, right, a and d keyboard keys to browse between chapters\W*",
     r"feilu reminds you: three things to read\W+favorites, recommendations\W*"))
 
 
@@ -276,7 +276,8 @@ def clean(blocks: list, title: str, *, rules: Rules = Rules(), volume: bool = Fa
         elif spans:
             removed += [["site mark", b[2][a:z].strip()] for a, z in sorted(spans)]
             _cut(b, spans)
-    prose = [i for i, b in enumerate(out) if b[0] != "img" and i not in drop]
+    # The edges are those of the text: behind it can stand its footnotes.
+    prose = [i for i, b in enumerate(out) if b[0] != "img" and b[1] != "footnote" and i not in drop]
     if not volume:
         first = []
         for i in prose[:3]:

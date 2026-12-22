@@ -292,7 +292,9 @@ def handler_capabilities() -> List[Dict[str, Any]]:
       volumes: overrides get_volumes (native volume releases; see
                BaseSiteHandler.supports_volumes)
       novels:  which links there lead to a novel: "only" (all), "path" (those below
-               novel_path), "maybe" (known when the page is read), or None. Twin of
+               novel_path), "maybe" (known when the page is read), or None. With
+               novel_hosts, a pattern of whole hosts, for more than `domains`
+               (every blog of Blogspot). Twin of
                the rule: novels/sources/registry.py is_novel_link
     Each is DERIVED from the code, never declared, so a UI can't offer something a
     handler doesn't implement: the flags by an override check, `novels` from the
@@ -316,6 +318,7 @@ def handler_capabilities() -> List[Dict[str, Any]]:
                 "volumes": cls.supports_volumes(),
                 "novels": site.links if site else None,
                 "novel_path": (site.path or None) if site else None,
+                "novel_hosts": (site.pattern or None) if site else None,
             }
         )
     return rows
