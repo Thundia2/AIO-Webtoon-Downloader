@@ -18,6 +18,8 @@ Node semantics kept on purpose (each one changes output if "fixed"):
 - directory entries are typed like libuv: on Windows ANY reparse point
   (symlink, junction) is a link, so it is neither a folder nor a file and is
   skipped, as `Dirent.isDirectory()` / `isFile()` said;
+- listing order is Node's: byte-sorted on POSIX (libuv sorts), filesystem order
+  on Windows (see _readdir; Linux CI and Android depend on the sort);
 - names read from disk pass through jsval.scrub_text (what Node's WTF-8 makes of
   a lone surrogate), and fs calls then use that same string, so a folder Node
   could not open is skipped here too;
@@ -89,9 +91,22 @@ def _kind(entry: os.DirEntry) -> str:
 
 
 def _readdir(path: str) -> list:
-    """`fs.readdirSync(path, {withFileTypes: true})` as [(name, kind)]; raises like it."""
+    """`fs.readdirSync(path, {withFileTypes: true})` as [(name, kind)]; raises like it.
+
+    Order is Node's, which differs by OS and is load-bearing (collator ties in the
+    scan keep listing order, so it picks a fork's "primary" folder; merge plans move
+    the first of two same-chapter files and mark the second a collision):
+    - POSIX (Linux CI, Android): libuv's uv_fs_scandir passes scandir(3) a strcmp
+      comparator (src/unix/fs.c uv__fs_scandir_sort), so Node lists by raw name
+      bytes. os.scandir returns getdents order (ext4 hash, tmpfs creation, ...), so
+      sort by os.fsencode(name), the exact bytes strcmp saw, before scrub_text.
+    - Windows: libuv's fs__scandir returns NtQueryDirectoryFile order unsorted, the
+      same order os.scandir gets, so nothing is sorted there."""
     with os.scandir(path) as it:
-        return [(jsval.scrub_text(e.name), _kind(e)) for e in it]
+        entries = list(it)
+    if os.name != "nt":
+        entries.sort(key=lambda e: os.fsencode(e.name))
+    return [(jsval.scrub_text(e.name), _kind(e)) for e in entries]
 
 
 def _ext(name: str) -> str:

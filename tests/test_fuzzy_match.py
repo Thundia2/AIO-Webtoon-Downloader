@@ -10,9 +10,25 @@ _TITLE_BAND_DELTA = 8), so if the two backends disagree the phone silently
 matches a different series than the desktop -- and the failure mode is a wrong
 cover and wrong tags, never an exception.
 
-These tests pin the disagreement. They re-derive it from the INSTALLED
-rapidfuzz rather than trusting the constant, so a rapidfuzz upgrade or a Python
-Unicode-table bump that widens the gap fails here instead of drifting.
+THE CONTRACT these tests hold: after fuzzy_match's normalization, the desktop's
+compiled backend and the phone's pure-Python backend give the same score. Two
+pairings matter, and they are tested separately:
+
+  1. SAME VERSION, both backends of the installed rapidfuzz -- the original
+     equivalence argument, and an exhaustive codepoint sweep.
+  2. DESKTOP vs THE REAL ANDROID WHEEL -- the installed compiled backend
+     against android/wheels/rapidfuzz-*-py3-none-any.whl, run in a subprocess.
+     This is the pairing users actually see. requirements.txt leaves rapidfuzz
+     unpinned and UI-source/electron/setup.js never upgrades it, so a desktop
+     runs whatever version it first installed, while the wheel stays where it
+     was vendored.
+
+The RAW (un-normalized) divergence is a per-version fact, not part of the
+contract: rapidfuzz has been closing it upstream (see
+_SEPARATOR_DIVERGENCE_BY_VERSION). Tests assert the measured fact for the
+installed version and fail when it WIDENS. They also fail when a version newer
+than the table behaves differently, so the table gets a new row instead of the
+change going unnoticed.
 
 Every test needs BOTH backends importable to compare them, so all of them skip
 on a machine with only one (which includes Android itself -- run these on
@@ -26,8 +42,14 @@ wheel this makes safe to ship).
 
 from __future__ import annotations
 
+import json
+import os
 import random
+import re
+import subprocess
+import sys
 import unicodedata
+from pathlib import Path
 
 import pytest
 
@@ -40,6 +62,49 @@ fuzz_cpp = pytest.importorskip(
 fuzz_py = pytest.importorskip("rapidfuzz.fuzz_py")
 utils_cpp = pytest.importorskip("rapidfuzz.utils_cpp")
 utils_py = pytest.importorskip("rapidfuzz.utils_py")
+
+import rapidfuzz  # noqa: E402  (after the skips: only meaningful when both backends exist)
+
+
+# Which codepoints the compiled and pure-Python backends OF THE SAME VERSION
+# disagree on as separators, as (first version, codepoints). Each row holds
+# until the next row's version. Measured by the exhaustive sweep below on
+# Python 3.13 (the version CI and the Android build use). Versions older than
+# 3.14.5 were never measured; the first row is assumed for them.
+#
+#   3.14.5, 3.14.6  `_` (Python `\W` treats it as a word char), U+0085 and
+#                   U+00A0 (Python `str.split()` splits on them, C++ split on
+#                   ASCII whitespace only)
+#   3.14.7          the Python default_process drops `_` the way C++ does
+#   4.0.0, 4.0.1    the C++ tokenizer splits on Unicode whitespace too
+#
+# _MATCH_SEPARATORS must still cover the union of the rows: a desktop keeps the
+# rapidfuzz it first installed, so a 3.x desktop paired with a phone is still a
+# live pairing (test_every_mapped_separator_is_a_measured_divergence).
+_SEPARATOR_DIVERGENCE_BY_VERSION = (
+    ((0, 0, 0), ("_", "\x85", "\xa0")),
+    ((3, 14, 7), ("\x85", "\xa0")),
+    ((4, 0, 0), ()),
+)
+
+
+def _version_tuple(text):
+    """"4.0.1" -> (4, 0, 1); pre-release tails are ignored."""
+    return tuple(int(m) for m in re.findall(r"\d+", text)[:3])
+
+
+def _expected_same_version_separators():
+    installed = _version_tuple(rapidfuzz.__version__)
+    expected = ()
+    for first, chars in _SEPARATOR_DIVERGENCE_BY_VERSION:
+        if installed >= first:
+            expected = chars
+    return expected
+
+
+# The codepoints that can be separators at all: the sweep's own definition.
+def _is_separator_candidate(ch):
+    return ch == "_" or ch.isspace() or unicodedata.category(ch) in ("Zs", "Zl", "Zp", "Cc")
 
 
 # Real strings from the matcher's documented failure cases (the AniList
@@ -192,18 +257,25 @@ def test_backends_agree_on_random_pairs_after_normalization():
     assert compared > 2500, compared
 
 
-def test_the_divergence_is_real_without_normalization():
-    """Guards the guard: if this ever stops failing, upstream fixed the
-    backends and the normalizer became dead weight -- worth knowing, and worth
-    deleting deliberately rather than by accident."""
+def test_same_version_raw_divergence_matches_the_version_table():
+    """Un-normalized, the installed version's two backends disagree exactly
+    when the version table says they have a separator divergence. The random
+    alphabet carries all three separators, so a non-empty row must show up and
+    an empty row must show nothing. A disagreement the table does not predict
+    is a new kind of divergence; read it before adding a row.
+
+    Whether the normalizer is still needed is NOT decided here: that depends
+    on the Android pairing, see test_normalization_is_load_bearing_for_android.
+    """
     raw_disagreements = 0
     for a, b in _random_pairs(3000):
         for cpp, py in _both_agree(a, b):
             if cpp != py:
                 raw_disagreements += 1
-    assert raw_disagreements > 0, (
-        "rapidfuzz's C++ and Python backends now agree unnormalized; "
-        "sites/fuzzy_match's normalization may no longer be needed"
+    expected = _expected_same_version_separators()
+    assert (raw_disagreements > 0) == bool(expected), (
+        f"rapidfuzz {rapidfuzz.__version__}: {raw_disagreements} raw disagreements, "
+        f"version table expects separators {[hex(ord(c)) for c in expected]}"
     )
 
 
@@ -215,15 +287,22 @@ def test_underscore_agrees_after_normalization():
     assert utils_py.default_process(fuzzy_match.normalize_for_match("a_b")) == "a b"
 
 
-def test_nbsp_is_the_documented_token_split_divergence():
-    assert fuzz_cpp.token_sort_ratio("a\u00a0b", "b a") != fuzz_py.token_sort_ratio("a\u00a0b", "b a")
+def test_nbsp_splits_tokens_on_both_backends_after_normalization():
+    """`&nbsp;` in a scraped title must act as a word break everywhere. The
+    Python backend splits on it in every measured version; the C++ one only
+    from 4.0.0, which is the raw fact checked against the version table."""
+    raw_cpp = fuzz_cpp.token_sort_ratio("a\u00a0b", "b a")
+    raw_py = fuzz_py.token_sort_ratio("a\u00a0b", "b a")
+    assert raw_py == 100.0
+    assert (raw_cpp != raw_py) == ("\u00a0" in _expected_same_version_separators())
     a, b = fuzzy_match.normalize_for_match("a\u00a0b"), fuzzy_match.normalize_for_match("b a")
-    assert fuzz_cpp.token_sort_ratio(a, b) == fuzz_py.token_sort_ratio(a, b)
+    assert fuzz_cpp.token_sort_ratio(a, b) == fuzz_py.token_sort_ratio(a, b) == 100.0
 
 
 # --- The residue we are knowingly accepting --------------------------------
 
-# Characters added to Unicode after rapidfuzz's bundled C++ tables were built.
+# Characters added to Unicode after rapidfuzz 3.x's bundled C++ tables were built
+# (4.x's tables are newer than Python 3.13's, so these agree there).
 # Normalization cannot fix these -- a CJK ideograph is not a separator -- so the
 # test pins the COST instead. U+0130 is the one that occurs in the real library
 # ("Iblis Keser"); the rest are representative of the 5536-codepoint set.
@@ -298,7 +377,8 @@ def test_backend_reporter_names_the_compiled_backend_on_desktop():
 def test_exhaustive_codepoint_sweep_finds_no_new_separator_divergence():
     """The real guarantee behind _MATCH_SEPARATORS: sweep every one of the
     1,114,112 codepoints and assert the set of SEPARATOR disagreements is
-    exactly the three the normalizer maps (`_` only before rapidfuzz 3.14.7).
+    exactly the installed version's row in _SEPARATOR_DIVERGENCE_BY_VERSION,
+    and that the normalizer maps all of it.
 
     This is the test that makes shipping the pure-Python wheel defensible, and
     at ~5s for the full sweep it runs by default rather than behind a marker.
@@ -317,8 +397,208 @@ def test_exhaustive_codepoint_sweep_finds_no_new_separator_divergence():
         # Separator-like = the two backends disagree about whether this splits
         # tokens. Everything else is Unicode version skew (letters/digits one
         # side's tables know), which normalization must not touch.
-        if ch == "_" or ch.isspace() or unicodedata.category(ch) in ("Zs", "Zl", "Zp", "Cc"):
+        if _is_separator_candidate(ch):
             separators.append(ch)
-    assert tuple(dict.fromkeys(["_", *separators])) == fuzzy_match._MATCH_SEPARATORS, (
-        f"separator divergence changed: {[hex(ord(c)) for c in separators]}"
+    # The contract: whatever diverges, the normalizer maps it. This direction
+    # can never be fixed by a newer rapidfuzz, only broken.
+    assert set(separators) <= set(fuzzy_match._MATCH_SEPARATORS), (
+        f"rapidfuzz {rapidfuzz.__version__} diverges on separators the normalizer "
+        f"does not map: {[hex(ord(c)) for c in separators]}"
     )
+    # The fact: the installed version behaves as the table says. Fails on a
+    # version newer than the table that behaves differently; add a row.
+    assert set(separators) == set(_expected_same_version_separators()), (
+        f"rapidfuzz {rapidfuzz.__version__} separator divergence is "
+        f"{[hex(ord(c)) for c in separators]}; add a row to _SEPARATOR_DIVERGENCE_BY_VERSION"
+    )
+
+
+def test_every_mapped_separator_is_a_measured_divergence():
+    """Minimality: the normalizer maps nothing that no measured rapidfuzz
+    version needs. Dropping a character means deciding that every desktop
+    still on a version whose row lists it (3.x for U+0085/U+00A0) no longer
+    matters -- a deliberate edit of this table, not an accident."""
+    measured = set()
+    for _first, chars in _SEPARATOR_DIVERGENCE_BY_VERSION:
+        measured.update(chars)
+    assert measured == set(fuzzy_match._MATCH_SEPARATORS)
+
+
+# --- Desktop against the real Android wheel ---------------------------------
+#
+# The same-version tests above cannot see the pairing users actually get: the
+# desktop's compiled backend at whatever version it installed, against the
+# pure-Python backend at the version vendored in android/wheels/. Two versions
+# of one package cannot share a process, so the wheel runs in a child
+# interpreter (`-I -S`: no site-packages, so the desktop's rapidfuzz cannot
+# shadow the zip) and returns its scores as JSON.
+
+_ANDROID_WHEELS = Path(__file__).resolve().parents[1] / "android" / "wheels"
+
+# Runs inside the child. Reads {"pairs": [[a, b], ...], "chars": [...]} on
+# stdin; writes the three scorer shapes per pair (same order as _both_agree)
+# and the per-character probes the sweep uses.
+_ANDROID_CHILD = r"""
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import rapidfuzz
+from rapidfuzz import fuzz_py as fz, utils_py as ut
+req = json.load(sys.stdin)
+scores = [[fz.WRatio(a, b),
+           fz.WRatio(a, b, processor=ut.default_process),
+           fz.token_set_ratio(a, b, processor=ut.default_process),
+           ut.default_process(a)] for a, b in req["pairs"]]
+probes = {c: [ut.default_process("a" + c + "b"),
+              fz.token_sort_ratio("xx" + c + "yy", "yy xx")] for c in req["chars"]}
+json.dump({"version": rapidfuzz.__version__, "file": fz.__file__,
+           "scores": scores, "probes": probes}, sys.stdout)
+"""
+
+
+def _android_wheel():
+    wheels = sorted(_ANDROID_WHEELS.glob("rapidfuzz-*-py3-none-any.whl"))
+    if len(wheels) != 1:
+        pytest.fail(
+            f"expected exactly one pure-Python rapidfuzz wheel in {_ANDROID_WHEELS}, "
+            f"found {[w.name for w in wheels]}; if Android moved to a compiled "
+            "wheel, this section's premise changed -- rewrite it, do not delete it"
+        )
+    return wheels[0]
+
+
+def _cpp_scores(a, b):
+    return [fuzz_cpp.WRatio(a, b),
+            fuzz_cpp.WRatio(a, b, processor=utils_cpp.default_process),
+            fuzz_cpp.token_set_ratio(a, b, processor=utils_cpp.default_process),
+            utils_cpp.default_process(a)]
+
+
+def _cpp_probe(ch):
+    return [utils_cpp.default_process("a" + ch + "b"),
+            fuzz_cpp.token_sort_ratio("xx" + ch + "yy", "yy xx")]
+
+
+_SKEW_BASES = ("Solo Leveling", "Frieren", "Fairy Tail")
+
+
+def _skew_pairs():
+    """The pairs test_unicode_skew_stays_within_the_documented_bound scores,
+    normalized the same way."""
+    out = []
+    for ch in _SKEW_SAMPLES:
+        for base in _SKEW_BASES:
+            for other in (base, base + ch, base.upper()):
+                out.append((fuzzy_match.normalize_for_match(base + ch),
+                            fuzzy_match.normalize_for_match(other)))
+    return out
+
+
+@pytest.fixture(scope="module")
+def android():
+    """One child run scoring every input the tests below need.
+
+    Returns {"version", "file", "raw", "norm", "skew"} (lists of score rows,
+    parallel to "pairs"/"skew_pairs") plus "probes": {char: [default_process,
+    token_sort_ratio]} for every character in the pairs and every separator
+    candidate codepoint.
+    """
+    wheel = _android_wheel()
+    pairs = _corpus_pairs() + _random_pairs(3000)
+    norm = [(fuzzy_match.normalize_for_match(a), fuzzy_match.normalize_for_match(b))
+            for a, b in pairs]
+    skew = _skew_pairs()
+    chars = {c for a, b in pairs for c in a + b}
+    chars.update(c for a, b in skew for c in a + b)
+    chars.update(chr(cp) for cp in range(0x110000)
+                 if not 0xD800 <= cp <= 0xDFFF and _is_separator_candidate(chr(cp)))
+    chars = sorted(chars)
+    all_pairs = pairs + norm + skew
+    proc = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", _ANDROID_CHILD, str(wheel)],
+        input=json.dumps({"pairs": all_pairs, "chars": chars}),
+        capture_output=True, text=True, encoding="utf-8", timeout=600,
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+    )
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    n = len(pairs)
+    return {
+        "version": out["version"], "file": out["file"], "wheel": wheel,
+        "pairs": pairs, "raw": out["scores"][:n], "norm_pairs": norm,
+        "norm": out["scores"][n:2 * n], "skew_pairs": skew, "skew": out["scores"][2 * n:],
+        "probes": out["probes"],
+    }
+
+
+def _android_skew_chars(android):
+    """Characters the desktop backend and the Android wheel classify
+    differently for reasons normalization cannot fix (cause 2 in
+    fuzzy_match's header), derived per pairing like _has_unicode_skew."""
+    return {c for c, probe in android["probes"].items()
+            if not _is_separator_candidate(c) and _cpp_probe(c) != probe}
+
+
+def test_android_child_runs_the_vendored_pure_python_wheel(android):
+    """Guards the harness: the child must have scored with the zip, not with
+    a rapidfuzz it found elsewhere."""
+    assert Path(android["file"]).name == "fuzz_py.py"
+    assert str(android["wheel"]) in android["file"]
+    assert android["wheel"].name.startswith(f"rapidfuzz-{android['version']}-")
+
+
+def test_desktop_and_android_agree_after_normalization(android):
+    """THE contract: the installed desktop backend and the shipped Android
+    wheel give identical scores on normalized input, for every pair that does
+    not carry a Unicode-skew character for this pairing."""
+    skew = _android_skew_chars(android)
+    compared = 0
+    for (a, b), phone in zip(android["norm_pairs"], android["norm"]):
+        if any(c in skew for c in a + b):
+            continue
+        assert _cpp_scores(a, b) == phone, (
+            f"desktop rapidfuzz {rapidfuzz.__version__} vs Android "
+            f"{android['version']}: {a!r} vs {b!r}"
+        )
+        compared += 1
+    # Corpus (~1500 skew-free) + random (~2500 skew-free) under the oldest
+    # pairing; guards the exclusion silently swallowing the inputs.
+    assert compared > 4000, compared
+
+
+def test_normalization_is_load_bearing_for_android(android):
+    """Guards the guard, on the pairing that decides it: un-normalized, the
+    desktop and the phone must still disagree, or the normalizer has become
+    dead weight FOR THIS DESKTOP VERSION. Before deleting it, remember that
+    older desktops keep their rapidfuzz (see _SEPARATOR_DIVERGENCE_BY_VERSION)
+    and that a failure here usually means the Android wheel was upgraded."""
+    disagreements = sum(
+        1 for (a, b), phone in zip(android["pairs"], android["raw"])
+        if _cpp_scores(a, b) != phone
+    )
+    assert disagreements > 0, (
+        f"desktop rapidfuzz {rapidfuzz.__version__} and the Android wheel "
+        f"{android['version']} agree without normalization"
+    )
+
+
+def test_separator_divergence_against_android_is_all_normalized(android):
+    """The exhaustive separator sweep, across the pairing: every separator
+    candidate the desktop and the phone disagree on is one the normalizer
+    maps. Only the candidates are swept (the child is pure Python, so the full
+    1.1M-codepoint range would cost about a minute); skew characters are
+    covered by the bound test below."""
+    diverging = sorted(
+        c for c, probe in android["probes"].items()
+        if _is_separator_candidate(c) and _cpp_probe(c) != probe
+    )
+    assert set(diverging) <= set(fuzzy_match._MATCH_SEPARATORS), (
+        f"desktop rapidfuzz {rapidfuzz.__version__} vs Android {android['version']} "
+        f"diverge on unmapped separators {[hex(ord(c)) for c in diverging]}"
+    )
+
+
+def test_unicode_skew_against_android_stays_within_the_documented_bound(android):
+    worst = 0.0
+    for (a, b), phone in zip(android["skew_pairs"], android["skew"]):
+        worst = max(worst, abs(_cpp_scores(a, b)[1] - phone[1]))
+    assert worst <= _MAX_SKEW_POINTS, f"desktop-vs-Android unicode skew widened to {worst:.2f} points"

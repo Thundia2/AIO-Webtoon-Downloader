@@ -440,6 +440,7 @@ class HeldEngine:
         self.running: dict = {}
         self.flags: dict = {}
         self.cancelled_owners: list = []
+        self.submitted = 0  # every op ever submitted; see wait_launched
         self._n = 0
         self.lock = threading.Lock()
 
@@ -449,6 +450,7 @@ class HeldEngine:
 
     def submit(self, op, front=False):
         with self.lock:
+            self.submitted += 1
             self.queued.insert(0, op) if front else self.queued.append(op)
         self._pump()
         return op.op_id
@@ -534,6 +536,22 @@ def sweep_lib(tmp_path):
     return str(tmp_path), entries
 
 
+# A-D have ledgers, so each is one listing op; E (no ledger) fails without
+# one and F (no URL) is never checked.
+SWEEP_LISTINGS = 4
+
+
+def wait_launched(ev, eng):
+    """Wait until the sweep has submitted ALL its listings, not just enough to
+    fill the lane. _sweep_launch submits them one by one on the updates thread
+    (each after its ledger read), so "2 running" can be true while C and D do
+    not exist yet; a test that then drains `while eng.running` stops early and
+    C and D sit unfinished forever (the CI timeout on a slow runner). Later
+    events (the posted "running" rows) always follow the last submit, so the
+    wait wakes for it."""
+    ev.wait(lambda e: eng.submitted == SWEEP_LISTINGS and len(eng.running) == 2)
+
+
 def make_updates(data_dir, entries, *, engine=None, settings=None, gate=None):
     ev = Events()
     eng = engine or HeldEngine()
@@ -557,7 +575,8 @@ def test_sweep_runs_every_series_once_and_closes(sweep_lib):
     r = call(upd, "core.updates.startSweep", {"opts": {}})
     assert r == {"status": "started", "runId": 1}
     assert eng.flags["sweep_active"] is True and eng.flags["limit:sweep"] == 2
-    ev.wait(lambda e: kinds(e).count("queued") == 5 and len(eng.running) == 2)
+    wait_launched(ev, eng)
+    assert kinds(ev).count("queued") == 5
     # E has no ledger: reported at once, as an error row.
     ev.wait(lambda e: any(p["kind"] == "completed" and p["row"]["error"] == "no_metadata" for p in e.progress()
                           if p.get("row", {}).get("state") == "error"))
@@ -620,7 +639,7 @@ def test_cross_out_and_resolve_patch_the_record(sweep_lib):
     data, entries = sweep_lib
     upd, eng, ev = make_updates(data, entries)
     call(upd, "core.updates.startSweep", {"opts": {}})
-    ev.wait(lambda e: len(eng.running) == 2)
+    wait_launched(ev, eng)
     while eng.running:
         eng.finish(chapters=(1, 2, 3))
     ev.wait(lambda e: "done" in kinds(e))

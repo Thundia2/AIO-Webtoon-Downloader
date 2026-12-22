@@ -26,36 +26,50 @@ Extension" path). Same library, same version, same algorithms.
 
 The two backends are NOT bit-identical, and the thresholds in this project are
 calibrated to specific numbers (WRatio >= 75 admission gate, token_set_ratio
->= 85 author match, _TITLE_BAND_DELTA = 8 in external_metadata.py). An
-exhaustive sweep of all 1,114,112 codepoints found exactly two causes:
+>= 85 author match, _TITLE_BAND_DELTA = 8 in external_metadata.py).
 
-  1. SEPARATOR DISAGREEMENT -- 3 codepoints, and the reason this module
-     normalizes. `utils_py.default_process` filters with `re.compile(r"(?ui)\\W")`
-     and in Python regex `_` is a WORD character, so the Python backend keeps
-     underscores that the C++ backend replaces with a space (fixed upstream in
-     3.14.7; the Android wheel predates it). Separately, the
-     Python tokenizer is `str.split()`, which splits on Unicode whitespace,
-     while the C++ tokenizer splits on ASCII whitespace only -- so U+00A0 and
-     U+0085 are token separators to one backend and ordinary characters to the
-     other. U+00A0 matters in practice: scraped HTML titles carry `&nbsp;`.
-     Mapping these three to a plain space makes BOTH backends see the identical
-     string, which is why normalization fixes this class completely.
+The pairing that matters is NOT the two backends of one version: it is the
+desktop's compiled backend at whatever version it installed (requirements.txt
+leaves rapidfuzz unpinned and UI-source/electron/setup.js never upgrades it, so
+both 3.x and 4.x desktops exist) against the Android wheel's pure-Python backend
+at the version vendored in android/wheels/ (3.14.5). An exhaustive sweep of all
+1,114,112 codepoints found two causes of disagreement:
 
-  2. UNICODE VERSION SKEW -- 5536 codepoints, NOT fixable here and deliberately
-     left alone. rapidfuzz's C++ character tables are older than the Unicode
-     database Python 3.13 ships, so characters added in newer Unicode versions
-     (4824 of them CJK extensions, plus Vithkuqi/Kawi/Tangsa/... and U+0130
-     LATIN CAPITAL LETTER I WITH DOT ABOVE, whose Python `.lower()` expands to
-     `i` + U+0307 while C++ gives plain `i`) are alphanumeric to one backend and
-     punctuation to the other. Mapping these to spaces would corrupt real text
-     -- a CJK ideograph is not a separator. Measured worst-case cost is 4.35
-     score points (real case: the library's "Iblis Keser" with U+0130 scores
-     100.00 cpp / 95.65 py against its ASCII spelling), far from the 75/85
+  1. SEPARATOR DISAGREEMENT -- the reason this module normalizes.
+     `utils_py.default_process` filters with `re.compile(r"(?ui)\\W")` and in
+     Python regex `_` is a WORD character, so the Python backend keeps
+     underscores that the C++ backend replaces with a space (the Python side
+     drops it from 3.14.7). Separately, the Python tokenizer is `str.split()`,
+     which splits on Unicode whitespace, while the C++ tokenizer split on ASCII
+     whitespace only before 4.0.0 -- so U+00A0 and U+0085 are token separators
+     to one backend and ordinary characters to the other. U+00A0 matters in
+     practice: scraped HTML titles carry `&nbsp;`. Mapping these three to a
+     plain space makes BOTH backends see the identical string, which is why
+     normalization fixes this class completely, whichever versions are paired.
+     Per-version facts: tests/test_fuzzy_match.py:_SEPARATOR_DIVERGENCE_BY_VERSION.
+     A 4.x desktop still needs `_` against the 3.14.5 Android wheel; a 3.x
+     desktop needs all three.
+
+  2. UNICODE VERSION SKEW -- NOT fixable here and deliberately left alone.
+     rapidfuzz 3.x's C++ character tables are older than the Unicode database
+     Python 3.13 ships, so 5536 assigned codepoints (4824 of them CJK
+     extensions, plus Vithkuqi/Kawi/Tangsa/... and U+0130 LATIN CAPITAL LETTER
+     I WITH DOT ABOVE, whose Python `.lower()` expands to `i` + U+0307 while
+     3.x C++ gives plain `i`) are alphanumeric to one backend and punctuation
+     to the other. Mapping these to spaces would corrupt real text -- a CJK
+     ideograph is not a separator. Measured worst-case cost is 4.35 score
+     points (real case: the library's "Iblis Keser" with U+0130 scores 100.00
+     cpp / 95.65 py against its ASCII spelling on 3.x), far from the 75/85
      gates, and 1 of 130 real series contains any such codepoint at all.
+     4.x's C++ tables are NEWER than Python 3.13's, so the skew there is only
+     unassigned codepoints, which no real title contains, and U+0130 scores
+     95.65 on both sides.
 
-`tests/test_fuzzy_match.py` re-derives both sets from the installed rapidfuzz
-and fails if either grows -- so a rapidfuzz or Python upgrade that widens the
-gap is a failing test, not a silent scoring drift on one platform.
+`tests/test_fuzzy_match.py` checks both pairings: the installed version's two
+backends, and the installed compiled backend against the real Android wheel
+(run in a child interpreter). It fails if a divergence appears that this module
+does not normalize, or if the skew widens past its bound -- so an upgrade that
+widens the gap is a failing test, not a silent scoring drift on one platform.
 """
 from __future__ import annotations
 
@@ -67,15 +81,18 @@ from typing import Any, Callable, Optional, Tuple
 # identically in both backends and are left untouched so this stays the
 # smallest edit that closes the gap.
 #
-#   U+005F  LOW LINE            -- `\W` treats `_` as a word char; C++ does not (before 3.14.7)
-#   U+0085  NEXT LINE           -- str.split() splits here; C++ does not
-#   U+00A0  NO-BREAK SPACE      -- str.split() splits here; C++ does not
+#   U+005F  LOW LINE            -- `\W` treats `_` as a word char; C++ does not (py side before 3.14.7)
+#   U+0085  NEXT LINE           -- str.split() splits here; C++ does not (before 4.0.0)
+#   U+00A0  NO-BREAK SPACE      -- str.split() splits here; C++ does not (before 4.0.0)
+#
+# Still all three on a 4.x desktop: the Android wheel is 3.14.5 (keeps `_`),
+# and 3.x desktops (no NBSP split) are still installed.
 #
 # Written as escapes on purpose: two of the three are invisible in an editor,
 # and a stray literal NBSP in this file would be undebuggable.
 #
-# grep target: _MATCH_SEPARATORS. Keep in sync with tests/test_fuzzy_match.py,
-# which recomputes this set against the installed rapidfuzz.
+# grep target: _MATCH_SEPARATORS. Keep in sync with tests/test_fuzzy_match.py
+# :_SEPARATOR_DIVERGENCE_BY_VERSION, whose rows must union to exactly this set.
 _MATCH_SEPARATORS = ("_", '\x85', '\xa0')
 
 # str.translate is length-preserving and one-for-one: a string containing none
