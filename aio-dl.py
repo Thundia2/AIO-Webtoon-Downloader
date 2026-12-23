@@ -7288,7 +7288,7 @@ _RESUME_TRANSIENT_DESTS = frozenset({
     # transient and the multi-source path re-runs the lookup.
     "multi_source_prefetched", "list_chapters", "build_final_file",
     # Listing / capability modes (no download, so nothing to resume).
-    "with_volumes", "site_capabilities",
+    "with_volumes", "site_capabilities", "compare_chapters",
     "prompt_urls",
     # Internal re-entry guard set by the placeholder-only primary switch
     # (grep _argv_for_primary_switch); describes one spawn, never a setting.
@@ -9627,6 +9627,13 @@ def main():
              "the app (aio_core/search.py).",
     )
     p.add_argument(
+        "--compare-chapters",
+        metavar="FILE",
+        help="Print which chapters each source of one search row has, as JSON. FILE "
+             "names the row: aio_search_cli.py run_compare_mode. For the app's "
+             "Search tab.",
+    )
+    p.add_argument(
         "--search-json",
         action="store_true",
         help="Emit the --search candidate list as JSON on stdout. This is "
@@ -10514,6 +10521,12 @@ def main():
         except Exception as exc:
             p.error(f"--serve requires uvicorn/fastapi dependencies: {exc}")
         uvicorn.run("api:app", host=args.api_host, port=args.api_port, reload=False)
+        return
+
+    if getattr(args, "compare_chapters", None):
+        from aio_search_cli import run_compare_mode
+
+        run_compare_mode(args, make_request)
         return
 
     if getattr(args, "site_capabilities", False):

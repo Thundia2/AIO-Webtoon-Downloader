@@ -13,6 +13,7 @@
 // Colours match CoverageGrid's legend (bg-primary/60, bg-yellow-500), so the
 // strip and the details grid read the same; not --warning, which means
 // "needs a decision" in the Sync tab (.sync-seg-warn).
+// label: the words for it, when they are not coverageLabel's (ChapterCompare.jsx).
 // Positions are percentages of the axis, so the strip fits any width.
 // ============================================================
 
@@ -23,9 +24,9 @@ import { coverageGaps, coverageLabel, coverageLocked, coverageRuns } from "@/lib
 
 const pct = (i, n) => `${(i / n) * 100}%`;
 
-export default function CoverageStrip({ model, site, className }) {
+export default function CoverageStrip({ model, site, label: said, className }) {
   const n = model.axis.length;
-  const label = coverageLabel(model, site);
+  const label = said ?? coverageLabel(model, site);
   if (!n) return null;
   return (
     <div role="img" aria-label={label} title={label} className={cn("relative h-2 overflow-hidden rounded-[3px] bg-muted", className)}>

@@ -293,6 +293,7 @@ class MatchSession:
         get_scraper: Callable[[Any, Any], Any],
         make_request: Callable,
         fetch_memo=None,
+        language: str = "en",
         parallelism: int = 6,
         deadline_s: float = 240.0,
         on_status: Optional[Callable[[str], None]] = None,
@@ -301,6 +302,7 @@ class MatchSession:
         self.get_scraper = get_scraper
         self.make_request = make_request
         self.fetch_memo = fetch_memo
+        self.language = language
         self.parallelism = max(1, int(parallelism))
         self.deadline_s = float(deadline_s)
         self.on_status = on_status
@@ -414,10 +416,10 @@ class MatchSession:
         try:
             scraper = self._scraper(src)
             if self.fetch_memo is not None:
-                chapters = self.fetch_memo.get_chapters(src.handler, src.url, "en", scraper, self.make_request)
+                chapters = self.fetch_memo.get_chapters(src.handler, src.url, self.language, scraper, self.make_request)
             else:
                 ctx = src.handler.fetch_comic_context(src.url, scraper, self.make_request)
-                chapters = src.handler.get_chapters(ctx, scraper, "en", self.make_request) if ctx is not None else []
+                chapters = src.handler.get_chapters(ctx, scraper, self.language, self.make_request) if ctx is not None else []
         except (_PROBE_TIMEOUT_EXCEPTIONS, SiteBusyError):
             # SiteBusyError: this machine (a held browser profile), not the
             # site, failed the call - no verdict about the site

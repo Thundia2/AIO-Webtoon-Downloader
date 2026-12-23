@@ -361,3 +361,80 @@ export function gapLabels(model, site, max = 3) {
   if (start != null) ranges.push(start === prev ? String(start) : `${start}-${prev}`);
   return { labels: ranges.slice(0, max), more: Math.max(0, ranges.length - max) };
 }
+
+// ── novels ("Compare chapters": novels/coverage.py compare, which has the shape) ──
+
+const things = (n, one, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
+
+// How a list's numbers differ from the scale's, in words, or null.
+function countsNote(counts) {
+  if (counts === "through") return "Counts through all books";
+  if (counts === "by_book") return "Begins again at 1 in every book";
+  const off = (counts || []).map(([, by]) => by);
+  const far = off.reduce((a, b) => (Math.abs(b) > Math.abs(a) ? b : a), 0);
+  if (!far) return null;
+  return `Its numbers are ${off.length > 1 ? "up to " : ""}${Math.abs(far)} ${far > 0 ? "higher" : "lower"}`;
+}
+
+/**
+ * The scales of a compared novel, each in the shape that the strips draw
+ * (coverageModel's `axis`, `chapterNums` and `sites`, with labels like "12" or
+ * "2:5" for numbers): [{kind, byBook, model, strips: [{site, name, url, ai, unplaced, notes: [{text, title?}]}]}].
+ * unplaced: chapters it lists whose place is unknown, so that a gap of it may be none.
+ * `site` is the model's; its name is `name`, made unique, since a site can have
+ * two entries of one novel.
+ */
+export function novelScales(compared) {
+  return (compared?.scales || []).map((s) => {
+    const labels = (runs) => (runs || []).flatMap(([from, to]) => s.scale.slice(from, to + 1));
+    const names = new Map();
+    const strips = s.strips.map((x) => {
+      const base = [x.label, x.edition].filter(Boolean).join(", ");
+      names.set(base, (names.get(base) || 0) + 1);
+      const name = names.get(base) > 1 ? `${base} (${names.get(base)})` : base;
+      const present = new Set(labels(x.runs));
+      const one = s.kind === "volumes" ? "volume" : "chapter";
+      const more = (x.extras || 0) - (x.extra_names || []).length;
+      const notes = [
+        x.basis === "numbers" && { text: "Matched by number only", title: `Its ${one}s have no names in common with the others, so equal numbers are taken for equal ${one}s.` },
+        x.basis === "some_names" && { text: "Matched by a few names", title: "Few of its chapter names are the same as on the other sites. The places in between are estimated." },
+        x.basis === "in_chapters" && { text: "Lists chapters, not whole volumes", title: "The volumes are those its chapters belong to. A volume may not be complete." },
+        countsNote(x.counts) && { text: countsNote(x.counts) },
+        x.copy_of && { text: `Same list as ${x.copy_of}` },
+        x.extras && { text: `+${things(x.extras, "extra")}`, title: [...(x.extra_names || []), ...(more > 0 ? [`and ${more} more`] : [])].join("\n") },
+        x.twice && { text: `${things(x.twice, one)} listed twice` },
+        x.unplaced && { text: `${things(x.unplaced, one)} not placed`, title: `The site has ${x.unplaced === 1 ? "it" : "them"}, but nothing says where on this line ${x.unplaced === 1 ? "it belongs" : "they belong"}.` },
+      ].filter(Boolean);
+      return {
+        name, url: x.url, ai: !!x.ai, unplaced: x.unplaced || 0, notes,
+        site: { site: name, present, official: new Set(), locked: new Map(labels(x.locked).map((l) => [l, "paid"])), ch: present.size, off: 0 },
+      };
+    });
+    const known = new Set(strips.flatMap((x) => [...x.site.present]));
+    return { kind: s.kind, byBook: !!s.by_book, strips, model: { axis: s.scale, chapterNums: s.scale.filter((l) => known.has(l)), sites: strips.map((x) => x.site) } };
+  });
+}
+
+// Why a list is not in the comparison (aio_search_cli.py _unread, novels/search.py error).
+const UNREAD = {
+  check: "shows a browser check", rate_limited: "asks to wait", blocked: "refuses the app",
+  slow: "no answer in time", busy: "its browser is in use", empty: "lists no chapters",
+  unnumbered: "its chapters have no numbers",
+};
+
+/** Whether asking again could bring one of them. */
+export const canReadAgain = (unread) => (unread || []).some((u) => u.kind !== "empty" && u.kind !== "unnumbered");
+
+/** coverageLabel for a novel's strip: "2 of 5 volumes, missing or not placed 3-5". */
+export function stripLabel(scale, strip) {
+  const { site, unplaced } = strip;
+  const { labels, more } = gapLabels(scale.model, site);
+  let out = `${site.ch} of ${things(scale.model.chapterNums.length, scale.kind === "volumes" ? "volume" : "chapter")}`;
+  if (labels.length) out += `, missing ${unplaced ? "or not placed " : ""}${labels.join(", ")}${more ? ` and ${more} more` : ""}`;
+  return site.locked.size ? `${out}, ${site.locked.size} locked` : out;
+}
+
+/** "Not read: Novelzhen (no answer in time), Asura (lists no chapters)", or null. */
+export function unreadText(unread) {
+  return unread?.length ? `Not read: ${unread.map((u) => `${u.label || u.site} (${UNREAD[u.kind] || "answer not understood"})`).join(", ")}` : null;
+}

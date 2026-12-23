@@ -255,6 +255,12 @@ RENDERER_METHODS: tuple[RendererMethod, ...] = (
         "endedAt?, interrupted?}, logs:[{searchId, line, level, ts}], siteHealth}. Survives a renderer "
         "reload and a core restart (hooks/useSearch.js adopts it).")),
     _c("clearSearchLogs", "core.search.clearLogs", doc="Empty the session's log feed."),
+    _c("compareChapters", "core.search.compare", ["key", "row"], long=True, doc=(
+        "Which chapters each source of one search row has. row = {kind: \"comic\" | \"novel\", title, "
+        "language, sources: [{site, url, and of a novel label, title, lane}]}. Resolves {compare: {kind, "
+        "map | scales, unread}} (aio_search_cli.py run_compare_mode), {cancelled: true} or {error}; "
+        "never rejects for a failed one. One runs at a time; a new search cancels all.")),
+    _c("cancelCompare", "core.search.cancelCompare", ["key"], doc="End the comparison with this key."),
     # ── "Pass the check" (aio_core/checks.py) ──
     _c("passChecks", "core.checks.pass", ["pages"], doc=(
         "Open a browser window with a tab per page (Android: the app's check window, one after another) "
@@ -462,6 +468,8 @@ CORE_METHODS: tuple[CoreMethod, ...] = (
     CoreMethod("core.search.cancel", (), "Cancel the Search tab's search: {ok, wasRunning}."),
     CoreMethod("core.search.state", (), "The search session snapshot."),
     CoreMethod("core.search.clearLogs", (), "Empty the session's log feed."),
+    CoreMethod("core.search.compare", ("key", "row", "opId"), "Long: compare the chapter lists of one result row."),
+    CoreMethod("core.search.cancelCompare", ("key",), "End one comparison."),
     CoreMethod("core.search.find", ("opId", "query"),
                "Device Sync's search (find-sources' options, its own lane); answered on search.found."),
     CoreMethod("core.search.cancelFind", (), "Cancel Device Sync's searches (queued and running)."),

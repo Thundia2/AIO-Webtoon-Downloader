@@ -313,6 +313,13 @@
     getSearchState: () => core("core.search.state", {}),
     // Empty the session's log feed.
     clearSearchLogs: () => core("core.search.clearLogs", {}),
+    // Which chapters each source of one search row has. row = {kind: "comic" | "novel", title,
+    // language, sources: [{site, url, and of a novel label, title, lane}]}. Resolves {compare:
+    // {kind, map | scales, unread}} (aio_search_cli.py run_compare_mode), {cancelled: true} or
+    // {error}; never rejects for a failed one. One runs at a time; a new search cancels all.
+    compareChapters: (key, row) => coreLong("core.search.compare", { key: key, row: row }),
+    // End the comparison with this key.
+    cancelCompare: (key) => core("core.search.cancelCompare", { key: key }),
     // Open a browser window with a tab per page (Android: the app's check window, one after
     // another) for the user to pass the sites' browser checks. {ok, opened}. How each ends
     // arrives on onChecksProgress; the passes are saved for every later search, update check

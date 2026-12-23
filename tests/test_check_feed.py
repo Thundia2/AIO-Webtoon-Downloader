@@ -472,7 +472,7 @@ def test_no_feed_where_no_browser_may_run(monkeypatch):
 def search(world, monkeypatch, capsys):
     """search(*flags): the stdout of a --search-json run, with a feed."""
     monkeypatch.setattr(cli.check_feed, "for_search", lambda s=None, hold=True, person=False: check_feed.CheckFeed(s, hold, person))
-    monkeypatch.setattr(cli, "ImageQualityCache", lambda: None)
+    monkeypatch.setattr(cli, "ImageQualityCache", lambda **_kw: None)
     monkeypatch.setattr(cli, "ProbeFailureCache", lambda **k: None)
     monkeypatch.setattr(cli, "_build_scraper", lambda args: None)
 
@@ -583,7 +583,7 @@ def test_a_novel_site_is_asked_again_and_the_others_are_not(world, search, monke
 def test_the_indicator_goes_on_while_pages_are_compared(world, search, monkeypatch):
     world.use(Site("open"), Site("walled", check=True))
     world.gate.clear()
-    monkeypatch.setattr(cli, "ImageQualityCache", lambda: types.SimpleNamespace(reload=lambda: None))
+    monkeypatch.setattr(cli, "ImageQualityCache", lambda **_kw: types.SimpleNamespace(reload=lambda: None))
     phases = []
 
     def phase(*a, own_browsers, **k):

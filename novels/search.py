@@ -40,6 +40,7 @@ from difflib import SequenceMatcher
 from typing import Any, Callable, Collection, Dict, FrozenSet, List, Optional, Set, Tuple
 
 from novels import sametext
+from novels.coverage import keep
 from novels.sources import LIGHT, UNKNOWN, VOLUMES, BadBody, Check, Empty, Gone, Locked, Net, Page, Source, best_edition, status_word
 from novels.sources.registry import BY_NAME, label
 from novels.titles import name_key, split_title, volume_of
@@ -390,7 +391,10 @@ def _arrange(query: str, found: List[Tuple[Source, List[Hit]]], join: Optional[J
             h.fit = 5 if id(h) in places and places[id(h)].named else max(typed[id(h)], 1 if at < TRUSTED else 0)
         best = sorted((x for x in placed if x[1].fit or x[0] < _AGAIN), key=lambda x: (x[0] >= TRUSTED, -x[1].fit, x[1].ai, x[0]))[:PER_SITE]
         loose = [x for x in best if not x[1].fit]
-        shown += [x for x in best if x[1].fit or x in loose[:LOOSE]]
+        shown += [x for x in best if x[1].fit or x in loose[:LOOSE] or x[1].removed]
+        # What the user took out always shows, or it could never be put back: without its series
+        # it can fit nothing.
+        shown += [x for x in placed if x[1].removed and x not in best]
     rows: Dict[tuple, List[Tuple[int, Hit]]] = {}
     row_of = _series_rows([h for _at, h in shown], places, join) if join else {}
     for at, h in shown:
@@ -543,7 +547,9 @@ def _probe(hits: List[Hit], asked: List[_Asked], seconds: float, join: Optional[
                         a.lists[url] = None
                     else:
                         in_time()
-                        a.lists[url] = s, [r for r in source.units(s, e.id, net) if r["state"] == "open" and not r["volume"]]
+                        rows = source.units(s, e.id, net)
+                        keep(source.site, url, e, len(s.editions) > 1, rows)
+                        a.lists[url] = s, [r for r in rows if r["state"] == "open" and not r["volume"]]
                 for n in _places(a, url, start):
                     if (url, n) in a.pages:
                         continue

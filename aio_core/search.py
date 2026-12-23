@@ -19,6 +19,10 @@ What lives here:
   (plan §15.6): persisted (debounced) with the host session, a search that was
   running when the core died comes back as interrupted, a new app session
   starts empty;
+- "Compare chapters" of one result row (`core.search.compare`, its own lane; the row goes to
+  aio_search_cli.py run_compare_mode as a file). Nothing of it is kept here: the Search tab
+  holds the answers (components/ChapterCompare.jsx), the lists are on disk for 15 minutes
+  (works/store.py CHAPTER_LISTS). A new Search-tab search ends those still running;
 - Device Sync's searches (`core.search.find`, owner "sync"), answered on the
   host-only `search.found` event to electron/core/core-searcher.js.
 
@@ -63,7 +67,8 @@ from works import store as names_store
 
 from . import jsval
 from .argv import NETWORK_PRESETS, norm_level
-from .engine import Engine, Op
+from .engine import SERIAL_PROFILE_SITES, Engine, Op, failure_text, last_json_line
+from .ops import LongOps
 from .store import jsonfile
 
 STATE_FILE = "search_state.json"
@@ -73,6 +78,9 @@ PERSIST_DEBOUNCE_S = 0.3
 LOG_CAP = 500
 TAB_OWNER = "search-tab"
 SYNC_OWNER = "sync"
+COMPARE_OWNER = "compare"
+# aio_search_cli.py stops waiting for sites after _COMPARE_LIMIT_S (75 s); the rest is its start.
+COMPARE_TIMEOUT_MS = 150_000
 
 _IDLE = {"searchId": None, "status": "idle", "query": "", "opts": {}, "results": None, "error": None, "waiting": []}
 
@@ -328,6 +336,8 @@ class Search:
         self.site_health: dict = {}
         self.seq = 0  # last event seq; persisted so a restarted core continues it
         self.ids = 0  # last search number; persisted so ids never repeat in an app session
+        self._long = LongOps(notify)
+        self._compares: dict = {}  # the renderer's key -> the engine op that answers it
         self._op_id: Optional[str] = None  # the current Search-tab search's engine op, while it lives
         self._health_before: dict = {}  # site_health when it started; every record is folded onto this
 
@@ -338,6 +348,8 @@ class Search:
             "core.search.cancel": lambda p: sub(self._cancel),
             "core.search.state": lambda p: sub(self.snapshot),
             "core.search.clearLogs": lambda p: sub(self._clear_logs),
+            "core.search.compare": lambda p: sub(self._compare, p),
+            "core.search.cancelCompare": lambda p: sub(self._cancel_compare, p),
             "core.search.find": self._find,
             "core.search.cancelFind": self._cancel_find,
         }
@@ -393,6 +405,7 @@ class Search:
         query = _query(p)
         stored = self._stored()
         shown = tab_options(stored, p.get("opts"))
+        self.engine.cancel_owner(COMPARE_OWNER)  # their rows are gone
         self.ids += 1
         search_id = f"srch_{self.ids}"
         started_at = self._now()
@@ -486,6 +499,46 @@ class Search:
         self.logs.clear()
         self._emit("logsCleared", {})
         self._persist(False)
+        return {"ok": True}
+
+    # ── "Compare chapters" ──
+    def _compare(self, p: dict) -> dict:
+        """{opId, key, row: {kind, title, language, sources}}: ops.done with {compare}, {cancelled: true}
+        or {error}."""
+        op_id, key, row = LongOps.op_id(p), p.get("key"), p.get("row")
+        if not isinstance(key, str) or not isinstance(row, dict) or not isinstance(row.get("sources"), list):
+            raise ValueError("a row with its sources is needed")
+        op = Op(op_id=self.engine.new_id("compare"), lane="compare", kind="compare", owner=COMPARE_OWNER, argv=[],
+                timeout_ms=COMPARE_TIMEOUT_MS,
+                holds=tuple(sorted({f"profile:{s}" for s in (jsval.get(e, "site") for e in row["sources"])
+                                    if isinstance(s, str) and s in SERIAL_PROFILE_SITES})))
+        path = os.path.join(names_store.cache_root(), f"{op.op_id}.json")
+        names_store.write(path, {k: row.get(k) for k in ("kind", "title", "language", "sources")})
+        op.argv = ["--compare-chapters", path,
+                   *(["--collapse-splits"] if self._stored().get("collapseSplits") is True else [])]
+
+        def done(reply: dict) -> None:
+            self.post(lambda: self._compares.pop(key, None) if self._compares.get(key) == op.op_id else None)
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            answer = last_json_line(reply.get("stdout") or "", '{"compare"')
+            if reply.get("cancelled"):
+                self._long.ok(op_id, {"cancelled": True})
+            elif isinstance(answer, dict) and isinstance(answer.get("compare"), dict):
+                self._long.ok(op_id, {"compare": answer["compare"]})
+            else:
+                self._long.ok(op_id, {"error": failure_text(reply, "The comparison", COMPARE_TIMEOUT_MS)})
+        op.on_done = done
+        self._compares[key] = op.op_id
+        self.engine.submit(op)
+        return {"accepted": True}
+
+    def _cancel_compare(self, p: dict) -> dict:
+        op_id = self._compares.pop(p.get("key"), None)
+        if op_id:
+            self.engine.cancel(op_id)
         return {"ok": True}
 
     # ── Device Sync (find-sources), answered on search.found ──

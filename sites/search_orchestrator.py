@@ -639,13 +639,16 @@ class ImageQualityCache:
 
     SCHEMA_VERSION = 9
 
-    def __init__(self, ttl_s: float = IMG_QUALITY_TTL_S) -> None:
-        # ttl_s caps every entry's lifetime (tests pass a small one)
+    def __init__(self, ttl_s: float = IMG_QUALITY_TTL_S, language: str = "en") -> None:
+        # ttl_s caps every entry's lifetime (tests pass a small one). language: of the chapter
+        # lists that were probed. A site without the series in German says nothing about its
+        # English pages, so every other language has a file of its own.
         self.ttl_s = ttl_s
         self._lock = threading.Lock()
         self._state: Dict[str, Dict] = {}
         self._snapshot_path = os.path.join(
-            os.path.expanduser("~"), ".aio-dl", "cache", "img_quality.json"
+            os.path.expanduser("~"), ".aio-dl", "cache",
+            "img_quality.json" if language in ("en", "all") else f"img_quality.{re.sub(r'[^a-z0-9-]', '_', language.lower())}.json",
         )
         self._load_snapshot()
 
@@ -1090,6 +1093,7 @@ def _run_match_phase(
     scraper_factory: Callable,
     make_request: Callable,
     fetch_memo,
+    language: str,
     parallelism: int,
     skip_probe_sites: Optional[Set[str]],
     on_status: Optional[Callable[[str], None]],
@@ -1204,7 +1208,7 @@ def _run_match_phase(
 
         session = MatchSession(
             session_members, get_scraper=get_scraper, make_request=make_request,
-            fetch_memo=fetch_memo, parallelism=parallelism,
+            fetch_memo=fetch_memo, language=language, parallelism=parallelism,
             deadline_s=PROBE_PHASE_DEADLINE_S, on_status=on_status, on_task=on_task,
         )
         session.run()
@@ -2556,6 +2560,7 @@ def search_all(
                     scraper_factory=scraper_factory,
                     make_request=make_request,
                     fetch_memo=fetch_memo,
+                    language="en" if language == "all" else language,
                     parallelism=parallelism,
                     skip_probe_sites=skip_probe_sites,
                     on_status=on_status,

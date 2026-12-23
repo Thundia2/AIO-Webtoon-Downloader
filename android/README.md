@@ -88,8 +88,8 @@ WebView; their browser calls go to the main process.
 
 A Cloudflare check usually clears without anybody (`browser/QuietPass.kt`): the app uses
 the pass its WebView already has, or loads the site in a hidden page and waits. Searches
-and update checks stop there and report the site as needing a check. A download goes one
-step further: the user gets a window (or a notification, when the app is in the
+and update checks stop there, report the site as needing a check and offer a button that opens
+the check window (`aio_core/checks.py`). A download asks by itself: the user gets a window (or a notification, when the app is in the
 background) and 180 seconds to pass it. A host the user did not get through is not asked
 about again in the same job. Python decides all of this (`sites/crawlee_utils.py`
 `get_cf_session`); the WebView side only carries it out. Three rules keep it working:

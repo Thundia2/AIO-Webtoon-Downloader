@@ -51,17 +51,18 @@ except Exception:
 
 import threading
 import time
+from types import SimpleNamespace
 from typing import Any, Callable, List, Optional
 
 import requests
 
-from concurrent.futures import ThreadPoolExecutor, as_completed, wait
+from concurrent.futures import ThreadPoolExecutor, wait
 from urllib.parse import urlparse
 
 from novels.sources.registry import canonical, is_novel_link
 from sites import get_handler_by_name, get_handler_for_url, novel_sources
 from sites.base import (
-    NovelNotSupportedError, SearchHit, is_placeholder_chapter, locked_kind, readable_chapters,
+    NovelNotSupportedError, SearchHit, SiteBusyError, is_placeholder_chapter, locked_kind, readable_chapters,
 )
 from sites.chapter_merger import _classify_main_chapters, _extract_chapter_num, align_chapter_lists, group_chapters_for_download
 from sites.fetch_memo import FetchMemo
@@ -75,6 +76,7 @@ from sites.search_orchestrator import (
     DEFAULT_PER_SITE_TIMEOUT_S,
     ImageQualityCache,
     ProbeFailureCache,
+    SeriesCandidate,
     best_title_of,
     search_all,
     source_rank_key,
@@ -334,6 +336,22 @@ def _scraper_factory_for(args: Any) -> Callable:
     return factory
 
 
+def _list_language(args: Any) -> str:
+    """The language of the chapter lists that _fetch_chapters_for_winner reads. A run that downloads lists
+    its series in --language (aio-dl.py), so its alternatives are read in that one too; any other shows
+    what was searched for. A search in "all" languages compares the lists of the default one."""
+    wanted, own = getattr(args, "search_language", None), getattr(args, "language", None)
+    shown = getattr(args, "compare_chapters", None) or (getattr(args, "search", None) and not getattr(args, "auto_pick", False))
+    wanted = wanted if wanted != "all" else None
+    return ((wanted or own) if shown else (own or wanted)) or "en"
+
+
+def _list_memo(args: Any) -> FetchMemo:
+    """With the user's --cookies a site may list what it locks for others: such lists are neither taken
+    from the disk nor left there."""
+    return FetchMemo(persist=not getattr(args, "cookies", None))
+
+
 def _fetch_chapters_for_winner(
     candidate,
     args,
@@ -342,6 +360,8 @@ def _fetch_chapters_for_winner(
     parallelism: Optional[int] = None,
     on_status=None,
     fetch_memo=None,
+    lists_only=False,
+    deadline_s: Optional[float] = None,
 ):
     """Fetch chapter lists for each source of the winner SeriesCandidate in parallel.
 
@@ -374,16 +394,17 @@ def _fetch_chapters_for_winner(
         come from the per-run memo when provided — for sources the probe
         phase already touched this is zero-network (the 2nd-3rd fetch of
         identical data before this change).
+
+    For run_compare_mode, which downloads nothing: ``lists_only`` leaves out the
+    series page of a source whose list the memo has (its record has no context),
+    and what is not there after ``deadline_s`` is left out as well. A record without
+    a list says in ``failed`` what was raised (TimeoutError: too late).
     """
     if on_status:
         on_status(f"[*] Fetching chapter lists from {len(candidate.sources)} sources...")
     _fetch_started = time.monotonic()
 
-    language = (
-        getattr(args, "language", None)
-        or getattr(args, "search_language", None)
-        or "en"
-    )
+    language = _list_language(args)
 
     # Bounded-retry shim for the list fetches (see docstring). make_request
     # (the 6-retry one) is intentionally NOT used below.
@@ -415,7 +436,7 @@ def _fetch_chapters_for_winner(
             scraper = _build_configured()
         try:
             if fetch_memo is not None:
-                ctx = fetch_memo.get_context(handler, source.url, scraper, winner_mr)
+                ctx = None if lists_only else fetch_memo.get_context(handler, source.url, scraper, winner_mr)
             else:
                 ctx = handler.fetch_comic_context(source.url, scraper, winner_mr)
         except Exception as exc:
@@ -423,7 +444,7 @@ def _fetch_chapters_for_winner(
                 on_status(f"  {source.site}: fetch_comic_context failed ({type(exc).__name__})")
             return {
                 "site": source.site, "url": source.url,
-                "chapters": [], "scraper": scraper, "handler": handler, "context": None,
+                "chapters": [], "scraper": scraper, "handler": handler, "context": None, "failed": exc,
             }
         try:
             if fetch_memo is not None:
@@ -437,7 +458,7 @@ def _fetch_chapters_for_winner(
                 on_status(f"  {source.site}: get_chapters failed ({type(exc).__name__})")
             return {
                 "site": source.site, "url": source.url,
-                "chapters": [], "scraper": scraper, "handler": handler, "context": ctx,
+                "chapters": [], "scraper": scraper, "handler": handler, "context": ctx, "failed": exc,
             }
         if not isinstance(chapters, list):
             chapters = []
@@ -475,19 +496,34 @@ def _fetch_chapters_for_winner(
     if parallelism is None:
         parallelism = min(len(candidate.sources), 8)
     workers = max(1, min(parallelism, len(candidate.sources)))
-    results: list = [None] * len(candidate.sources)
-    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ms-chap") as pool:
-        futures = {pool.submit(_timed_fetch, src): idx for idx, src in enumerate(candidate.sources)}
-        for fut in as_completed(futures):
-            idx = futures[fut]
+    def _none(src, exc) -> dict:
+        return {"site": src.site, "url": src.url, "chapters": [],
+                "scraper": None, "handler": None, "context": None, "failed": exc}
+
+    # Daemon threads, not a pool: Python would wait for a pool's threads at its exit,
+    # and with a deadline one of them may still sit in a request.
+    queue, done = iter(list(enumerate(candidate.sources))), {}
+    take = threading.Lock()
+    end = None if deadline_s is None else _fetch_started + deadline_s
+
+    def _work() -> None:
+        while end is None or time.monotonic() < end:
+            with take:
+                idx, src = next(queue, (None, None))
+            if src is None:
+                return
             try:
-                results[idx] = fut.result(timeout=60.0)
-            except Exception:
-                src = candidate.sources[idx]
-                results[idx] = {
-                    "site": src.site, "url": src.url, "chapters": [],
-                    "scraper": None, "handler": None, "context": None,
-                }
+                done[idx] = _timed_fetch(src)
+            except Exception as exc:
+                done[idx] = _none(src, exc)
+
+    threads = [threading.Thread(target=_work, name=f"ms-chap-{n}", daemon=True) for n in range(workers)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(None if end is None else max(0.0, end - time.monotonic()))
+    there = dict(done)
+    results = [there.get(n) or _none(src, TimeoutError("no answer in time")) for n, src in enumerate(candidate.sources)]
     if on_status:
         ok = sum(1 for r in results if r and r.get("chapters"))
         slowest = sorted(fetch_times, key=lambda kv: -kv[1])[:3]
@@ -499,7 +535,7 @@ def _fetch_chapters_for_winner(
             f"[*] Chapter lists fetched: {ok}/{len(candidate.sources)} "
             f"sources in {time.monotonic() - _fetch_started:.1f}s{slow_str}"
         )
-    return [r for r in results if r is not None]
+    return results
 
 
 def _locked_numbers(chapters: list, collapse_splits: bool = False) -> list:
@@ -517,6 +553,148 @@ def _locked_numbers(chapters: list, collapse_splits: bool = False) -> list:
         if shut is not None and num is not None and num not in readable:
             kinds.setdefault(num, locked_kind(shut))
     return [{"chapter_num": n, "kind": k} for n, k in sorted(kinds.items())]
+
+
+def build_chapter_map(title: str, source_records: list, collapse_splits: bool) -> tuple:
+    """(the JSON of a `winner_chapter_map`, the alignment behind it) for the records of
+    _fetch_chapters_for_winner. Readers: UI-source/src/lib/chapterCoverage.js coverageModel (Search tab:
+    the best match's panel and "Compare chapters"; Device Sync's Find sources)."""
+    # Alignment input is the older tuple shape; project the richer
+    # records down for align_chapter_lists.
+    # collapse_splits flows from the --collapse-splits CLI flag
+    # (default False as of 2026-05-27 opt-in flip). Affects per-
+    # source `effective_chapters` AND, when consensus is present,
+    # the actual download list. UI reads `collapse_splits_applied`
+    # to label which interpretation the displayed counts reflect.
+    alignment = align_chapter_lists(
+        [(rec["site"], rec["chapters"]) for rec in source_records],
+        collapse_splits=collapse_splits,
+    )
+    # Aggregate "effective" count across the whole aligned chapter_map.
+    # When collapse is applied, this is the headline "Y main chapters
+    # aligned" the UI surfaces alongside the raw entry count. We need
+    # to count each chapter_map entry's chapter_num — the union of
+    # everything any source contributed (anchor + orphans).
+    # consensus_set passed through so the aggregate matches per-source
+    # `effective_chapters` (post-refinement), e.g. for Shangri-La
+    # Frontier the aggregate drops from 290 to 283 = 305 - 22
+    # source-only .1 fragments. Without the consensus arg here, the
+    # aggregate would still report 290 while per-source mangafire
+    # reports 283 — inconsistent. (2026-05-27 cross-source duplicate
+    # detection; grep consensus_set in sites/chapter_merger.py)
+    all_aligned_nums = [
+        e.chapter_num for e in alignment.chapter_map
+    ]
+    _, effective_aligned = _classify_main_chapters(
+        all_aligned_nums,
+        collapse_splits=collapse_splits,
+        consensus_set=alignment.consensus_set,
+    )
+    chapter_map = {
+        "canonical_title": title,
+        "merge_diagnostics": alignment.merge_diagnostics,
+        "collapse_splits_applied": alignment.collapse_splits_applied,
+        "effective_chapters_aligned": effective_aligned,
+        # consensus_set serialized as a sorted list — sets aren't
+        # JSON-serializable. Consumers (downstream aio-dl.py via
+        # --multi-source-prefetched, and the UI if it ever needs to
+        # render which chapters are peer-confirmed) rebuild the set
+        # via `set(consensus_set)`.
+        "consensus_set": sorted(alignment.consensus_set),
+        "consensus_max": alignment.consensus_max,
+        "chapters": [
+            {
+                "chapter_num": entry.chapter_num,
+                "chapter_label": entry.chapter_label,
+                # Sources are already ranked official-first (chapter_merger
+                # sorts by is_official within each entry). The 4-tuple
+                # surfaces translation provenance to the JSON output so
+                # UI / downstream consumers can render an "official" badge
+                # or rank-by-publisher. Phase 4c (2026-05-07).
+                "sources": [
+                    {
+                        "site": site,
+                        "is_official": ch.get("is_official") is True,
+                        "publisher": ch.get("publisher"),
+                        "group_name": ch.get("group_name"),
+                    }
+                    for site, ch in entry.sources
+                ],
+            }
+            for entry in alignment.chapter_map
+        ],
+        "total_chapters_aligned": len(alignment.chapter_map),
+    }
+    # Kept out of "chapters": every count and gap there is about chapters that
+    # can be downloaded. Absent when no site has any. Reader:
+    # UI-source/src/lib/chapterCoverage.js coverageModel.
+    locked_by_site = {r["site"]: r["locked"] for r in source_records if r.get("locked")}
+    if locked_by_site:
+        chapter_map["locked"] = locked_by_site
+    return chapter_map, alignment
+
+
+# How long "Compare chapters" waits for the sites. What is there by then is shown.
+_COMPARE_LIMIT_S = 75.0
+
+
+def run_compare_mode(args: Any, make_request: Callable) -> None:
+    """--compare-chapters FILE: which chapters each source of one search row has. FILE is
+    {"kind": "comic" | "novel", "title", "language", "sources": [{"site", "url", and of a novel "label",
+    "title", "lane"}]}, written by aio_core/search.py _compare. Prints one line of JSON:
+    {"compare": {"kind", "unread": [{"site", "label", "kind", "message"}], and "map"
+    (build_chapter_map, or null) or "scales" (novels/coverage.py compare)}}. Reads lists only, and
+    those that are under 15 minutes old from the disk. Never opens a browser check."""
+    with open(args.compare_chapters, "r", encoding="utf-8") as f:
+        row = json.load(f)
+    entries = [e for e in row["sources"] if isinstance(e.get("site"), str) and isinstance(e.get("url"), str)]
+    if row["kind"] == "novel":
+        out = _compare_novels(entries, args)
+    else:
+        args.search_language = row.get("language") or None
+        records = _fetch_chapters_for_winner(
+            SeriesCandidate(canonical_title=str(row.get("title") or ""), canonical_year=None,
+                            sources=[SimpleNamespace(site=e["site"], url=e["url"]) for e in entries]),
+            args, make_request, on_status=lambda m: print(m, file=sys.stderr), fetch_memo=_list_memo(args),
+            lists_only=True, deadline_s=_COMPARE_LIMIT_S)
+        there = [r for r in records if r["chapters"] or r.get("locked")]
+        chapter_map = build_chapter_map(str(row.get("title") or ""), there, bool(getattr(args, "collapse_splits", False)))[0] if there else None
+        out = {"map": chapter_map, "unread": [_unread(r) for r in records if r not in there]}
+        release_own_browsers()
+    print(json.dumps({"compare": {"kind": row["kind"], **out}}, ensure_ascii=True), flush=True)
+
+
+def _unread(record: dict) -> dict:
+    """Why a comic site's list is not in the comparison, in the shape of novels/search.py error."""
+    handler, why = get_handler_by_name(record["site"]), record.get("failed")
+    behind = cf_state.unread(handler) if handler is not None and why is not None else None
+    kind = ("empty" if why is None else "busy" if isinstance(why, SiteBusyError) else
+            {cf_state.NEEDS_CHECK: "check", cf_state.RATE_LIMITED: "rate_limited", cf_state.REFUSED: "blocked"}[behind.kind]
+            if behind and behind.kind in (cf_state.NEEDS_CHECK, cf_state.RATE_LIMITED, cf_state.REFUSED) else
+            "slow" if isinstance(why, (TimeoutError, requests.Timeout, requests.ConnectionError)) else "changed")
+    return {"site": record["site"], "label": getattr(handler, "display_name", None) or record["site"], "kind": kind,
+            "message": f"{type(why).__name__}: {why}" if why else "no chapters listed"}
+
+
+def _compare_novels(entries: list, args: Any) -> dict:
+    from novels import coverage
+    from novels.search import error
+    from novels.sources import Net
+
+    factory, request = _scraper_factory_for(args), _search_make_request_factory(timeout=20.0)
+    wanted = {e["site"] for e in entries}
+
+    def net(handler: Any) -> Any:
+        scraper = factory(handler)
+        return Net(lambda url, **kw: request(url, scraper, **kw), scraper)
+    sources = {source.site: (source, lambda h=handler: net(h)) for handler, source in novel_sources() if source.site in wanted}
+    lists, unread = coverage.read(entries, sources, _COMPARE_LIMIT_S, error)
+    scales = coverage.compare(lists)
+    shown = {(s["site"], s["url"]) for scale in scales for s in scale["strips"]}
+    unread += [{"site": x.site, "label": x.label, "kind": "unnumbered" if x.rows else "empty",
+                "message": "its chapters have no numbers" if x.rows else "no chapters listed"}
+               for x in lists if (x.site, x.url) not in shown]
+    return {"scales": scales, "unread": unread}
 
 
 def _readable_sites(source_records: list) -> list:
@@ -927,8 +1105,8 @@ def run_search_mode(
     # Per-run fetch memo (sites/fetch_memo.py, 2026-07-12): shared by the
     # matched-page probe phase and the winner chapter fetch so each
     # (site, url)'s context + chapter list is fetched from the network at
-    # most once per run. In-process only — dies with this invocation.
-    fetch_memo = FetchMemo()
+    # most once per run.
+    fetch_memo = _list_memo(args)
 
     # URL-mode: if the user supplied a series URL instead of title text (a
     # MangaFire or comix /title/ URL — see _URL_SEED_HOSTS), resolve it into a
@@ -952,7 +1130,7 @@ def run_search_mode(
     json_output = bool(getattr(args, "search_json", False)) or not auto_pick
 
     cache = ProbeFailureCache(record_cooldown=record_rate_limit)
-    img_cache = ImageQualityCache()
+    img_cache = ImageQualityCache(language=language)
     factory = _scraper_factory_for(args)
     search_mr = _search_make_request_factory(timeout=timeout, attempts=2)
 
@@ -1056,7 +1234,6 @@ def run_search_mode(
             rank_pool=winner.sources,
         )
         # The winner candidate is reduced to: top source + eligible alts.
-        from sites.search_orchestrator import SeriesCandidate
         winner = SeriesCandidate(
             canonical_title=winner.canonical_title,
             canonical_year=winner.canonical_year,
@@ -1080,79 +1257,8 @@ def run_search_mode(
             _status(fetch_memo.stats_line())
             map_state["failed"].update(
                 (r["site"], r["url"]) for r in source_records if not (r.get("chapters") or r.get("locked")))
-            # Alignment input is the older tuple shape; project the richer
-            # records down for align_chapter_lists.
-            # collapse_splits flows from the --collapse-splits CLI flag
-            # (default False as of 2026-05-27 opt-in flip). Affects per-
-            # source `effective_chapters` AND, when consensus is present,
-            # the actual download list. UI reads `collapse_splits_applied`
-            # to label which interpretation the displayed counts reflect.
-            collapse_splits = bool(getattr(args, "collapse_splits", False))
-            alignment = align_chapter_lists(
-                [(rec["site"], rec["chapters"]) for rec in source_records],
-                collapse_splits=collapse_splits,
-            )
-            # Aggregate "effective" count across the whole aligned chapter_map.
-            # When collapse is applied, this is the headline "Y main chapters
-            # aligned" the UI surfaces alongside the raw entry count. We need
-            # to count each chapter_map entry's chapter_num — the union of
-            # everything any source contributed (anchor + orphans).
-            # consensus_set passed through so the aggregate matches per-source
-            # `effective_chapters` (post-refinement), e.g. for Shangri-La
-            # Frontier the aggregate drops from 290 to 283 = 305 - 22
-            # source-only .1 fragments. Without the consensus arg here, the
-            # aggregate would still report 290 while per-source mangafire
-            # reports 283 — inconsistent. (2026-05-27 cross-source duplicate
-            # detection; grep consensus_set in sites/chapter_merger.py)
-            all_aligned_nums = [
-                e.chapter_num for e in alignment.chapter_map
-            ]
-            _, effective_aligned = _classify_main_chapters(
-                all_aligned_nums,
-                collapse_splits=collapse_splits,
-                consensus_set=alignment.consensus_set,
-            )
-            map_state["map"] = {
-                "canonical_title": winner.canonical_title,
-                "merge_diagnostics": alignment.merge_diagnostics,
-                "collapse_splits_applied": alignment.collapse_splits_applied,
-                "effective_chapters_aligned": effective_aligned,
-                # consensus_set serialized as a sorted list — sets aren't
-                # JSON-serializable. Consumers (downstream aio-dl.py via
-                # --multi-source-prefetched, and the UI if it ever needs to
-                # render which chapters are peer-confirmed) rebuild the set
-                # via `set(consensus_set)`.
-                "consensus_set": sorted(alignment.consensus_set),
-                "consensus_max": alignment.consensus_max,
-                "chapters": [
-                    {
-                        "chapter_num": entry.chapter_num,
-                        "chapter_label": entry.chapter_label,
-                        # Sources are already ranked official-first (chapter_merger
-                        # sorts by is_official within each entry). The 4-tuple
-                        # surfaces translation provenance to the JSON output so
-                        # UI / downstream consumers can render an "official" badge
-                        # or rank-by-publisher. Phase 4c (2026-05-07).
-                        "sources": [
-                            {
-                                "site": site,
-                                "is_official": ch.get("is_official") is True,
-                                "publisher": ch.get("publisher"),
-                                "group_name": ch.get("group_name"),
-                            }
-                            for site, ch in entry.sources
-                        ],
-                    }
-                    for entry in alignment.chapter_map
-                ],
-                "total_chapters_aligned": len(alignment.chapter_map),
-            }
-            # Kept out of "chapters": every count and gap there is about chapters that
-            # can be downloaded. Absent when no site has any. Reader:
-            # UI-source/src/lib/chapterCoverage.js coverageModel.
-            locked_by_site = {r["site"]: r["locked"] for r in source_records if r.get("locked")}
-            if locked_by_site:
-                map_state["map"]["locked"] = locked_by_site
+            map_state["map"], alignment = build_chapter_map(
+                winner.canonical_title, source_records, bool(getattr(args, "collapse_splits", False)))
             # The alignment anchor (most chapters) becomes the download
             # primary below. The fetched records ride to aio-dl.py as they are
             # (live scraper/handler/context refs): main() builds the
@@ -1475,12 +1581,12 @@ def find_alternatives_for_direct_url(
     )
 
     cache = ProbeFailureCache(record_cooldown=record_rate_limit)
-    img_cache = ImageQualityCache()
+    img_cache = ImageQualityCache(language=language)
     factory = _scraper_factory_for(args)
     search_mr = _search_make_request_factory(timeout=timeout, attempts=2)
     # Per-run fetch memo (sites/fetch_memo.py): probe → winner-fetch reuse,
     # same as run_search_mode. Scoped to this discovery call.
-    fetch_memo = FetchMemo()
+    fetch_memo = _list_memo(args)
 
     # Checked sites that get through before this ends take part; it waits for none.
     feed = check_feed.for_search(on_status, hold=False)
@@ -1563,7 +1669,6 @@ def find_alternatives_for_direct_url(
     # Step 4: pre-fetch chapter lists from alternatives.
     # Build a synthetic candidate exposing just the alt sources to reuse
     # _fetch_chapters_for_winner without modification.
-    from sites.search_orchestrator import SeriesCandidate
     alt_candidate = SeriesCandidate(
         canonical_title=winner.canonical_title,
         canonical_year=winner.canonical_year,
@@ -1736,7 +1841,7 @@ def build_alternatives_from_payload(
     # but _fetch_chapters_for_winner only reads .site and .url, so the
     # other fields can be defaulted. The caller isn't using the candidate
     # for ranking — just for the parallel chapter-list fetch.
-    from sites.search_orchestrator import SeriesCandidate, SourceEntry
+    from sites.search_orchestrator import SourceEntry
 
     # SKIP_MULTI_SOURCE filter: mirrors _filter_and_rank_alt_sources's check
     # (see ~line 761). Required at THIS entry point too because the prefetched
@@ -1805,7 +1910,7 @@ def build_alternatives_from_payload(
     # once), but it dedupes any (site, url) that appears twice in the
     # payload and keeps this entry point on the same code path as the
     # search-driven ones.
-    fetch_memo = FetchMemo()
+    fetch_memo = _list_memo(args)
     source_records = _fetch_chapters_for_winner(
         alt_candidate, args, make_request, on_status=on_status,
         fetch_memo=fetch_memo,

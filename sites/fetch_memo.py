@@ -15,10 +15,18 @@ repeat cost real wall-clock. One FetchMemo per operation (built in
 aio_search_cli: run_search_mode / find_alternatives_for_direct_url /
 build_alternatives_from_payload) makes phases 2..n in-memory hits.
 
-Deliberate non-goals (user decisions, 2026-07-12):
-  - NO cross-process persistence. Chapter lists are the freshest signal we
-    have and the user rejected a persistent chapter cache; download spawns
-    and resumes re-fetch. This module lives and dies with one process run.
+On disk (persist=True, user decision 2026-12-22, which replaces "no persistence"
+of 2026-07-12): chapter lists of the last 15 minutes, works/store.py CHAPTER_LISTS,
+so that a comparison or a download right after a search does not read ten sites
+again. Only searches, "Compare chapters" and the lists of a download's
+ALTERNATIVES ask for it: the list of the series itself, in a download and in an
+update check, is read by aio-dl.py with handler.get_chapters and never comes from
+here. What is stored must come back equal (_encode) or is not stored: a list that
+lost its GroupInfo would pick another release without an error. Contexts are never
+stored: a download needs a live one, and the handlers whose page reader uses what
+an earlier request left behind (zeroscans, kappabeast) get it from that request.
+
+Deliberate non-goal (user decision, 2026-07-12):
   - NO negative caching. A failed fetch propagates its exception and stores
     NOTHING, so a later phase with a different retry policy (winner fetch's
     bounded-retry shim) gets a genuine fresh attempt instead of a poisoned
@@ -49,7 +57,7 @@ Cross-file (grep fetch_memo):
     through it (saves comix's 5-50s browser chapter scrape on reuse).
   - sites/search_orchestrator.py — search_all(fetch_memo=) threads it into
     _run_match_phase (scrapers + the session).
-  - aio_search_cli.py — builds one per operation, passes it to search_all +
+  - aio_search_cli.py — builds one per operation (persist=True in each), passes it to search_all +
     _fetch_chapters_for_winner; _try_extract_seed_hit pre-populates it via
     put_context/put_chapters (the URL-seed path already paid for that data).
 """
@@ -57,8 +65,38 @@ Cross-file (grep fetch_memo):
 from __future__ import annotations
 
 import copy
+import dataclasses
 import threading
 from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from works.store import CHAPTER_LISTS, CHAPTER_LISTS_S, Store
+
+from .base import GroupInfo
+
+_GROUP = "__group_info__"
+
+
+def _encode(value: Any) -> Any:
+    """JSON for a chapter list; TypeError for what would not come back as it was."""
+    if isinstance(value, GroupInfo):
+        return {_GROUP: dataclasses.asdict(value)}
+    if isinstance(value, dict):
+        if _GROUP in value or not all(isinstance(k, str) for k in value):
+            raise TypeError("keys")
+        return {k: _encode(v) for k, v in value.items()}
+    if type(value) is list:
+        return [_encode(v) for v in value]
+    if value is None or type(value) in (str, int, float, bool):
+        return value
+    raise TypeError(type(value).__name__)
+
+
+def _decode(value: Any) -> Any:
+    if isinstance(value, dict):
+        if _GROUP in value:
+            return GroupInfo(**value[_GROUP])
+        return {k: _decode(v) for k, v in value.items()}
+    return [_decode(v) for v in value] if isinstance(value, list) else value
 
 
 def _copy_chapters(chapters: List[Dict]) -> List[Dict]:
@@ -81,7 +119,9 @@ class FetchMemo:
     entry itself; exceptions from the underlying handler calls PROPAGATE
     (no negative caching)."""
 
-    def __init__(self) -> None:
+    def __init__(self, persist: bool = False) -> None:
+        """persist: also take lists from the disk, and leave them there (module docstring)."""
+        self._disk = Store(CHAPTER_LISTS) if persist else None
         self._lock = threading.Lock()
         # Keyed per (site, url), NOT per site: two same-site urls can be
         # probed concurrently and cloudscraper sessions carry per-series CF
@@ -143,6 +183,21 @@ class FetchMemo:
         with self._lock:
             self._contexts.setdefault((site, url), context)
 
+    # ---------------------------------------------------------------- disk
+    def _load(self, key: Tuple[str, str, str]) -> Optional[List[Dict]]:
+        try:
+            value = self._disk.get("|".join(("comic", *key)), CHAPTER_LISTS_S) if self._disk else None
+            return _decode(value) if isinstance(value, list) and value else None
+        except (TypeError, AttributeError):  # written by a version whose GroupInfo had other fields
+            return None
+
+    def _save(self, key: Tuple[str, str, str], chapters: List[Dict]) -> None:
+        if self._disk:
+            try:
+                self._disk.put("|".join(("comic", *key)), _encode(chapters))
+            except TypeError:
+                pass  # it is asked for again
+
     # ------------------------------------------------------------ chapters
     def get_chapters(
         self, handler, url: str, language: str, scraper, make_request,
@@ -150,9 +205,7 @@ class FetchMemo:
         """Return a DEEP COPY of the memoized chapter list for
         (handler.name, url, language), fetching context + chapters on a
         miss. Language is part of the key because get_chapters filters by
-        it (the probe hardcodes "en"; the winner fetch passes the run's
-        language — a non-en run correctly misses the "en" entries and
-        fetches its own). Non-empty results only are stored (no negative
+        it; every caller passes the search's language. Non-empty results only are stored (no negative
         caching); exceptions propagate."""
         lang = language or "en"
         key = (handler.name, url, lang)
@@ -164,6 +217,12 @@ class FetchMemo:
             # Copy OUTSIDE the lock — deep-copying a 1000-chapter list under
             # the lock would serialize every other key behind it.
             return _copy_chapters(cached)
+        kept = self._load(key)
+        if kept is not None:
+            with self._lock:
+                self._chap_hits += 1
+                self._chapters.setdefault(key, _copy_chapters(kept))
+            return kept
         ctx = self.get_context(handler, url, scraper, make_request)
         chapters = handler.get_chapters(ctx, scraper, lang, make_request)
         if not isinstance(chapters, list):
@@ -174,6 +233,9 @@ class FetchMemo:
                 # Store a private copy so the copy handed back below can be
                 # mutated freely without corrupting the memo.
                 self._chapters.setdefault(key, _copy_chapters(chapters))
+        # A list cut short on purpose (sites/base.py chapter_floor_hint) is right for this process alone.
+        if chapters and getattr(handler, "chapter_floor_hint", None) is None:
+            self._save(key, chapters)
         return chapters
 
     def put_chapters(
@@ -188,6 +250,7 @@ class FetchMemo:
             self._chapters.setdefault(
                 (site, url, language or "en"), _copy_chapters(chapters),
             )
+        self._save((site, url, language or "en"), chapters)
 
     # ----------------------------------------------------------- reporting
     def stats_line(self) -> str:

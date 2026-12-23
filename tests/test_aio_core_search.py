@@ -16,6 +16,7 @@ Two kinds of proof:
 from __future__ import annotations
 
 import json
+import os
 import random
 import shutil
 import subprocess
@@ -524,3 +525,53 @@ def test_bad_queries_are_refused(rig):
             call(svc, "core.search.start", query=q, opts={})
         with pytest.raises(ValueError):
             call(svc, "core.search.find", opId="x", query=q)
+
+
+# ── "Compare chapters" ──
+
+ROW = {"kind": "comic", "title": "F", "language": "en", "sources": [{"site": "mangafire", "url": "u"}, {"site": "b", "url": "v"}]}
+
+
+def test_a_comparison_runs_beside_the_search_and_answers(rig):
+    host, ev, svc, engine, _ = rig
+    call(svc, "core.search.start", query="Frieren")
+    host.wait_exec(1)
+    call(svc, "core.search.compare", opId="o1", key="k", row=ROW)
+    params = host.wait_exec(2)
+    flag, path, *rest = params["argv"]
+    assert (params["kind"], flag, rest) == ("compare", "--compare-chapters", ["--collapse-splits"])
+    with open(path, encoding="utf-8") as f:
+        assert json.load(f) == ROW
+    assert engine.model.running[params["opId"]].holds == ("profile:mangafire",)
+    host.finish(params["opId"], {"stdout": "[*] log\n" + json.dumps({"compare": {"kind": "comic", "map": None, "unread": []}})})
+    ev.wait(lambda e: e.of("ops.done"))
+    assert ev.of("ops.done") == [{"opId": "o1", "ok": True, "result": {"compare": {"kind": "comic", "map": None, "unread": []}}}]
+    assert not os.path.exists(path)
+
+
+@pytest.mark.parametrize("end", ["close", "search"])
+def test_a_comparison_ends_with_its_panel_or_a_new_search(rig, end):
+    host, ev, svc, _, _ = rig
+    for n in (1, 2):
+        call(svc, "core.search.compare", opId=f"o{n}", key=f"k{n}", row=ROW)
+    path = host.wait_exec(1)["argv"][1]
+    if end == "close":
+        call(svc, "core.search.cancelCompare", key="k1")
+        ev.wait(lambda e: e.of("ops.done"))
+        assert host.wait_exec(2)["kind"] == "compare", "the next one waits for its turn"
+        call(svc, "core.search.cancelCompare", key="k2")
+    else:
+        call(svc, "core.search.start", query="Other")
+    ev.wait(lambda e: len(e.of("ops.done")) == 2)
+    assert {p["opId"]: p["result"] for p in ev.of("ops.done")} == {"o1": {"cancelled": True}, "o2": {"cancelled": True}}
+    assert not os.path.exists(path)
+
+
+def test_a_comparison_that_fails_says_why(rig):
+    host, ev, svc, _, _ = rig
+    call(svc, "core.search.compare", opId="o", key="k", row=ROW)
+    host.finish(host.wait_exec(1)["opId"], {"exitCode": 1, "stderrTail": "boom"})
+    ev.wait(lambda e: e.of("ops.done"))
+    assert ev.of("ops.done")[0]["result"] == {"error": "boom"}
+    with pytest.raises(ValueError):
+        call(svc, "core.search.compare", opId="o", key="k", row={"kind": "comic"})

@@ -282,6 +282,15 @@ def test_not_this_series(res):
         assert [(h["site"], h.get("removed")) for h in hits] == [("b", None), ("a", True)], "below, though its title fits better"
 
 
+def test_what_was_taken_out_always_shows():
+    """It was found only by another name of the series, which no longer counts for it: nothing fits,
+    but without a place on the screen it could never be put back."""
+    a = Asked("a", hit("a", "Moth King", 9))
+    b = Asked("b", by={"Ga no Ou": [hit("b", "Ga no Ou", 300)]})
+    hits = look(a, b, removed=lambda work: {("b", hit("b", "Ga no Ou").url)})
+    assert [(h["site"], h.get("removed")) for h in hits] == [("a", None), ("b", True)]
+
+
 def test_the_order_of_the_sites_changes_no_row():
     sites = [Asked("a", hit("a", "Moth King", 9), hit("a", "Moth King: Lamps", 3)), Asked("b", hit("b", "Ga no Ou", 9)), Asked("c", hit("c", "Lamp", 9, alt_titles=["蛾の王"]))]
     sites += [Asked("d", hit("d", "Moth King: Lamps", 3), hit("d", "Moth Kings", 3)), Asked("e", hit("e", "Moth King", 9), hit("e", "Moth Kinga", 3))]

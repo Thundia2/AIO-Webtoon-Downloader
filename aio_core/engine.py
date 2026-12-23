@@ -23,6 +23,7 @@ none of them saw the others. Lanes:
   search-tab    1                          0         newest wins per owner
   login         1                          0         FIFO
   checks        3                          0         FIFO (the "Pass the check" window, checks.py)
+  compare       1                          0         FIFO ("Compare chapters" of one search row)
   sweep         checkAllConcurrency (≤8)   1         site-aware (main.js claimNext, ported);
                                                      one novel list per site at a time
   sync-search   1                          2         only while no sweep is active and no
@@ -32,7 +33,7 @@ none of them saw the others. Lanes:
 
 Exclusive holds: `profile:<site>` for list ops on sites whose handler drives a
 persistent Chromium profile (Chromium locks a user-data-dir; sites/profile_lock
-measurement), and comix login. Searches take no hold: a busy site reports
+measurement), a comparison that reads such a site, and comix login. Searches take no hold: a busy site reports
 "busy" in the result, as before. The sweep picker counts holds in its cap test,
 so a worker never claims a job it would then sit waiting on.
 
@@ -73,9 +74,9 @@ from typing import Any, Callable, Optional
 # Was main.js _SERIAL_BROWSER_SITES before P3.
 SERIAL_PROFILE_SITES = frozenset({"mangafire", "comix"})
 
-LANES = ("interactive", "search-tab", "login", "checks", "sweep", "sync-search")
-_PRIORITY = {"interactive": 0, "search-tab": 0, "login": 0, "checks": 0, "sweep": 1, "sync-search": 2}
-_DEFAULT_LIMITS = {"interactive": 4, "search-tab": 1, "login": 1, "checks": 3, "sweep": 4, "sync-search": 1}
+LANES = ("interactive", "search-tab", "login", "checks", "compare", "sweep", "sync-search")
+_PRIORITY = {"interactive": 0, "search-tab": 0, "login": 0, "checks": 0, "compare": 0, "sweep": 1, "sync-search": 2}
+_DEFAULT_LIMITS = {"interactive": 4, "search-tab": 1, "login": 1, "checks": 3, "compare": 1, "sweep": 4, "sync-search": 1}
 _YIELD_TO = ("interactive", "search-tab", "login")
 
 # The host's reply when an op never ran (cancelled while queued) or the host
@@ -97,7 +98,7 @@ def profile_holds(kind: str, site: Optional[str]) -> tuple[str, ...]:
 class Op:
     op_id: str
     lane: str
-    kind: str  # list | search | caps | login | checks | metadata
+    kind: str  # list | search | compare | caps | login | checks | metadata
     owner: str  # who may cancel it as a group (search-tab, sync, sweep, ...)
     argv: list
     script: str = "engine"  # engine = aio-dl.py; metadata = metadata_cli.py

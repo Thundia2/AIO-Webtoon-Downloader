@@ -54,6 +54,7 @@ import NovelResults from "./novels/NovelResults";
 import SearchSourceCard from "./SearchSourceCard";
 import { isLocalFileUrl } from "@/lib/fileUrl";
 import SearchChapterMap from "./SearchChapterMap";
+import { CompareButton, ComparePanel } from "./ChapterCompare";
 import FindBanner from "./sync/FindBanner";
 import { useBackHandler } from "@/hooks/useBackHandler";
 
@@ -312,9 +313,10 @@ export default function SearchTab({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [findToken, isRunning]);
 
-  // Auto-focus on mount so users can type immediately when they switch tabs.
+  // Auto-focus on mount so users can type immediately when they switch tabs. Not on a
+  // touch screen: there it brings up the keyboard, over the results.
   useEffect(() => {
-    inputRef.current?.focus();
+    if (!window.matchMedia("(pointer: coarse)").matches) inputRef.current?.focus();
   }, []);
 
   // Auto-scroll the live log feed during search to keep the latest line
@@ -906,6 +908,7 @@ export default function SearchTab({
             novelErrors={settled(latest.novel_errors, waiting)}
             waiting={waiting}
             opts={searchState.opts}
+            searchedAt={searchState.startedAt}
             officialBySite={officialBySite}
             onQueue={openDownloadDialog}
             onNovel={setNovelHit}
@@ -1605,7 +1608,7 @@ const NOVEL_ERRORS = {
   unsupported: (names) => `Novels from ${names} can't be downloaded yet.`,
 };
 
-function SearchResults({ results, novelErrors, waiting, opts, officialBySite, onQueue, onNovel, takenOut, onTakenOut }) {
+function SearchResults({ results, novelErrors, waiting, opts, searchedAt, officialBySite, onQueue, onNovel, takenOut, onTakenOut }) {
   const candidates = results?.candidates || [];
   const novels = results?.novels || [];
   const comicsSearched = (opts?.searchKind || "comics") !== "novels";
@@ -1658,6 +1661,7 @@ function SearchResults({ results, novelErrors, waiting, opts, officialBySite, on
         <NovelResults
           novels={novels} names={results.names} query={results.query} linked={novelOnly}
           takenOut={takenOut} onTakenOut={onTakenOut} onOpen={onNovel}
+          language={opts?.searchLanguage} searchedAt={searchedAt}
         />
       )}
 
@@ -1681,7 +1685,12 @@ function SearchResults({ results, novelErrors, waiting, opts, officialBySite, on
 
       {/* Candidate list */}
       <div className="space-y-6">
-        {candidates.map((candidate, ci) => (
+        {candidates.map((candidate, ci) => {
+          const compared = {
+            kind: "comic", title: candidate.canonical_title, language: opts?.searchLanguage || "en",
+            sources: candidate.sources.map((s) => ({ site: s.site, url: s.url })),
+          };
+          return (
           <div
             key={`${candidate.canonical_title}-${ci}`}
             className="space-y-2 animate-slide-up"
@@ -1700,6 +1709,7 @@ function SearchResults({ results, novelErrors, waiting, opts, officialBySite, on
               <span className="text-[10px] text-muted-foreground">
                 · {candidate.sources.length} source{candidate.sources.length !== 1 && "s"}
               </span>
+              <CompareButton row={compared} searchedAt={searchedAt} />
             </div>
 
             {/* Sources — horizontal scroll-snap row for compact density.
@@ -1728,8 +1738,10 @@ function SearchResults({ results, novelErrors, waiting, opts, officialBySite, on
                 </div>
               ))}
             </div>
+            <ComparePanel row={compared} searchedAt={searchedAt} />
           </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );

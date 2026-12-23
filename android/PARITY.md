@@ -23,8 +23,9 @@ It is in git at `1d8e8b5`.
 - There is no "Open folder". A chapter kept as images opens at its first page.
 
 **Bot checks**
-- They are cleared by a hidden page, for searches and update checks too. Only a download
-  asks the user, in a window inside the app.
+- They are cleared by a hidden page, for searches and update checks too. A download asks the
+  user by itself, in a window inside the app; a search and an update check offer "Pass the
+  check", which opens the same window.
 
 **App**
 - Updates download on unmetered networks and end in Android's install prompt. They
@@ -45,11 +46,8 @@ It is in git at `1d8e8b5`.
 
 ## Limits
 
-- **Madara sites behind a Cloudflare check are left out of searches.** Their shared search
-  (`sites/madara.py`, `madara_search_via_admin_ajax`) has no way past one. Update checks
-  and downloads of the same sites do.
 - **A check that does not clear by itself** leaves the site out of searches and update
-  checks, which say so. Only a download may ask the user.
+  checks, which say so and offer "Pass the check".
 - **AVIF pages need Android 12** for EPUB, PDF, resizing and quality changes. CBZ stores
   the pages as they are and is not affected.
 - **No Modernize (JXL/AVIF).** Android has no encoder for either format, so Settings hides

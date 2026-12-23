@@ -107,7 +107,7 @@ TIMEOUT_PAUSE_REASON = "android-timeout"
 
 # What the notification says while only engine ops run (Op.kind → title).
 _OP_LABELS = {"search": "Searching…", "checks": "Waiting for you to pass a check…",
-              "list": "Checking for updates…", "caps": "Reading site details…"}
+              "list": "Checking for updates…", "compare": "Comparing chapters…", "caps": "Reading site details…"}
 # How long 0 ops must hold before the service may stop (see _engine_state).
 OPS_GRACE_S = 5.0
 
