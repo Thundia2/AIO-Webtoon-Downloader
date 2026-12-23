@@ -86,12 +86,16 @@ class Edition:
     first: str = ""         # labels of its first and last chapter, for the user's choice
     last: str = ""
     locked: int = 0         # of `count`
+    # Different chapters of `count`, where `vet` had reason to look: a list can name one several
+    # times and have rows for a whole range of them.
+    distinct: Optional[int] = None
 
 
 def best_edition(editions: List[Edition]) -> Optional[Edition]:
     """The translation to take when nobody has chosen one, None without any. One with
     something to download comes first, then a human one, then the most open chapters."""
-    return max(editions, key=lambda e: (e.count > e.locked, not e.ai, e.count - e.locked, e.count), default=None)
+    return max(editions, key=lambda e: (e.count > e.locked, not e.ai, e.count - e.locked if e.distinct is None else e.distinct, e.count),
+               default=None)
 
 
 @dataclass
@@ -245,6 +249,7 @@ class Source:
     built = True                        # False: nothing in the app offers the site (Unbuilt)
     live = 0.0                          # set by aio_search_cli.py: the seconds in which a search may ask for more than
                                         # the app knows by itself. Only Blogspot's has such a list (blogspot_live.py)
+    whole_list = False                  # see `again`: any number of names costs nothing
     keeps: FrozenSet[str] = frozenset()  # what its texts still have, of "italics", "pictures", "count"
     rules = Rules()
 
@@ -302,6 +307,11 @@ class Source:
         """novels/search.py Hits in the site's order, without entries that have nothing
         to download. [] only when the site says that it found nothing."""
         raise NotImplementedError
+
+    def again(self, name: str, net: Net) -> list:
+        """`search` for another name of the series, after a `search` by this same object. A source
+        with `whole_list` answers from the list that `search` fetched, without a request."""
+        return self.search(name, net)
 
 
 class Unbuilt(Source):

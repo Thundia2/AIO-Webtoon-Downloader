@@ -292,6 +292,8 @@ class Connection:
         os.makedirs(self.work_dir, exist_ok=True)
         if config.get("cacheDir"):
             engine_child.configure_env(config["cacheDir"])
+        # Who the engine says it is to a title database (works/http.py).
+        version = {"AIO_APP_VERSION": config["appVersion"]} if config.get("appVersion") else {}
         self.executor = ProcEngine(
             spawner=PortSpawner(port),
             report=lambda method, params: self.service.methods[method](params),
@@ -299,7 +301,7 @@ class Connection:
             log=lambda run_id, line, level: self.service.downloads.run_log.add(run_id, line, level),
             lines=lambda op_id, batch: self.service.methods["core.engine.lines"]({"opId": op_id, "lines": batch}),
             work_dir=lambda: self.service.downloads.working_dir(),
-            env=lambda: {"AIO_OUTPUT_DIR": os.environ["AIO_OUTPUT_DIR"]})
+            env=lambda: {"AIO_OUTPUT_DIR": os.environ["AIO_OUTPUT_DIR"], **version})
         try:
             os.makedirs(self.default_library_dir, exist_ok=True)
         except OSError as e:  # external storage unmounted: the scan reports it when asked
@@ -541,7 +543,7 @@ class Connection:
 
 
 def start(config_json: str, port: Any) -> Connection:
-    """config_json: {dataDir, workDir, defaultLibraryDir, cacheDir?}
+    """config_json: {dataDir, workDir, defaultLibraryDir, cacheDir?, appVersion?}
     (absolute paths). dataDir holds settings.json, the queue snapshot, history
     and the cover cache; workDir the resumable tmp_ folders (filesDir, not the
     cache: Android may clear the cache and lose a partial download, plan

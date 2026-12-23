@@ -555,6 +555,7 @@ def _plain(blocks: list) -> None:
 
 class Blogspot(Source):
     site = "blogspot"
+    whole_list = True
     keeps = frozenset({"italics", "pictures"})
 
     # -- the novel --
@@ -701,6 +702,13 @@ class Blogspot(Source):
     def search(self, query: str, net: Net) -> List[Hit]:
         """By the titles of blogspot_index.py, and with `live` by those that the blogs have now: all
         of the query's words, in any order, the last one also begun."""
+        return self._found(query, net)
+
+    def again(self, name: str, net: Net) -> List[Hit]:
+        return self._found(name, None)
+
+    def _found(self, query: str, net: Optional[Net]) -> List[Hit]:
+        """net None: without the blogs' present titles."""
         wanted = split_title(query)[0].split()
 
         def fits(name: str) -> bool:
@@ -710,7 +718,7 @@ class Blogspot(Source):
         def hit(page: str, title: str, form: str, others: Tuple[str, ...] = ()) -> Hit:
             return Hit(self.site, _Link.of(_id(page), [page]), title, form=form or UNKNOWN, alt_titles=list(others), ai=page.split("/")[0] in AI)
         hits = [hit(_post(f"https://{n.page}"), n.title, n.form, n.others) for n in NOVELS if any(map(fits, (n.title, *n.others)))]
-        if self.live > 0 and wanted:
+        if net and self.live > 0 and wanted:
             for page, title in blogspot_live.found(net.page, _post, fits, self.live):
                 hits.append(hit(page, *_title(rule.Contents(_address(page), title), page)))
         return hits

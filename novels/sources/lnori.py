@@ -202,11 +202,13 @@ def _closeness(query: str, title: str) -> int:
     tight = query.replace(" ", "")
     if set(query.split()) <= set(title.split()) or (len(tight) >= 5 and tight in title.replace(" ", "")):  # "rezero"
         return 2
-    return int(len(query) >= 6 and SequenceMatcher(None, query, title).ratio() >= 0.85)
+    m = SequenceMatcher(None, query, title)  # the two quick ones are upper bounds of the third: 900 titles for every name
+    return int(len(query) >= 6 and m.real_quick_ratio() >= 0.85 and m.quick_ratio() >= 0.85 and m.ratio() >= 0.85)
 
 
 class Lnori(Source):
     site = "lnori"
+    whole_list = True
     keeps = frozenset({"italics", "pictures"})
 
     def _address(self, sid: str, net: Net) -> Optional[str]:
@@ -268,13 +270,16 @@ class Lnori(Source):
         return Page(_volume(soup), ident=str(_about(soup).get("id") or ""))
 
     def search(self, query: str, net: Net) -> List[Hit]:
-        cards = _CARD.findall(net.page(f"{_SITE}/library"))
-        if not cards:
+        self._cards = _CARD.findall(net.page(f"{_SITE}/library"))
+        if not self._cards:
             raise SourceError("lnori.com did not answer with its library")
-        volume = volume_of(query)
-        wanted = split_title(volume.story if volume else query)[0]
+        return self.again(query, net)
+
+    def again(self, name: str, net: Net) -> List[Hit]:
+        volume = volume_of(name)
+        wanted = split_title(volume.story if volume else name)[0]
         by_title, by_author = [], []
-        for attributes, inside in cards:
+        for attributes, inside in self._cards:
             a = {k: _line(unescape(v)) for k, v in re.findall(r'data-([\w-]+)="([^"]*)"', attributes)}
             link = re.search(r'href="(/series/\d+/([^"/]+))"', inside)
             if not link or not a.get("t") or not wanted or a.get("v") == "0":

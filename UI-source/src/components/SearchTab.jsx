@@ -881,6 +881,8 @@ export default function SearchTab({
             officialBySite={officialBySite}
             onQueue={openDownloadDialog}
             onNovel={setNovelHit}
+            takenOut={settings?.notThisSeries}
+            onTakenOut={(entries) => onSaveSettings?.({ notThisSeries: entries })}
           />
         )}
       </div>
@@ -1483,7 +1485,7 @@ const NOVEL_ERRORS = {
   unsupported: (names) => `Novels from ${names} can't be downloaded yet.`,
 };
 
-function SearchResults({ results, opts, officialBySite, onQueue, onNovel }) {
+function SearchResults({ results, opts, officialBySite, onQueue, onNovel, takenOut, onTakenOut }) {
   const candidates = results?.candidates || [];
   const novels = results?.novels || [];
   const novelErrors = results?.novel_errors || [];
@@ -1523,7 +1525,10 @@ function SearchResults({ results, opts, officialBySite, onQueue, onNovel }) {
     <div className="space-y-5">
       {silent}
       {novels.length > 0 && (
-        <NovelResults novels={novels} query={results.query} linked={novelOnly} onOpen={onNovel} />
+        <NovelResults
+          novels={novels} names={results.names} query={results.query} linked={novelOnly}
+          takenOut={takenOut} onTakenOut={onTakenOut} onOpen={onNovel}
+        />
       )}
 
       {/* Header — count + chapter map (multi-source only) */}

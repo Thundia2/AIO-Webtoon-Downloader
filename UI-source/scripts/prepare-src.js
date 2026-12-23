@@ -174,6 +174,15 @@ if (!fs.existsSync(path.join(novelsSrc, "run.py"))) {
 copyDirSync(novelsSrc, path.join(DEST, "novels"));
 console.log("  ✓ novels/");
 
+// Copy works/ (title look-ups; aio_core and sites/external_metadata.py import it)
+const worksSrc = path.join(AIO_SOURCE, "works");
+if (!fs.existsSync(path.join(worksSrc, "resolve.py"))) {
+  console.error(`ERROR: works/ package not found at ${worksSrc}`);
+  process.exit(1);
+}
+copyDirSync(worksSrc, path.join(DEST, "works"));
+console.log("  ✓ works/");
+
 console.log("");
 console.log("  Done! python-src/ is ready for electron-builder.");
 console.log("");

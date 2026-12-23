@@ -321,6 +321,25 @@ def test_a_mirror_is_read_before_it_is_offered(monster, place, answer, offered):
     assert any("novelphoenix.com (its texts are empty or only a preview)" in r for r in s.remarks) is not offered
 
 
+def test_the_longest_list_is_counted_when_it_is_much_longer(monster):
+    """It can have every chapter twice, and a download would take it for its length."""
+    assert [e.distinct for e in read(monster, MIRRORS)[1].editions] == [None] * 4, "the lists are nearly equal"
+    for n in range(1, 9):
+        monster.add("novelphoenix-com", {"title": f"Chapter {n}"})
+    monster.asked.clear()
+    _src, s, rows, _net = read(monster, MIRRORS)
+    assert [(e.id, e.count, e.distinct) for e in s.editions[:2]] == [("novelphoenix-com", 19, 11), ("novelfull-com", 10, None)]
+    assert len(rows) == 19 and sum("/chapters/" in u for u in monster.asked) == 1, "and its list is not asked for twice"
+
+
+def test_a_longest_list_that_cannot_be_read_stays(monster):
+    for n in range(1, 9):
+        monster.add("novelphoenix-com", {"title": f"Chapter {n}"})
+    monster.lists["novelphoenix-com"]["count"] = 3
+    with pytest.raises(SourceError, match="returned 20 of 3 chapters"):
+        read(monster, MIRRORS)
+
+
 def test_a_hole_where_a_mirror_is_tried_says_nothing_but_two_do(monster):
     rows = monster.lists["novelphoenix-com"]["chapters"]
     rows[7]["has_content"] = False

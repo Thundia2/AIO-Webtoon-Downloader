@@ -81,6 +81,7 @@ def _blocks(content: str) -> list:
 
 class Konkon(Source):
     site = "konkon"
+    whole_list = True
     keeps = frozenset({"italics", "pictures", "count"})
 
     def _ask(self, net: Net, path: str) -> Any:
@@ -159,9 +160,13 @@ class Konkon(Source):
         novels = self._ask(net, "/novels")
         if not isinstance(novels, list) or not all(isinstance(n, dict) and n.get("slug") and n.get("title") for n in novels):
             raise SourceError("konkon.ink did not send its list of novels")
-        want = split_title(query)[0]
+        self._novels = novels
+        return self.again(query, net)
+
+    def again(self, name: str, net: Net) -> List[Hit]:
+        want = split_title(name)[0]
         whole, part = [], []
-        for n in novels:
+        for n in self._novels:
             title, author, line = _line(n["title"]), _line(n.get("author_name")), _line(n.get("tagline"))
             words = split_title(title)[0]
             named = set(want.split()) <= set(words.split())

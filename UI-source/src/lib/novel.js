@@ -315,18 +315,22 @@ export function runNotes(progress) {
 
 // The results as rows, {main, loose: [{title, light, whole, hits}]}, all in the order given:
 // novels/search.py _arrange has sorted them and numbered the rows (`story`). A hit without
-// a number (a pasted link, an older result) is a row of its own. loose: no title in the row
+// a number (a pasted link, an older result) is a row of its own, and so is one that the user
+// has just taken out of its row (`isOut`; the next search does it itself). loose: no title in the row
 // fits what was asked. light: a site lists volumes and the title does not say otherwise;
 // whole: whole ones, not their chapters.
-export function novelRows(hits) {
+export function novelRows(hits, isOut = () => false) {
   const rows = [];
-  for (const h of hits || []) {
+  const out = (hits || []).filter((h) => !h.removed && isOut(h)).map((h) => ({ ...h, story: null, removed: true, suggested: false }));
+  for (const h of [...(hits || []).filter((x) => x.removed || !isOut(x)), ...out]) {
     const last = rows[rows.length - 1];
     if (last && h.story != null && last.story === h.story) last.hits.push(h);
     else rows.push({ story: h.story ?? null, title: h.title, hits: [h] });
   }
   for (const r of rows) {
-    r.light = r.hits.some((h) => isLight(h.form)) && !/\b(?:wn|web\s*novel)\b/i.test(r.title);
+    // A series of the database can hold both versions; then each card says which it is.
+    r.mixed = r.hits.some((h) => h.lane === "ln") && r.hits.some((h) => h.lane === "wn");
+    r.light = !r.mixed && r.hits.some((h) => isLight(h.form)) && !/\b(?:wn|web\s*novel)\b/i.test(r.title);
     r.whole = r.hits.some((h) => rowsOf(h) === "volumes");
   }
   const loose = (r) => r.hits.every((h) => h.fit === 0);
@@ -344,6 +348,28 @@ export function sourcesText(hits) {
 export function hitNotes(hit) {
   const lacks = hit.lacks?.length ? hit.lacks : hit.locked > 0 ? [`${hit.locked.toLocaleString("en-US")} locked`] : [];
   return { why: hit.why || [], lacks };
+}
+
+// settings.notThisSeries: what the user took out of a row. An entry holds for the series of the
+// database and for the search it was made in (aio_search_cli.py _not_this_series).
+export function notThisSeries(hit, query) {
+  return { kind: "novel", site: hit.site, url: hit.url, title: hit.title, query, work: hit.work || "" };
+}
+export function isTakenOut(entries, hit, query) {
+  return (Array.isArray(entries) ? entries : []).some((e) =>
+    e?.kind === "novel" && e.site === hit.site && e.url === hit.url && ((hit.work && e.work === hit.work) || e.query === query));
+}
+
+// The text check of one result (novels/search.py Hit.textcheck) in words, or null.
+export function textNote(check, siteLabel) {
+  if (!check) return null;
+  const other = siteLabel(check.with);
+  const read = "Compared by the first chapters. This can be wrong: a fan's work may copy them.";
+  return {
+    same: { text: `Same text as ${other}`, tone: "good", title: read },
+    translation: { text: `Another translation than ${other}`, tone: "muted", title: read },
+    different: { text: "May be a different story", tone: "warning", title: `Its first chapters are unlike those from ${other}. ${read}` },
+  }[check.verdict] || { text: "Text not compared", tone: "muted", title: `It is in this row because of another of its names, and there was no time or no text to compare it with ${other}.` };
 }
 
 // From this share of missing words on, the text probe is a warning.

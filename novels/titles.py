@@ -39,6 +39,11 @@ def _words(s: str) -> str:
     return " ".join(re.sub(r"[\W_]+", " ", re.sub("['\u2018\u2019\u02bc`\u00b4]", "", s)).split()) or s.strip()
 
 
+def is_fan_tag(genre: str) -> bool:
+    """"Fan-Fiction", as a site files a work."""
+    return bool(re.fullmatch(r"\s*fan[\s-]*fic(?:tion|s)?\s*", genre, re.I))
+
+
 def split_title(s: str) -> Tuple[str, str]:
     """(comparable words, "ln" | "wn" | "fan" | "")."""
     s, mark = _MTL.sub("", _plain(s)) or _plain(s), ""
@@ -54,6 +59,14 @@ def fold_title(s: str) -> str:
     spelled: "Overlord (Light Novel)" and "OVERLORD [LN]" are "overlord (ln)"."""
     words, mark = split_title(s)
     return f"{words} ({mark})" if mark else words
+
+
+def name_key(s: str) -> str:
+    """Equal for two spellings of one name: "The Dreaming Boy (LN)" and "Dreaming-boy". The light
+    novel and the web novel have one key, a fan's work keeps its own. "" for no name."""
+    words, mark = split_title(s)
+    key = re.sub(r"^(?:the|an?) (?=.)", "", words).replace(" ", "")
+    return f"{key} (fan)" if key and mark == "fan" else key
 
 
 def row_name(row: dict) -> str:

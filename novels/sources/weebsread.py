@@ -152,6 +152,7 @@ class _About:
 
 class Weebsread(Source):
     site = "weebsread"
+    whole_list = True
 
     def series(self, url: str, net: Net) -> Series:
         path = urlsplit(url).path
@@ -197,9 +198,12 @@ class Weebsread(Source):
         """Titles with all the words, then novels with the query in their author or in one of
         their other names. Without a status, which is often out of date."""
         with _as_expected():
-            novels = [_About(n) for n in _posts(net, "default", ["novel"])[0]]
-        want, whole, part = split_title(query)[0], [], []
-        for n in novels:
+            self._novels = [_About(n) for n in _posts(net, "default", ["novel"])[0]]
+        return self.again(query, net)
+
+    def again(self, name: str, net: Net) -> List[Hit]:
+        want, whole, part = split_title(name)[0], [], []
+        for n in self._novels:
             named = set(want.split()) <= set(split_title(n.title)[0].split())
             if want and (named or any(want in split_title(x)[0] for x in (*n.authors, *n.names))):
                 (whole if named else part).append(Hit(site=self.site, url=n.url, title=n.title, form=WEB, alt_titles=n.names,

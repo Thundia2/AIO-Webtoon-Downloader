@@ -631,6 +631,7 @@ def _search_novels(query: str, args: Any, factory: Callable, request: Callable, 
     from novels.search import search
     from novels.sources import Net
 
+    names = _look_up(query, args)  # first, so that it runs while the sites are prepared
     off, sources = parse_disable_sites(args), []
     for handler, source in novel_sources():
         if handler.name.lower() not in off:
@@ -638,8 +639,55 @@ def _search_novels(query: str, args: Any, factory: Callable, request: Callable, 
             # Less than the search waits for a site: what it knows without asking must not be lost with it.
             source.live = max(0.0, min(8.0, timeout - 2.0)) if getattr(args, "blog_search", True) else 0.0
             sources.append((source, Net(lambda url, s=scraper, **kw: request(url, s, **kw), scraper)))
-    hits, failed = search(query, sources, timeout)
-    return {"novels": hits, "novel_errors": failed}
+    hits, failed = search(query, sources, timeout, names, _not_this_series(query, args))
+    return {"novels": hits, "novel_errors": failed, **(_names_payload(names.result()) if names else {})}
+
+
+def _look_up(query: str, args: Any) -> Any:
+    """The title look-up of --names-lookup, under way (works/resolve.py Ask), or None."""
+    if not getattr(args, "names_lookup", False):
+        return None
+    from novels.titles import name_key
+    from sites.search_orchestrator import _title_merge_key
+    from works.model import COMIC, NOVEL
+    from works.resolve import Resolver
+
+    hours = getattr(args, "names_max_age_hours", None)
+    return Resolver({COMIC: _title_merge_key, NOVEL: name_key}, max_age_h=24.0 if hours is None else max(0.0, hours)).ask(query, NOVEL)
+
+
+def _names_payload(found: Any) -> dict:
+    """`names` in the JSON, only when a database knew the series: what the app shows of it, with the
+    credit that MangaBaka's licence asks for (NovelResults.jsx). Says the rest on stderr."""
+    if not found.selected:
+        for n in found.notes:
+            if n["status"] in ("late", "limited", "failed"):
+                print(f"[*] Other names could not be looked up{' at ' + n['source'] if n['source'] else ''}: {n.get('detail') or n['status']}", file=sys.stderr)
+        return {}
+
+    def about(w: Any) -> dict:
+        return {"id": f"{w.source}:{w.id}", "title": w.names[0] if w.names else "", "year": w.year, "url": w.url}
+    return {"names": {"works": [about(w) for w in found.works], "via": about(found.via) if found.via else None,
+                      "sources": sorted({w.source for w in found.works})}}
+
+
+def _not_this_series(query: str, args: Any) -> Callable[[str], set]:
+    """novels/search.py search's `removed`. An entry counts for its series of the database and for
+    the query it was made under, so that it holds when a look-up fails or is switched off."""
+    from novels.titles import name_key
+
+    entries: list = []
+    path = getattr(args, "not_this_series", None)
+    if path:
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                entries = [e for e in json.load(f) if isinstance(e, dict) and e.get("kind") == "novel"
+                           and isinstance(e.get("site"), str) and isinstance(e.get("url"), str)]
+        except (OSError, ValueError, TypeError) as e:
+            print(f"[!] The list of results that are not of their series could not be read: {e}", file=sys.stderr)
+    key = name_key(query)
+    return lambda work: {(e["site"], e["url"]) for e in entries
+                         if (e.get("work") == work if work else name_key(str(e.get("query") or "")) == key)}
 
 
 def _novel_link(url: str, args: Any, timeout: float) -> Optional[dict]:

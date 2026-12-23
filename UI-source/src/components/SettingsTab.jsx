@@ -297,6 +297,10 @@ export const DEFAULT_SETTINGS = {
   metadataSource: "none",
   metadataTagMinRank: 50,
   metadataRefresh: false,
+  // Other names of a series from a title database, for novel searches (aio_core/search.py _names).
+  // notThisSeries beside them is saved at once by the Search tab, like disabledSites.
+  namesLookup: false,
+  namesMaxAgeHours: 24,
   // ── Disabled search sites (2026-07-13) ──
   // Handler names the user opted out of (Settings → Search → "Search Sources"
   // or the SearchTab slow-sites callout). Excluded from the search fan-out/probe
@@ -507,7 +511,7 @@ function countDirtySettings(local, settings) {
   // permanent "1 changed".
   // libraryDirDefault / platformDefaults: read-only like isPackaged (the core
   // drops all three on save, settings_schema.py HOST_READ_ONLY_KEYS).
-  const SKIP_TOP = new Set(["isPackaged", "disabledSites", "libraryDirDefault", "platformDefaults"]);
+  const SKIP_TOP = new Set(["isPackaged", "disabledSites", "notThisSeries", "libraryDirDefault", "platformDefaults"]);
   const NESTED = ["defaults", "searchOpts"];
   let count = 0;
 
@@ -2586,6 +2590,34 @@ export default function SettingsTab({ settings, settingsLoaded = true, onSave, o
                 onCheckedChange={(v) => set("metadataRefresh", v)}
               />
             </div>
+          </div>
+        )}
+        <div className="flex items-start gap-3">
+          <Switch
+            id="settings-names-lookup"
+            checked={local.namesLookup === true}
+            onCheckedChange={(v) => set("namesLookup", v)}
+            className="mt-0.5"
+          />
+          <div className="flex-1">
+            <Label htmlFor="settings-names-lookup" className="text-xs cursor-pointer">Look up other names in novel searches</Label>
+            <p className="text-[10px] text-muted-foreground mt-0.5">
+              Sends what you type to MangaBaka, and to AniList when MangaBaka does not know it. Sites are then also asked for the
+              series' other names, and each series is one row. Without an answer in 3 seconds the search goes on without it.
+            </p>
+          </div>
+        </div>
+        {local.namesLookup === true && (
+          <div className="pl-12 animate-slide-up flex items-center justify-between gap-3">
+            <Label htmlFor="settings-names-age" className="text-xs">Keep the answers for (hours)</Label>
+            <Input
+              id="settings-names-age"
+              type="number"
+              min={0}
+              value={local.namesMaxAgeHours ?? 24}
+              onChange={(e) => set("namesMaxAgeHours", e.target.value === "" ? 24 : Math.max(0, Number(e.target.value)))}
+              className="h-8 w-20 text-xs"
+            />
           </div>
         )}
       </div>

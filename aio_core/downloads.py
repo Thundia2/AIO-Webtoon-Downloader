@@ -35,6 +35,7 @@ from typing import Any, Callable, Optional
 from item_kinds import parse_tmp_dir_name, tmp_prefix
 from novels.job import VERSION as JOB_VERSION
 from novels.sources.registry import is_novel_link
+from works import store as names_store
 
 from . import argv as A
 from . import recipe as R
@@ -400,6 +401,7 @@ class Downloads:
             scan=lambda: resumable.backfill(resumable.scan(self.working_dir()), self._history.list()),
             held=bool(p.get("held")))
         resumable.drop_old_run_files()
+        names_store.prune()
         # Other session state keyed by the host session (aio_core/updates.py adopted);
         # each listener only posts to its own thread.
         for cb in self.on_adopt:

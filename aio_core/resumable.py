@@ -24,6 +24,7 @@ from typing import Any, Callable, Iterable, Optional
 
 from item_kinds import NOVEL, parse_tmp_dir_name
 from novels.sources.registry import is_novel_link
+from works import store as names_store
 
 QUEUE_PERSIST_LIMIT = 200  # was useDownloader.js QUEUE_PERSIST_LIMIT before P2
 
@@ -238,8 +239,8 @@ def write_ui_meta(tmp_dir: str, url: Any, title: str, fmt: str, started_at: int)
 
 
 def cache_dir() -> str:
-    """~/.aio-dl/cache: the engine's own cache root (img_quality.json etc.)."""
-    return os.path.join(os.path.expanduser("~"), ".aio-dl", "cache")
+    """Where the core leaves the engine's orders; the engine gets each path on its command line."""
+    return names_store.cache_root()
 
 
 def write_novel_job(download_id: str, text: str) -> str:

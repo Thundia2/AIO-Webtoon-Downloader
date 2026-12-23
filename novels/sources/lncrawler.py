@@ -41,7 +41,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 from novels import clean, markup
 from novels.search import Hit
-from novels.sources import LIGHT, UNKNOWN, BadBody, Edition, Gone, Net, Page, Rules, Series, Source, SourceError
+from novels.sources import LIGHT, UNKNOWN, BadBody, Edition, Gone, Net, Page, Rules, Series, Source, SourceError, best_edition
 from novels.sources.lnori import plain_tags, printed  # both read the same publishers' markup
 from novels.text import words
 from novels.titles import volume_of
@@ -52,6 +52,7 @@ _JSON = {"Accept": "application/json"}
 _HOUSE = "lncrawler"
 _ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _TESTED = 4   # mirrors, with two requests each
+_MUCH_LONGER = 1.15  # than the next list: then its rows are counted
 _TEASER = 200  # words; the preview that was met has 126
 
 # Why a source is not offered. The names are those of _bare. A list of our own and not the
@@ -191,6 +192,44 @@ def _label(r: dict) -> str:
     title = re.sub(r"^\d+ (?=Chapter\b)|\s+\d+ (?:second|minute|hour|day|week|month|year)s? ago$", "", _line(r.get("title")))
     volume = _VOLUME.search(str(r.get("url") or ""))
     return f"Vol {volume[1]} {title}" if volume and re.fullmatch(r"Ch(?:apter)?\b[\s\d.]*", title) else title
+
+
+_BOOK = re.compile(r"\b(?:vol(?:ume)?|book)\b\.?\s*(\d+)", re.I)
+_CHAPTER = re.compile(r"\b(?:ch(?:apter)?|episode|ep)\b\.?\s*(\d+(?:\.\d+)?)", re.I)
+# Behind the number: "300-303 Title", "300 - 303"; not "1 - 1: Title" or "5 - 100 Years".
+_TO = re.compile(r"[-\u2013~](\d+)(?![\d.]*\d)|\s*[-\u2013~]\s*(?:ch(?:apter)?\.?\s*)?(\d+)\s*$", re.I)
+
+
+def _distinct(labels: List[str]) -> int:
+    """How many chapters a list really has: (book, number) pairs, without the rows that stand for
+    a range of chapters and without repeated ones. Where the numbers begin at 1 again a new book
+    begins, unless that row's name was there before or this happens once, without names: that is
+    the same novel twice (1 to 1319, then 1 to 1648). A row without a number counts by its words."""
+    found, names, books, last, named = set(), set(), [set()], 0.0, False
+    for label in labels:
+        words, chapter = _line(label).casefold(), _CHAPTER.search(label)
+        if not chapter:
+            found.add(words)
+            continue
+        number, to = float(chapter[1]), _TO.match(label, chapter.end())
+        if to and number < int(to[1] or to[2]) <= number + 100:
+            continue
+        name, book = chapter.end() < len(label.rstrip()), _BOOK.search(label)
+        if name:
+            if words in names:
+                continue
+            names.add(words)
+        if book:
+            found.add((book[1], number))
+            continue
+        if number <= 1 < last:
+            books.append(set())
+            named = named or name
+        last = number
+        books[-1].add(number)
+    if len(books) == 2 and not named:
+        books = [books[0] | books[1]]
+    return len(found) + sum(map(len, books))
 
 
 def _in_order(rows: List[dict]) -> List[dict]:
@@ -382,6 +421,16 @@ class LnCrawler(Source):
         if not kept:
             raise SourceError(" ".join([_NOTHING, *series.remarks]))
         series.editions = kept
+        # The longest list is the one a download takes. When it is much longer than the next one,
+        # that may be repeated rows and ranges (once 3093 rows for 1648 chapters).
+        first = None if saved is not None else best_edition(kept)
+        others = [e.count for e in kept if first and e is not first and e.ai == first.ai]
+        if others and first.count > _MUCH_LONGER * max(others):
+            try:
+                rows = series.extra.setdefault("lists", {})[first.id] = self._list(series.extra["slug"], first.id, net)
+            except SourceError:
+                return  # a run that wants this list will say so
+            first.distinct = _distinct([_label(r) for r in rows if r.get("has_content")])
 
     def _sound(self, slug: str, source: dict, net: Net) -> Optional[dict]:
         """Its first chapter, {} when that one has no text at present; None for a source
@@ -408,7 +457,8 @@ class LnCrawler(Source):
     def units(self, series: Series, edition: str, net: Net) -> List[dict]:
         if series.form == LIGHT:
             return [{"sid": v.sid, "label": v.label, "volume": v.name, "state": "open"} for v in series.extra["volumes"].values()]
-        rows = [r for r in self._list(series.extra["slug"], edition, net) if r.get("has_content")]
+        rows = series.extra.get("lists", {}).pop(edition, None) or self._list(series.extra["slug"], edition, net)
+        rows = [r for r in rows if r.get("has_content")]
         series.extra["places"] = {str(r["id"]): (edition, r["chapter_id"]) for r in rows}
         return [{"sid": str(r["id"]), "label": _label(r) or f"Chapter {r['chapter_id']}", "volume": "", "state": "open"} for r in _in_order(rows)]
 

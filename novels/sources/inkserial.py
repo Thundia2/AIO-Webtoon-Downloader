@@ -59,20 +59,26 @@ def _cover(tag: Any) -> Any:
 
 
 def _pages(soup: Any) -> int:
-    return _number(r"^Page \d+ of (\d+)$", _line(soup.select_one("nav.pagination .muted")))
+    """What fits on one page comes without the bar. _listed still counts its rows."""
+    bar = soup.select_one("nav.pagination")
+    return _number(r"^Page \d+ of (\d+)$", _line(bar.select_one(".muted"))) if bar else 1
 
 
 def _listed(net: Net, slug: str) -> List[tuple]:
-    """[(number, title)], all that the site says it has published. Its pages are kept for
+    """[(number, title)], all that the site says it has published; since 2026-12 its list also
+    has the chapters that are not translated yet, in another state. Its pages are kept for
     minutes, so they can be of different age: the highest number said is the one to meet."""
     rows: dict = {}
     page, last, said = 1, 1, 0
     while page <= last:
         soup = _soup(net.page(f"{_SITE}/novels/{slug}/chapters/?order=oldest&page={page}"))
-        said = max(said, _number(r"^(\d+) chapters? published\b", _line(soup.select_one(".page-head .lead"))))
+        tools = soup.select_one(".chapter-tools[data-total]")
+        said = max(said, _number(r"^(\d+)$", tools["data-total"]) if tools
+                   else _number(r"^(\d+) chapters? published\b", _line(soup.select_one(".page-head .lead"))))
         if not said:
             return []
-        rows.update((int(li["data-chapter-number"]), _line(li.strong)) for li in soup.select("ol.chapter-list li[data-chapter-number]"))
+        rows.update((int(li["data-chapter-number"]), _line(li.strong)) for li in soup.select("ol.chapter-list li[data-chapter-number]")
+                    if li.get("data-chapter-state", "ready") == "ready")
         last = _pages(soup)
         page += 1
     if len(rows) != said:
@@ -164,9 +170,11 @@ class Inkserial(Source):
             pages = _pages(results)
             for card in cards:
                 link = card.select_one("a.card-title-link")
-                count = _number(r"^(\d+) chapters?$", _line(card.select_one(".card-count")))
+                # "3500 of 4017 translated", until 2026-12 "3500 chapters". A card without it is still a hit.
+                said = re.match(r"\d+", _line(card.select_one(".card-translation, .card-count")))
+                count = int(said[0]) if said else None
                 author = _line(card.select_one(".card-author"))
-                if count:
+                if count != 0:
                     found.setdefault(link["href"], Hit(
                         site=self.site, url=urljoin(_SITE, link["href"]), title=_line(link), form=WEB, count=count, ai=True,
                         authors=[author] if author else [], cover=_cover(card), status=_line(card.select_one(".badge"))))

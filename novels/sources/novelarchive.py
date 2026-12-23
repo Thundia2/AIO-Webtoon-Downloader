@@ -61,7 +61,7 @@ from novels import clean, markup
 from novels.search import Hit
 from novels.sources import LIGHT, UNKNOWN, BadBody, Edition, Empty, Gone, Net, Page, Series, Source, SourceError
 from novels.text import words
-from novels.titles import Vol, split_title, volume_of
+from novels.titles import Vol, is_fan_tag, split_title, volume_of
 
 _SITE = "https://novelarchive.st"
 _API = f"{_SITE}/api/novels"
@@ -559,6 +559,7 @@ class NovelArchive(Source):
             # A volume can carry the name of another one, but hardly half of them do.
             alt_titles=[n for n in also if n != title and also[n] * 2 >= len(volumes)][:4],
             authors=_names(e) if volumes else [author] if author and author != "Unknown" else [],
+            fan=any(map(is_fan_tag, str(e.raw.get("genres") or "").split(","))),
             cover=urljoin(_SITE, cover) if cover else None, status=None if volumes else e.raw.get("release_status"), description=_about(e.raw)[:600])
 
 

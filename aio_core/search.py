@@ -53,6 +53,8 @@ from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Callable, Optional
 
+from works import store as names_store
+
 from . import jsval
 from .argv import NETWORK_PRESETS, norm_level
 from .engine import Engine, Op
@@ -93,12 +95,36 @@ def _blogs(stored: dict) -> dict:
     return {"blogSearch": False} if stored.get("blogSearch") is False else {}
 
 
+def _names(stored: dict) -> dict:
+    """settings.namesLookup / namesMaxAgeHours: other names from a title database, off unless switched on."""
+    if stored.get("namesLookup") is not True:
+        return {}
+    hours = stored.get("namesMaxAgeHours")
+    ok = isinstance(hours, (int, float)) and not isinstance(hours, bool) and hours >= 0
+    return {"namesLookup": True, "namesMaxAgeHours": hours if ok else 24}
+
+
+def _write_not_this_series(stored: dict) -> dict:
+    """settings.notThisSeries (what the user took out of its row, components/novels/NovelResults.jsx) as a
+    file for the engine: it can be too long for a command line. Always the same file, rewritten per search."""
+    entries = stored.get("notThisSeries")
+    if not isinstance(entries, list) or not entries:
+        return {}
+    path = os.path.join(names_store.cache_root(), "not_this_series.json")
+    try:
+        names_store.write(path, entries)
+    except (OSError, ValueError) as e:
+        print(f"[search] could not write {path}: {e}", file=sys.stderr, flush=True)
+        return {}
+    return {"notThisSeries": path}
+
+
 def tab_options(stored: dict, opts: Any) -> dict:
     """The Search tab's options as it shows them (session `opts`): the global
     settings every search honours, then the tab's own opts, which win. Was
     useSearch.js runSearch's finalOpts. The tab's "Disable & re-search" passes
     its own disabledSites, so a settings save racing the search cannot drop it."""
-    return {"collapseSplits": stored.get("collapseSplits") is True, **_blogs(stored), **_disabled(stored), **jsval.spread(opts)}
+    return {"collapseSplits": stored.get("collapseSplits") is True, **_blogs(stored), **_names(stored), **_disabled(stored), **jsval.spread(opts)}
 
 
 def tab_argv_options(stored: dict, shown: dict) -> dict:
@@ -146,6 +172,10 @@ def build_search_args(query: str, opts: dict) -> list:
         args += ["--search-kind", g("searchKind")]
         if g("blogSearch") is False:
             args.append("--no-blog-search")
+        if g("namesLookup") is True:
+            args += ["--names-lookup", "--names-max-age-hours", jsval.string(g("namesMaxAgeHours"))]
+        if isinstance(g("notThisSeries"), str):
+            args += ["--not-this-series", g("notThisSeries")]
     if jsval.truthy(g("seededOnly")):
         args.append("--seeded-only")
     if jsval.truthy(g("multiSource")):
@@ -363,7 +393,7 @@ class Search:
         self._emit("started", {"searchId": search_id, "query": query, "opts": shown, "startedAt": started_at})
         self._persist(True)  # at once: a core that dies now must not repeat this id
         op = Op(op_id=self.engine.new_id("search"), lane="search-tab", kind="search", owner=TAB_OWNER,
-                argv=build_search_args(query, tab_argv_options(stored, shown)), stream=True)
+                argv=build_search_args(query, {**tab_argv_options(stored, shown), **_write_not_this_series(stored)}), stream=True)
         op.on_lines = lambda lines: self.post(lambda: self._lines(search_id, lines))
         # Android only (a bounded engine): checks and an earlier search can hold
         # every place; say so instead of a silent feed (engine.py on_wait).

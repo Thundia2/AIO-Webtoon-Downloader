@@ -162,7 +162,8 @@ def _closeness(query: str, name: str) -> int:
     # Short queries match whole words only, but Korean and Chinese words are short.
     if set(query.split()) <= set(words.split()) or ((len(tight) >= 5 or not tight.isascii()) and tight in words.replace(" ", "")):
         return 2
-    return int(len(query) >= 6 and SequenceMatcher(None, query, words).ratio() >= 0.85)
+    m = SequenceMatcher(None, query, words)  # the two quick ones are upper bounds of the third
+    return int(len(query) >= 6 and m.real_quick_ratio() >= 0.85 and m.quick_ratio() >= 0.85 and m.ratio() >= 0.85)
 
 
 def _locked(newest: List[dict], count: Any) -> int:
@@ -177,6 +178,7 @@ def _locked(newest: List[dict], count: Any) -> int:
 
 class AsuraNovels(Source):
     site = "asura"
+    whole_list = True
     keeps = frozenset({"italics"})
 
     def series(self, url: str, net: Net) -> Series:
@@ -249,10 +251,14 @@ class AsuraNovels(Source):
 
     def search(self, query: str, net: Net) -> List[Hit]:
         """The site's own search is not on its ordinary pages, and needless."""
-        volume = volume_of(query)
-        wanted = split_title(volume.story if volume else query)[0]
+        self._novels = _catalogue(net)
+        return self.again(query, net)
+
+    def again(self, name: str, net: Net) -> List[Hit]:
+        volume = volume_of(name)
+        wanted = split_title(volume.story if volume else name)[0]
         found = []
-        for novel in _catalogue(net):
+        for novel in self._novels:
             title, count = _line(novel.get("title")), novel.get("chapter_count")
             if not wanted or not title or not novel.get("slug") or count == 0:
                 continue

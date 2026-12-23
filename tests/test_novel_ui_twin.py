@@ -285,3 +285,32 @@ def test_the_text_probe_in_words():
     assert note((1000, 366)) == ("63% of a sampled chapter is missing", "warning")
     assert note((None, 300)) == ("Sampled text: not checkable", "muted"), "read, but the site says no number"
     assert js("N.probeNote(a[0])", {"sampled": 0, "missing": None, "checkable": False})["text"] == "Sampled text: not checkable"
+
+
+def test_what_was_taken_out_of_a_row_leaves_it_at_once():
+    hits = search._arrange("lantern", [(site("one"), [search.Hit(site="one", url="u1", title="Lantern", count=9)]),
+                                       (site("two"), [search.Hit(site="two", url="u2", title="Lantern", count=5)])])
+    sent = [asdict(h) for h in hits]
+    entry = js("N.notThisSeries(a[0], 'lantern')", sent[0])
+    assert entry == {"kind": "novel", "site": "one", "url": "u1", "title": "Lantern", "query": "lantern", "work": ""}
+    rows = js("N.novelRows(a[0], (h) => N.isTakenOut(a[1], h, 'lantern'))", sent, [entry])
+    assert [[(h["site"], h.get("removed")) for h in r["hits"]] for r in (*rows["main"], *rows["loose"])] == [[("two", False)], [("one", True)]]
+    known = {**entry, "query": "other", "work": "db:1"}
+    assert js("[N.isTakenOut(a[0], a[1], 'x'), N.isTakenOut(a[0], {...a[1], work: 'db:1'}, 'x'), N.isTakenOut(null, a[1], 'x')]", [known], sent[0]) == [False, True, False]
+
+
+def test_a_row_of_both_versions_is_no_light_novel():
+    def light(*lanes):
+        rows = js("N.novelRows(a[0]).main", [{"site": s, "url": s, "title": "T", "story": 1, "fit": 5, "form": LIGHT, "lane": s} for s in lanes])
+        return [(r["light"], r["mixed"]) for r in rows]
+    assert light("ln", "wn") == [(False, True)] and light("ln") == [(True, False)]
+
+
+def test_the_text_check_in_words():
+    from novels import sametext
+    def said(verdict):
+        n = js("N.textNote(a[0], (s) => s.toUpperCase())", {"verdict": verdict, "with": "one"})
+        return n["text"], n["tone"]
+    assert said(sametext.SAME) == ("Same text as ONE", "good") and said(sametext.TRANSLATION) == ("Another translation than ONE", "muted")
+    assert said(sametext.DIFFERENT) == ("May be a different story", "warning") and said("unchecked") == ("Text not compared", "muted")
+    assert js("N.textNote(undefined, String)") is None

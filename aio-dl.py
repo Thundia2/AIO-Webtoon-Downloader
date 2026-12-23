@@ -9604,6 +9604,29 @@ def main():
              "ones, each at most once a day.",
     )
     p.add_argument(
+        "--names-lookup",
+        action="store_true",
+        help="In a search for novels, ask a title database (MangaBaka, then "
+             "AniList) for the series' other names, ask the sites again under "
+             "them, and show each series as one row. Without an answer in 3 "
+             "seconds the search goes on as without it.",
+    )
+    p.add_argument(
+        "--names-max-age-hours",
+        type=float,
+        default=24.0,
+        metavar="HOURS",
+        help="How long an answer of --names-lookup is kept (default 24). 0 asks "
+             "every time.",
+    )
+    p.add_argument(
+        "--not-this-series",
+        metavar="FILE",
+        help="JSON list of search results to keep out of a series' row: "
+             "[{\"kind\": \"novel\", \"site\", \"url\", \"query\", \"work\"}]. Written by "
+             "the app (aio_core/search.py).",
+    )
+    p.add_argument(
         "--search-json",
         action="store_true",
         help="Emit the --search candidate list as JSON on stdout. This is "

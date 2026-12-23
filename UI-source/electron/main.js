@@ -353,7 +353,8 @@ function resolveSpawnPaths(settings) {
 // metadata_cli.py's (initRunsHost metadataEnv), which sets an unconditional
 // PYTHONPATH=<script dir> and no Playwright var.
 function buildPythonEnv() {
-  const env = {};
+  // Who the engine says it is to a title database (works/http.py).
+  const env = { AIO_APP_VERSION: app.getVersion() };
   if (IS_PACKAGED && playwrightDir && fs.existsSync(playwrightDir)) {
     env.PLAYWRIGHT_BROWSERS_PATH = playwrightDir;
   }

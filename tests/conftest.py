@@ -30,6 +30,9 @@ pytest.register_assert_rewrite("tests.novel_site_contract")  # not a test_*.py, 
 # (`mangafire_vrf.api_get`: the MangaFire cases in tests/test_komikku_metadata.py).
 os.environ["AIO_MANGAFIRE_NO_SIGNER"] = "1"
 
+# No test may ask a title database (works/), not even one that runs the engine as a process.
+os.environ["AIO_NAMES_SOURCES"] = "none"
+
 
 @pytest.fixture(autouse=True)
 def _no_interactive_solve_leak():
@@ -58,6 +61,21 @@ def _no_site_check_leak():
     cf_state.reset()
     yield
     cf_state.reset()
+
+
+@pytest.fixture(autouse=True)
+def _no_title_database(tmp_path_factory):
+    """The same for a test that builds its own source, and its answers and request times stay out of
+    the user's cache. A MonkeyPatch of its own for the reason _no_real_blog_cache gives."""
+    from works import http, store
+
+    def closed(method, url, **kw):
+        raise AssertionError(f"a test asked {url}")
+    root = str(tmp_path_factory.getbasetemp() / "names_cache")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(http, "send", closed)
+        patch.setattr(store, "cache_root", lambda: root)
+        yield
 
 
 @pytest.fixture(autouse=True)

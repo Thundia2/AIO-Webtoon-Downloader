@@ -5,16 +5,18 @@
 // (why, lacks) and what its text probe found.
 //
 // `suggested`: show the badge; NovelResults decides. `fallbackCover`: another entry's.
+// `text`: lib/novel.js textNote's words. `lane`: name the version. `onTakeOut` / `onPutBack`:
+// "Not this series" and its undoing, absent where it means nothing.
 // ============================================================
 
 import React, { useEffect, useState } from "react";
-import { AlertTriangle, BookOpen, Check, Download, Minus } from "lucide-react";
+import { AlertTriangle, BookOpen, Check, Download, Minus, Undo2, X } from "lucide-react";
 import { Badge, Button } from "@/components/ui/primitives";
 import { coverUrl } from "@/lib/fileUrl";
 import { cn } from "@/lib/utils";
 import { count, hitNotes, probeNote, rowsOf } from "@/lib/novel";
 
-export default function NovelCard({ hit, suggested, fallbackCover, onOpen }) {
+export default function NovelCard({ hit, suggested, fallbackCover, text, lane, onOpen, onTakeOut, onPutBack }) {
   const covers = [hit.cover, fallbackCover].filter(Boolean);
   const [broken, setBroken] = useState(0); // how many of them did not load
   useEffect(() => setBroken(0), [hit.cover, fallbackCover]);
@@ -51,8 +53,10 @@ export default function NovelCard({ hit, suggested, fallbackCover, onOpen }) {
           <p className="truncate text-xs font-semibold" title={site}>{site}</p>
           {facts && <p className="text-[11px] leading-tight text-muted-foreground" title="In the translation that has the most">{facts}</p>}
         </div>
+        {lane && <p className="text-[11px] leading-tight text-muted-foreground">{lane}</p>}
         {hit.ai && <div><Badge variant="token-warning" className="text-[10px]">AI translation</Badge></div>}
         {probe && <Probe {...probe} />}
+        {text && <Probe {...text} />}
         {why.length + lacks.length > 0 && (
           <ul className="space-y-0.5 text-[11px] leading-tight">
             {why.map((t) => <Reason key={t} icon={Check} tone="text-success">{t}</Reason>)}
@@ -67,6 +71,18 @@ export default function NovelCard({ hit, suggested, fallbackCover, onOpen }) {
         >
           <Download className="h-3 w-3" /> Download
         </Button>
+        {(onTakeOut || onPutBack) && (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-6 w-full shrink-0 gap-1 text-[11px] text-muted-foreground"
+            aria-label={`${onPutBack ? "Put back into its series" : "Not this series"}: ${hit.title} from ${site}`}
+            title={onPutBack ? "Counts from the next search on" : "Takes it out of this row, now and in later searches"}
+            onClick={() => (onPutBack || onTakeOut)(hit)}
+          >
+            {onPutBack ? <><Undo2 className="h-3 w-3" /> Put back</> : <><X className="h-3 w-3" /> Not this series</>}
+          </Button>
+        )}
       </div>
     </div>
   );

@@ -31,6 +31,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from novels import markup
 from novels.search import Hit
 from novels.sources import LIGHT, UNKNOWN, BadBody, Edition, Empty, Net, Page, Series, Source, SourceError
+from novels.titles import is_fan_tag
 
 _SITE = "https://novelbuddy.me"
 _API = "https://api.novelbuddy.me"
@@ -47,6 +48,17 @@ def _name(value: Any) -> str:
 def _names(value: Any) -> List[str]:
     """Lists of {"name": ...} repeat themselves."""
     return list(dict.fromkeys(filter(None, (_name(x.get("name")) for x in value or [] if isinstance(x, dict)))))
+
+
+def _apart(names: List[str]) -> List[str]:
+    """A main work's other names can come as one: "Bàn Long, Cd, Pan Long, 盘龙". Of two
+    parts the whole stays too, it may be one title: "So I'm a Spider, So What?".
+    " / " stays: splitting there found nothing more in the recorded searches and split a row."""
+    out: List[str] = []
+    for name in names:
+        parts = [p.strip() for p in name.split(", ") if p.strip()]
+        out += [name, *parts] if len(parts) == 2 else parts
+    return list(dict.fromkeys(out))
 
 
 def whole_volumes(labels: List[str]) -> bool:
@@ -134,6 +146,7 @@ class NovelBuddy(Source):
             out.append(Hit(
                 site=self.site, url=f"{_SITE}/titles/{t['id']}", title=title[m.end():] if m else title,
                 count=count if isinstance(count, int) else None, ai=bool(m or t.get("is_mtl")),
-                alt_titles=[n for n in _names(t.get("alt_names")) if n != title][:4], cover=t.get("cover") or None,
+                alt_titles=_apart([n for n in _names(t.get("alt_names")) if n != title][:4]),
+                fan=any(map(is_fan_tag, _names(t.get("genres")))), cover=t.get("cover") or None,
                 status=t.get("status"), description=markup.html_text(str(t.get("summary") or ""))[:600]))
         return out

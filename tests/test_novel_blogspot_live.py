@@ -166,7 +166,7 @@ def test_the_flag_reaches_the_source(monkeypatch, argv, timeout, live):
 
     src = B.Blogspot()
     monkeypatch.setattr(aio_search_cli, "novel_sources", lambda: [(types.SimpleNamespace(name="blogspot"), src)])
-    monkeypatch.setattr("novels.search.search", lambda query, sources, timeout: ([], []))
+    monkeypatch.setattr("novels.search.search", lambda *_: ([], []))
     args = types.SimpleNamespace(disable_sites=None, **({"blog_search": False} if argv else {}))
     aio_search_cli._search_novels("x", args, lambda h: None, None, timeout)
     assert src.live == live

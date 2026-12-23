@@ -86,6 +86,7 @@ def _without_button(blocks: list) -> Tuple[list, list]:
 
 class StarlitTales(Source):
     site = "starlittales"
+    whole_list = True
     keeps = frozenset({"italics"})
 
     def series(self, url: str, net: Net) -> Series:
@@ -131,12 +132,21 @@ class StarlitTales(Source):
                 raise SourceError("starlit-tales.com sent only a part of its list")
             return got["items"]
 
-        want, found = _words(query), []
-        for n in ask():
+        self._novels = ask()
+        return self._hits(self._named(query) or ask(search=query))
+
+    def again(self, name: str, net: Net) -> List[Hit]:
+        return self._hits(self._named(name))
+
+    def _named(self, name: str) -> List[dict]:
+        want, found = _words(name), []
+        for n in self._novels:
             title = _words(n["title"])
             if set(want.split()) <= set(title.split()):
                 found.append(((title != want, not title.startswith(f"{want} "), f" {want} " not in f" {title} "), n))
-        items = [n for _rank, n in sorted(found, key=lambda x: x[0])] or ask(search=query)
+        return [n for _rank, n in sorted(found, key=lambda x: x[0])]
+
+    def _hits(self, items: List[dict]) -> List[Hit]:
         return [Hit(site=self.site, url=f"{_SITE}/novel/{n['slug']}", title=_line(n["title"]), form=WEB, count=n["chapterCount"],
                     locked=n["premiumChapterCount"], cover=_API + n["coverImage"] if n["coverImage"] else None, status=n["status"])
                 for n in items if n["chapterCount"] > n["premiumChapterCount"]][:50]

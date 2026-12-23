@@ -4,19 +4,30 @@
 // _arrange); the rows are lib/novel.js novelRows. Rows whose titles do not fit the search
 // wait in a closed list at the end.
 //
-// props: novels (the payload's hits, not empty), query, linked (the query is a link to
-// this one novel), onOpen(hit)
+// props: novels (the payload's hits, not empty), names (the payload's, when a title database
+// knew the series), query, linked (the query is a link to this one novel), takenOut
+// (settings.notThisSeries), onTakenOut(entries), onOpen(hit)
 // ============================================================
 
-import React, { useEffect, useId, useMemo, useState } from "react";
+import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { Badge, Button } from "@/components/ui/primitives";
 import { cn } from "@/lib/utils";
-import { novelRows, sourcesText } from "@/lib/novel";
+import { isTakenOut, notThisSeries, novelRows, sourcesText, textNote } from "@/lib/novel";
 import NovelCard from "./NovelCard";
 
-export default function NovelResults({ novels, query, linked, onOpen }) {
-  const { main, loose } = useMemo(() => novelRows(novels), [novels]);
+export default function NovelResults({ novels, names, query, linked, takenOut, onTakenOut, onOpen }) {
+  const { main, loose } = useMemo(() => novelRows(novels, (h) => isTakenOut(takenOut, h, query)), [novels, takenOut, query]);
+  // The prop follows when the save is through; a second press may come before that.
+  const entries = useRef([]);
+  useEffect(() => { entries.current = Array.isArray(takenOut) ? takenOut : []; }, [takenOut]);
+  const save = (next) => { entries.current = next; onTakenOut(next); };
+  const change = linked ? {} : {
+    onTakeOut: (h) => save([...entries.current, notThisSeries(h, query)]),
+    onPutBack: (h) => save(entries.current.filter((e) => !(e?.site === h.site && e?.url === h.url))),
+  };
+  const labels = useMemo(() => Object.fromEntries(novels.map((h) => [h.site, h.label || h.site])), [novels]);
+  const work = names?.works?.[0];
   const [open, setOpen] = useState(false);
   useEffect(() => setOpen(false), [novels]); // another search
   const id = useId();
@@ -26,7 +37,7 @@ export default function NovelResults({ novels, query, linked, onOpen }) {
         <span className="text-sm font-semibold">{main.length ? `${main.length} novel${main.length === 1 ? "" : "s"}` : "No close match"}</span>
         <span className="ml-2 text-xs text-muted-foreground">{linked ? "from your link" : `for "${query}"`}</span>
       </div>
-      <Rows rows={main} onOpen={onOpen} />
+      <Rows rows={main} labels={labels} onOpen={onOpen} {...change} />
       {loose.length > 0 && (
         <div className="space-y-4">
           <Button
@@ -41,14 +52,25 @@ export default function NovelResults({ novels, query, linked, onOpen }) {
             <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", !open && "-rotate-90")} />
             Looser matches ({loose.length})
           </Button>
-          <div id={id} hidden={!open}>{open && <Rows rows={loose} onOpen={onOpen} />}</div>
+          <div id={id} hidden={!open}>{open && <Rows rows={loose} labels={labels} onOpen={onOpen} {...change} />}</div>
         </div>
+      )}
+      {/* The credit is a condition of MangaBaka's licence (CC BY-NC-SA). */}
+      {work && (
+        <p className="text-[10px] text-muted-foreground">
+          Other names{names.via ? `, through "${names.via.title}",` : ""} from{" "}
+          <a href={work.url} target="_blank" rel="noopener noreferrer" className="underline decoration-dotted underline-offset-2 hover:text-foreground">
+            {names.sources.map((s) => ({ mangabaka: "MangaBaka (CC BY-NC-SA)", anilist: "AniList" }[s] || s)).join(", ")}
+          </a>
+        </p>
       )}
     </section>
   );
 }
 
-function Rows({ rows, onOpen }) {
+const LANES = { ln: "Light novel", wn: "Web novel" };
+
+function Rows({ rows, labels, onOpen, onTakeOut, onPutBack }) {
   return (
     <div className="space-y-6">
       {rows.map((r, i) => {
@@ -61,6 +83,8 @@ function Rows({ rows, onOpen }) {
               <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
                 <span className="min-w-0 break-words">{facts}</span>
                 {r.light && <Badge variant="token-info" className="text-[10px]" title={r.whole ? "The site lists whole volumes; each becomes a book of its own" : "The site lists chapters by volume; each volume becomes a book that grows"}>Light novel</Badge>}
+                {r.hits[0].unclear && <Badge variant="secondary" className="text-[10px]" title="Several series have this name, and nothing here says which one this is">Same name, series unclear</Badge>}
+                {r.hits[0].removed && <Badge variant="secondary" className="text-[10px]">Taken out by you</Badge>}
               </p>
             </div>
             <div className="-mx-1 flex snap-x scroll-px-1 gap-2.5 overflow-x-auto px-1 pb-2">
@@ -71,7 +95,11 @@ function Rows({ rows, onOpen }) {
                     hit={h}
                     suggested={!!h.suggested && r.hits.length > 1}
                     fallbackCover={r.hits.find((x) => x !== h && x.cover)?.cover}
+                    text={textNote(h.textcheck, (s) => labels[s] || s)}
+                    lane={r.mixed ? LANES[h.lane] : undefined}
                     onOpen={onOpen}
+                    onTakeOut={r.hits.length > 1 ? onTakeOut : undefined}
+                    onPutBack={h.removed ? onPutBack : undefined}
                   />
                 </div>
               ))}

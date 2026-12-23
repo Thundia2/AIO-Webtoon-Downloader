@@ -29,7 +29,8 @@ Facts that cost something to get wrong:
 from __future__ import annotations
 
 import re
-from typing import Any, List, Optional, Tuple
+from contextlib import contextmanager
+from typing import Any, Iterator, List, Optional, Tuple
 from urllib.parse import quote, urlsplit
 
 from novels import markup
@@ -145,8 +146,17 @@ def _without_credits(blocks: list, novel: str, headings: Tuple[str, ...]) -> Tup
     return [b for i, b in enumerate(blocks) if i not in gone], [[gone[i], blocks[i][2]] for i in sorted(gone)]
 
 
+@contextmanager
+def _as_expected() -> Iterator[None]:
+    try:
+        yield
+    except (KeyError, TypeError, AttributeError, ValueError) as e:
+        raise SourceError(f"wetriedtls.com did not answer as expected ({type(e).__name__}: {e})") from e
+
+
 class WeTriedTls(Source):
     site = "wetriedtls"
+    whole_list = True
     keeps = frozenset({"italics", "pictures"})
 
     def series(self, url: str, net: Net) -> Series:
@@ -207,25 +217,35 @@ class WeTriedTls(Source):
     def search(self, query: str, net: Net) -> List[Hit]:
         """By titles and other names, the equal ones first. What the site itself finds comes
         behind them when there are none, or when the catalogue no longer fits into one answer."""
-        want, found = split_title(query)[0], []
-        if not want:
+        self._novels: List[dict] = []
+        if not split_title(query)[0]:
             return []
-        try:
+        with _as_expected():
             catalogue = _ask(net, "/query?query_string=&page=1&perPage=200", "data", list)
-            for n in catalogue["data"]:
-                names = [split_title(x)[0] for x in (n["title"], *(n["alternative_names"] or "").split("|"))]
-                # By how words begin: "reader" is meant to find "Reader's". Korean has no spaces that one could count on.
-                fits = [(x != want, f" {want}" not in f" {x}", at > 0) for at, x in enumerate(names)
-                        if all(f" {w}" in f" {x}" for w in want.split()) or not want.isascii() and want in x]
-                if fits:
-                    found.append((min(fits), n))
-            items = [n for _fit, n in sorted(found, key=lambda x: x[0])]
+            self._novels = catalogue["data"]
+            items = self._named(query)
             if not items or catalogue["meta"]["last_page"] > 1:
                 got = {n["id"] for n in items}
                 items += [n for n in _ask(net, f"/query?query_string={quote(query)}&page=1&perPage=200", "data", list)["data"] if n["id"] not in got]
-            return [Hit(site=self.site, url=f"{_SITE}/series/{n['series_slug']}", title=_line(n["title"]), form=WEB,
-                        count=int(n["meta"]["chapters_count"]), locked=_locked(n), status=n["status"], cover=n["thumbnail"] or None,
-                        alt_titles=[x for x in map(_line, (n["alternative_names"] or "").split("|")) if x], description=markup.html_text(n["description"] or ""))
-                    for n in items if not _refusal(n) and n["free_chapters"]]
-        except (KeyError, TypeError, AttributeError, ValueError) as e:
-            raise SourceError(f"wetriedtls.com did not answer as expected ({type(e).__name__}: {e})") from e
+            return self._hits(items)
+
+    def again(self, name: str, net: Net) -> List[Hit]:
+        with _as_expected():
+            return self._hits(self._named(name))
+
+    def _named(self, name: str) -> List[dict]:
+        want, found = split_title(name)[0], []
+        for n in self._novels if want else ():
+            names = [split_title(x)[0] for x in (n["title"], *(n["alternative_names"] or "").split("|"))]
+            # By how words begin: "reader" is meant to find "Reader's". Korean has no spaces that one could count on.
+            fits = [(x != want, f" {want}" not in f" {x}", at > 0) for at, x in enumerate(names)
+                    if all(f" {w}" in f" {x}" for w in want.split()) or not want.isascii() and want in x]
+            if fits:
+                found.append((min(fits), n))
+        return [n for _fit, n in sorted(found, key=lambda x: x[0])]
+
+    def _hits(self, items: List[dict]) -> List[Hit]:
+        return [Hit(site=self.site, url=f"{_SITE}/series/{n['series_slug']}", title=_line(n["title"]), form=WEB,
+                    count=int(n["meta"]["chapters_count"]), locked=_locked(n), status=n["status"], cover=n["thumbnail"] or None,
+                    alt_titles=[x for x in map(_line, (n["alternative_names"] or "").split("|")) if x], description=markup.html_text(n["description"] or ""))
+                for n in items if not _refusal(n) and n["free_chapters"]]

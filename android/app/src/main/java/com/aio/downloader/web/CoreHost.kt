@@ -7,6 +7,7 @@ import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import com.aio.downloader.BuildConfig
 import com.aio.downloader.core.ImageCodecBridge
 import com.aio.downloader.engine.Engines
 import com.aio.downloader.engine.PythonStart
@@ -126,6 +127,7 @@ object CoreHost {
                 .put("workDir", File(files, "work").absolutePath)
                 .put("defaultLibraryDir", File(external, "manga").absolutePath)
                 .put("cacheDir", app.cacheDir.absolutePath)
+                .put("appVersion", BuildConfig.VERSION_NAME)
             val c = Python.getInstance().getModule("aio_core.transport_inproc")
                 .callAttr("start", config.toString(), Port)
             conn = c

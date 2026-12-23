@@ -319,6 +319,15 @@ val stagePythonSources by tasks.registering(Sync::class) {
         exclude("**/__pycache__/**")
     }
 
+    // Title look-ups: aio_core and sites/external_metadata.py import it.
+    val worksDir = File(repoRoot, "works")
+    require(File(worksDir, "resolve.py").isFile) { "works package not found: $worksDir" }
+    from(worksDir) {
+        into("works")
+        include("**/*.py")
+        exclude("**/__pycache__/**")
+    }
+
     from(File(repoRoot, "sites")) {
         into("sites")
         // sites/ carries two DATA files besides the handlers:

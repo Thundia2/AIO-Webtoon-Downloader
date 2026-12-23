@@ -176,3 +176,16 @@ class TestInkserial(NovelSiteContract):
     def test_what_a_story_says_itself_stays(self):
         lines = ["(To be continued.)", "He read the note (To be continued. They said so.)", "To see the version of the novel, please download it first, she said."]
         assert [b[2] for b in clean.clean([["p", "", x, []] for x in lines], "", rules=Inkserial.rules)[0]] == lines
+
+
+def test_the_cards_of_december_2026_and_a_result_without_a_page_bar():
+    """The site's new form: how much is translated, and no bar for what fits on one page."""
+    def search(change, page=lambda t: re.sub(r'<nav class="pagination".*?</nav>', "", t, flags=re.S)):
+        text = page(cards([("a", "Lamp", 3500)]).text)
+        assert '<span class="card-count">3500 chapters</span>' in text
+        return [(h.title, h.count) for h in Inkserial().search("lamp", NovelSiteContract.net(None, lambda url: Answer(
+            text.replace('<span class="card-count">3500 chapters</span>', change))))]
+    assert search('<span class="card-translation">3500 of 4017 translated</span>') == [("Lamp", 3500)]
+    assert search("") == [("Lamp", None)] and search('<span class="card-translation">0 of 9 translated</span>') == []
+    with pytest.raises(SourceError):
+        search("", lambda t: t.replace("Page 1 of 1", "more"))
