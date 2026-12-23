@@ -100,6 +100,17 @@ def test_sync_search_waits_for_sweep_and_search_tab():
     assert kinds(m.finished("t", OK)) == [("done", "t"), ("exec", "s2")]
 
 
+def test_a_search_with_its_results_out_no_longer_holds_device_sync():
+    """It lives on to pass checks, for minutes; a queued Device Sync search starts
+    at its first record. A newer Search-tab search still replaces it."""
+    m = EngineModel()
+    m.submit(op("t", lane="search-tab", kind="search", owner="tab"))
+    m.submit(op("s", lane="sync-search", kind="search", owner="sync"))
+    assert execs(m.delivered("t")) == ["s"]
+    assert m.delivered("t") == [] and m.delivered("gone") == []
+    assert ("cancel", "t") in kinds(m.submit(op("t2", lane="search-tab", kind="search", owner="tab")))
+
+
 def test_a_full_engine_grants_by_priority():
     m = EngineModel(capacity=1)
     assert execs(m.submit(op("busy"))) == ["busy"]
@@ -499,3 +510,43 @@ def test_inproc_metadata_calls_waiting_behind_a_stuck_one_are_all_answered(inpro
     _t.sleep(0.3)
     assert len(fake.calls) == n  # the answered waiters were skipped, not run late
     assert len([i for i in ev.wait(lambda it: it) if i[0] == "ops.done"]) == 3  # one answer each
+
+
+def listening(capacity=2):
+    """A full engine, one place held by a search that only listens for a check."""
+    m = EngineModel(capacity=capacity)
+    m.submit(op("se", lane="search-tab", kind="search", owner="search-tab"))
+    m.delivered("se")
+    assert m.set_idle("se", True) == [] and m.set_idle("se", True) is None
+    return m
+
+
+def test_a_listening_search_gives_its_place_to_what_the_user_starts():
+    m = listening()
+    m.submit(op("sw", lane="sweep", owner="sweep", site="a"))
+    assert m.submit(op("sw2", lane="sweep", owner="sweep", site="b")) == [], "never to a sweep"
+    assert kinds(m.submit(op("tap"))) == [("cancel", "se")]
+    assert m.submit(op("tap2")) == [], "one place is on its way"
+    assert execs(m.finished("se", {"cancelled": True})) == ["tap"]
+
+
+def test_the_check_window_never_ends_the_search_it_is_for():
+    m = listening()
+    assert execs(m.submit(op("win", lane="checks", kind="checks", owner="checks"))) == ["win"]
+    assert m.submit(op("re", lane="sweep", owner="recheck", site="a")) == [] and m.submit(op("tap")) == []
+    assert execs(m.finished("win", OK)) == ["tap"]
+    m = listening()
+    m.submit(op("sw", lane="sweep", owner="sweep", site="a"))
+    assert m.submit(op("win", lane="checks", kind="checks", owner="checks")) == []
+    assert execs(m.finished("sw", OK)) == ["win"]
+
+
+def test_a_search_at_work_again_keeps_its_place():
+    m = listening(1)
+    assert m.set_idle("se", False) == []
+    assert m.submit(op("tap")) == [] and kinds(m.set_idle("se", True)) == [("cancel", "se")]
+
+
+def test_desktop_ends_no_search():
+    m = listening(None)
+    assert execs(m.submit(op("tap"))) == ["tap"]

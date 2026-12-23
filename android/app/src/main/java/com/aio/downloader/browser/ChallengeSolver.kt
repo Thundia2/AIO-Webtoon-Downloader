@@ -23,8 +23,9 @@ import java.util.concurrent.locks.ReentrantLock
  * through it.
  *
  * Who calls this: [ProfileBridge.solveChallenge] (from `get_cf_session`, via
- * `sites/crawlee_utils.py`), only for a download and only after the check did not
- * clear by itself ([QuietPass]). Who answers it: [ChallengeActivity].
+ * `sites/crawlee_utils.py`) for a download, only after the check did not clear by
+ * itself ([QuietPass]), and for the app's "Pass the check" button (`sites/cf_pass.py`
+ * ask_person), so its words name no download. Who answers it: [ChallengeActivity].
  *
  * ── WHY A NOTIFICATION AND NOT JUST startActivity ─────────────────────────
  * Downloads go on with the app out of sight (web/RunService.kt), so it is
@@ -40,7 +41,9 @@ import java.util.concurrent.locks.ReentrantLock
  * [lock] serializes solves, so two handlers hitting challenges at once queue
  * rather than racing for the single Activity. The lock is held for the whole
  * wait, which is minutes — acceptable, because a second prompt while the first
- * is on screen is worse than waiting.
+ * is on screen is worse than waiting. Whoever has to wait brings the check that is
+ * pending to the front first: it may exist only as a notification nobody saw, and a
+ * tap on the button would seem to do nothing until it times out.
  *
  * ── WHEN THE JOB IS STOPPED ──────────────────────────────────────────────
  * The waiting thread is interrupted (engine/RemoteBrowser.kt close). That ends
@@ -53,8 +56,8 @@ object ChallengeSolver {
     private const val CHANNEL_ID = "verification"
     private const val NOTIFICATION_ID = 1002 // the app's other ids: grep NOTIFICATION_ID
 
-    /** What a completed solve hands back to Python. */
-    class Solved(val cookies: String, val userAgent: String)
+    /** What a completed solve hands back to Python. [url]: the page that answered, and whose cookies these are. */
+    class Solved(val cookies: String, val userAgent: String, val url: String)
 
     /** One check being waited for. [id]: a window that outlived its request must not answer the next one. */
     class Request internal constructor(
@@ -81,6 +84,7 @@ object ChallengeSolver {
      */
     fun solve(context: Context, url: String, timeoutMs: Long): Solved {
         val app = context.applicationContext
+        if (lock.isLocked) openActivity(app)
         lock.lockInterruptibly() // a job stopped while it waits for its turn must not get it later
         try {
             val request = Request(ids.incrementAndGet(), url)
@@ -106,9 +110,9 @@ object ChallengeSolver {
      * Report success. Cookies are read HERE rather than in the Activity so the
      * flush and the capture cannot drift apart.
      */
-    fun complete(id: Int, userAgent: String) {
+    fun complete(id: Int, userAgent: String, shownUrl: String?) {
         val request = current.value?.takeIf { it.id == id } ?: return
-        val url = request.url
+        val url = answeredAt(request.url, shownUrl)
         // Persist to disk now: without a flush the clearance lives only in
         // memory, and a process death before Chromium's own periodic write
         // throws away a solve the user actually performed.
@@ -116,7 +120,7 @@ object ChallengeSolver {
         val cookies = runCatching { CookieManager.getInstance().getCookie(url) ?: "" }
             .getOrDefault("")
         Log.i(TAG, "challenge cleared for ${hostOf(url)} (${cookies.length} cookie chars)")
-        request.queue.offer(Result.success(Solved(cookies, userAgent)))
+        request.queue.offer(Result.success(Solved(cookies, userAgent, url)))
     }
 
     fun fail(id: Int, reason: String) {
@@ -159,7 +163,7 @@ object ChallengeSolver {
         )
         val notification = Notification.Builder(context, CHANNEL_ID)
             .setContentTitle("${hostOf(url)} needs a quick check")
-            .setContentText("Tap to confirm you're human — the download is waiting")
+            .setContentText("Tap to confirm you're human — the app is waiting for it")
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentIntent(open)
             .setAutoCancel(true)

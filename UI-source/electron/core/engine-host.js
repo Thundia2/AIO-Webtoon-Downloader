@@ -11,6 +11,10 @@
 //   - for `stream` ops, sends filtered stderr lines to the core as
 //     `core.engine.lines` notifications, flushed BEFORE the reply (both go
 //     down the same pipe, so the core sees every line before the end);
+//   - for `stream` ops, sends each record on stdout ("\x1e" + one JSON object per
+//     line; aio_search_cli.py _RECORD_MARK) as `core.engine.record` at once and
+//     leaves it out of the reply's stdout: a search's results, shown while it
+//     still passes checks;
 //   - enforces the op's timeout with a TREE kill counted from the grant (the
 //     old list-chapters timeout was proc.kill(), which left Playwright's
 //     Chromium holding the browser profile);
@@ -37,6 +41,7 @@ const { killTree, killTreeNow, trackChild } = require("../proc-kill");
 
 const KILL_TIMEOUT_MS = 5000;
 const STDERR_TAIL_BYTES = 64 * 1024;
+const EVENT_MARK = "\x1e";
 // "This line is a success" markers per streaming kind (search: was searcher.js
 // SEARCH_SUCCESS_RE). Other kinds paint no line green.
 const SUCCESS_RE = { search: /--auto-pick selected|alignment/i };
@@ -70,9 +75,13 @@ class EngineHost {
 
   // ── main.js ──
 
-  /** A live op of this owner (Device Sync: owner "search-tab" = a Search-tab search). */
+  /**
+   * A live op of this owner (Device Sync: owner "search-tab" = a Search-tab search).
+   * Not one that has given a record: that search is on screen and only goes on
+   * passing checks, for minutes (aio_core/engine.py `delivered`, the same rule).
+   */
   hasLive(owner) {
-    for (const e of this._ops.values()) if (e.p.owner === owner) return true;
+    for (const e of this._ops.values()) if (e.p.owner === owner && !e.delivered) return true;
     return false;
   }
 
@@ -166,6 +175,7 @@ class EngineHost {
     const e = {
       p, proc, cancelled: false, timedOut: false, timer: null,
       stdout: [], stderrTail: "", lineBuf: "", batch: [], flushQueued: false,
+      outBuf: "", delivered: false,
     };
     this._ops.set(p.opId, e);
     const successRe = SUCCESS_RE[p.kind] || NEVER_RE;
@@ -180,6 +190,8 @@ class EngineHost {
         if (p.stream) {
           if (e.lineBuf) this._line(e, e.lineBuf, successRe);
           e.lineBuf = "";
+          if (e.outBuf) this._out(e, e.outBuf);
+          e.outBuf = "";
           this._flush(e);
         }
         resolve({
@@ -198,7 +210,15 @@ class EngineHost {
         }, p.timeoutMs);
       }
       proc.stdout.setEncoding("utf8");
-      proc.stdout.on("data", (c) => e.stdout.push(c));
+      proc.stdout.on("data", (c) => {
+        if (!p.stream) {
+          e.stdout.push(c);
+          return;
+        }
+        const lines = (e.outBuf + c).split("\n");
+        e.outBuf = lines.pop();
+        for (const raw of lines) this._out(e, raw + "\n");
+      });
       proc.stderr.setEncoding("utf8");
       proc.stderr.on("data", (c) => {
         e.stderrTail = (e.stderrTail + c).slice(-STDERR_TAIL_BYTES);
@@ -217,6 +237,23 @@ class EngineHost {
       });
       proc.on("close", (code, signal) => finish({ exitCode: code, signal: signal || null }));
     });
+  }
+
+  // One stdout line of a stream op: a record to the core, anything else to the reply.
+  _out(e, line) {
+    if (line.startsWith(EVENT_MARK)) {
+      let record = null;
+      try {
+        record = JSON.parse(line.slice(1));
+      } catch {}
+      if (record && typeof record === "object" && !Array.isArray(record)) {
+        e.delivered = true;
+        this._flush(e); // the lines before it
+        this._core.notify("core.engine.record", { opId: e.p.opId, record });
+        return;
+      }
+    }
+    e.stdout.push(line);
   }
 
   // The old searcher.js's line hygiene: skip empty lines, strip ANSI, drop

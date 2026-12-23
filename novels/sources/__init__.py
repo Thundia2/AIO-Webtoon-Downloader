@@ -61,7 +61,7 @@ class Gone(SourceError):
 
 
 class Check(SourceError):
-    """A Cloudflare check that this run could not pass stands before the page."""
+    """A browser check that this run could not pass stands before the page."""
 
 
 class Locked(SourceError):
@@ -212,18 +212,25 @@ class Net:
     def _past_check(self, url: str, r: Any) -> Any:
         """`r` itself when it is no check."""
         from sites import cf_state
-        from sites.crawlee_utils import is_cf_block, is_cf_challenge, rescue_cf_html
+        from sites.crawlee_utils import is_cf_challenge, rescue_cf_html, second_try
 
         text = getattr(r, "text", None) or ""
-        if not is_cf_challenge(r.status_code, text) or is_cf_block(text):
-            return r
+        if not is_cf_challenge(r.status_code, text):
+            html = second_try(url, r.status_code, text) if "<html" in text[:2000].lower() else None
+            return _Passed(html) if html else r
         cf_state.note_check(url)  # aio-dl.py _exit_if_check_pending reports it
         try:
             return _Passed(rescue_cf_html(url, scraper=self._session))
         except Exception as e:
             behind = getattr(e, "response", None)
-            if behind is not None and behind.status_code in (404, 410):
+            if behind is not None and (behind.status_code in (404, 410) or behind.status_code >= 500):
                 return behind
+            # The rescue has put on the record what it met: that need not be the check.
+            unread = cf_state.unread(None, url)
+            if unread is not None and unread.kind in (cf_state.RATE_LIMITED, cf_state.REFUSED):
+                limited = unread.kind == cf_state.RATE_LIMITED
+                raise _failed(SourceError, f"{unread.host} " + ("is rate limiting" if limited else "refuses") + " this connection",
+                              429 if limited else 403) from e
             raise _failed(Check, f"{urlsplit(url).hostname} is behind a Cloudflare check that did not clear by itself", r.status_code) from e
 
 

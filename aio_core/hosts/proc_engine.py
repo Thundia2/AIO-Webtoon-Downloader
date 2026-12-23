@@ -42,8 +42,8 @@ Ordering the core relies on (the same three rules as runs-host.js):
 - `core.runs.cancelled` before `core.runs.exited` (QueueModel.exited files a
   run as "cancelled" only if it already knows, queue.py exited): the cancel
   path reports under `_lock` and the exit is reported under it;
-- an op's streamed lines before its reply: delivered by the readers, joined
-  before the reply.
+- an op's streamed lines and records before its reply: delivered by the readers,
+  joined before the reply.
 Everything a reader delivers (log lines, records, op lines) is delivered under
 `_lock` too, so nothing lands after its job's exit report. The callbacks only
 post (the core's handlers, run_log.add), never call back into this module; an
@@ -60,7 +60,9 @@ Line rules (runs-host.js `_pipe` / `_line`, engine-host.js `_exec` / `_line`):
 UTF-8 decoded incrementally (a character split across reads survives), split
 on \\r?\\n, the partial last line kept, delivered as a tail line at EOF. On a
 run's stdout a line is a record when its FIRST \\x1e is followed by a JSON
-object; text before the mark is a log line first. Log text goes through
+object; text before the mark is a log line first. A stream op's stdout line that
+starts with \\x1e is a record too (a search's results while it still passes checks):
+`core.engine.record`, left out of the reply's stdout. Log text goes through
 logfilter.py (download_line / op_line), the node-compared twin of log-filter.js.
 
 Twin check: tests/js/host_scenarios.json is read by this module's tests AND by
@@ -161,7 +163,7 @@ class _Run(_Job):
 
 
 class _Op(_Job):
-    __slots__ = ("op_kind", "stream", "timeout_ms", "fut", "stdout", "stderr_tail", "timer")
+    __slots__ = ("op_kind", "stream", "timeout_ms", "fut", "stdout", "out_buf", "stderr_tail", "timer")
 
     def __init__(self, p: dict, cwd: str):
         super().__init__(p["opId"], "op", p["argv"], cwd)
@@ -171,6 +173,7 @@ class _Op(_Job):
         self.timeout_ms = t if isinstance(t, (int, float)) and not isinstance(t, bool) and t > 0 else None
         self.fut: Future = Future()
         self.stdout: list[str] = []
+        self.out_buf = ""  # a stream op's unfinished stdout line
         self.stderr_tail = ""
         self.timer: Optional[threading.Timer] = None
 
@@ -480,8 +483,21 @@ class ProcEngine:
 
     def _op_output(self, op: _Op, is_stdout: bool, text: str, lines: list, tail: Optional[str]) -> None:
         if is_stdout:
-            if text:
-                op.stdout.append(text)
+            if not op.stream:
+                if text:
+                    op.stdout.append(text)
+                return
+            # From the text, not `lines`: the reply keeps its line ends (engine-host.js does).
+            *whole, op.out_buf = (op.out_buf + text).split("\n")
+            whole = [line + "\n" for line in whole]
+            if tail is not None:
+                whole, op.out_buf = [*whole, op.out_buf], ""
+            for raw in whole:
+                rec = parse_record(raw)[1] if raw.startswith(EVENT_MARK) else None
+                if rec is None:
+                    op.stdout.append(raw)
+                else:
+                    self._report("core.engine.record", {"opId": op.job_id, "record": rec})
             return
         if text:
             op.stderr_tail = (op.stderr_tail + text)[-STDERR_TAIL_CHARS:]

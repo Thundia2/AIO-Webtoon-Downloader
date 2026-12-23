@@ -1,0 +1,161 @@
+"""The two JavaScript ends of a search whose results grow, run under Node:
+
+  * UI-source/src/lib/searchUpdates.js: which results the Search tab shows, and
+    which sites it offers on the "answered" line;
+  * UI-source/electron/core/engine-host.js: a record on stdout ("\\x1e" + JSON per
+    line, aio_search_cli.py _RECORD_MARK) reaches the core at once, before the
+    reply, and a search that has given one is no longer "running" to Device Sync.
+Skipped without node.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+
+
+def node(script, *args, kind="module"):
+    r = subprocess.run(["node", f"--input-type={kind}", "-e", script, "--", *map(str, args)],
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+def test_what_can_be_done_about_the_checks_of_a_search():
+    """UI-source/src/lib/checks.js and searchUpdates.js atWork: a site that waits for the
+    user is on the button's line, not on the one of sites the search still works on."""
+    lib = ROOT / "UI-source" / "src" / "lib"
+    out = node("""
+const C = await import(%s), U = await import(%s);
+const health = [
+  { site: "manganato", display_name: "Manganato", status: "needs_check", page: "https://www.manganato.gg/search/x" },
+  { site: "manhuaus", display_name: "ManhuaUS", status: "needs_check", page: "https://manhuaus.com/" },
+  { site: "closed", display_name: "Closed", status: "needs_check" },
+  { site: "slow", status: "slow" }];
+const novelErrors = [
+  { site: "manganato novels", label: "Manganato", kind: "check", page: "https://manganato.gg/n" },
+  { site: "wn", label: "WN", kind: "check", page: "https://wn.test/" }, { site: "z", label: "Z", kind: "slow" }];
+const waiting = [{ site: "manganato", label: "Manganato", state: "person" }, { site: "b", label: "B", state: "passing" }];
+const state = (...sites) => ({ epoch: "e", seq: 1, sites });
+const at = (host, at, s = "passed") => ({ host, state: s, at, why: "" });
+const left = (checks, w = waiting) => C.leftOutChecks({ health, novelErrors, waiting: w, checks, startedAt: 100 });
+const names = (r) => ({ stuck: r.stuck, todo: r.todo.map((t) => t.name + (t.listening ? "+" : "")), again: r.again });
+const out = {};
+out.atWork = U.atWork(waiting).map((w) => w.site);
+out.none = names(left(C.NO_CHECKS));
+out.before = names(left(state(at("manhuaus.com", 99))));
+out.passed = names(left(state(at("manganato.gg", 101), at("manhuaus.com", 101))));
+out.ended = names(left(state(at("manganato.gg", 101)), []));
+const s1 = { epoch: "a", seq: 5, sites: [] };
+out.order = [{ epoch: "a", seq: 4, sites: [] }, { epoch: "a", seq: 6, sites: [] }, { epoch: "b", seq: 1, sites: [] }, null]
+  .map((n) => C.newerChecks(s1, n) !== s1);
+const st = state(at("a.test", 1, "open"), at("b.test", 1, "failed"), { ...at("c.test", 1, "failed"), why: "cancelled" });
+const of = C.checksOf(st, ["https://a.test/x", "https://www.b.test", "https://c.test"]);
+out.of = [of.open.map((s) => s.host), of.failed.map((s) => s.host)];
+out.rest = of.rest;
+out.again2 = C.againOptions({ multiSource: true, disabledSites: ["x"], collapseSplits: true, blogSearch: false });
+out.hosts = ["https://WWW.A.test:8080/x", "file:///a", "nonsense", undefined].map(C.hostOf);
+const row = (page, more) => ({ state: "error", checkPage: page, ...more });
+out.blocked = C.blockedSites([row("https://b.test/1"), row("https://a.test/1"), row("https://www.b.test/2"),
+  row("https://a.test/3", { recheck: "queued" }), { state: "error" }, { state: "uptodate", volumesCheckPage: "https://b.test/v" }]).map((s) => [s.host, s.count]);
+console.log(JSON.stringify(out));
+""" % (json.dumps((lib / "checks.js").as_uri()), json.dumps((lib / "searchUpdates.js").as_uri())))
+    assert out == {
+        "atWork": ["b"],
+        "none": {"stuck": ["Closed"], "todo": ["Manganato+", "ManhuaUS", "WN"], "again": []},
+        "before": {"stuck": ["Closed"], "todo": ["Manganato+", "ManhuaUS", "WN"], "again": []},
+        "passed": {"stuck": ["Closed"], "todo": ["WN"], "again": ["ManhuaUS"]},
+        "ended": {"stuck": ["Closed"], "todo": ["ManhuaUS", "WN"], "again": ["Manganato"]},
+        "order": [False, True, True, False],
+        "of": [["a.test"], ["b.test"]],
+        "hosts": ["a.test", "", "", ""],
+        "rest": ["https://www.b.test", "https://c.test"], "again2": {"multiSource": True}, "blocked": [["b.test", 3], ["a.test", 1]],
+    }
+
+
+def test_which_results_are_shown():
+    module = (ROOT / "UI-source" / "src" / "lib" / "searchUpdates.js").as_uri()
+    out = node("""
+const U = await import(%s);
+const src = (site, url = "u") => ({ site, url });
+const res = (...s) => ({ candidates: [{ sources: s }], novels: [] });
+const a = res(src("a")), a2 = res(src("a")), ab = res(src("b"), src("a"));
+const empty = { candidates: [], novels: [] };
+const out = {};
+out.first = U.resultsToShow(null, a) === a;
+out.gone = U.resultsToShow(a, null);
+out.keepsWhatIsRead = U.resultsToShow(a, ab) === a;
+out.noticesOnly = U.resultsToShow(a, a2) === a2;
+const rated = res({ ...src("a"), img_quality_score: 0.9 });
+out.keepsTheOldRatings = U.resultsToShow(a, rated) === a;
+out.keepsTheOldOrder = U.resultsToShow(res(src("a"), src("b")), ab).candidates[0].sources[0].site;
+out.keepsTheOldMap = U.resultsToShow(a, { ...a2, winner_chapter_map: {} }) === a;
+out.fillsAnEmptyList = U.resultsToShow(empty, ab) === ab;
+out.afterTheClick = U.resultsToShow(ab, ab) === ab;
+out.newSites = U.newSites(a, ab);
+out.newNovel = U.newSites(a, { ...a, novels: [{ site: "n", url: "x", label: "Novel Site" }] });
+out.anotherSeries = U.newSites(a, res(src("a"), src("a", "other")));
+const waiting = [{ site: "w", label: "Walled", state: "passing" }];
+out.settled = U.settled([{ site: "w" }, { site: "x" }, { site: "wn", label: "Walled" }], waiting);
+out.settledNothing = U.settled(undefined, undefined);
+out.words = ["queued", "passing", "searching", "found", "comparing", "?"].map(U.stateWords);
+console.log(JSON.stringify(out));
+""" % json.dumps(module))
+    assert out == {
+        "first": True, "gone": None, "keepsWhatIsRead": True, "noticesOnly": True,
+        "keepsTheOldRatings": True, "keepsTheOldOrder": "a", "keepsTheOldMap": True, "fillsAnEmptyList": True,
+        "afterTheClick": True, "newSites": ["b"], "newNovel": ["Novel Site"], "anotherSeries": ["a"],
+        "settled": [{"site": "x"}], "settledNothing": [],
+        "words": ["in line", "passing its check", "searching", "comparing pages", "comparing pages", "working"],
+    }
+
+
+def test_every_state_of_the_feed_has_its_word():
+    from sites import check_feed
+
+    text = (ROOT / "UI-source" / "src" / "lib" / "searchUpdates.js").read_text(encoding="utf-8")
+    for state in set(check_feed._ORDER) - {check_feed.PERSON}:  # that one is on the button's line
+        assert f"  {state}: " in text, state
+
+
+def test_the_desktop_host_sends_records_at_once(tmp_path):
+    engine = tmp_path / "engine.py"
+    engine.write_text('''
+import sys, time
+out = sys.stdout
+sys.stderr.write("before\\n"); sys.stderr.flush(); time.sleep(0.3)
+out.write("noise\\n\\x1e{\\"results\\": {\\"t\\": \\"\\\\u00e9"); out.flush(); time.sleep(0.2)  # split in two writes
+out.write("\\"}}\\n"); out.flush(); time.sleep(1.0)
+out.write("\\x1enot json\\n\\x1e[1]\\n\\x1e{\\"waiting\\": []}")  # the last without a newline
+''', encoding="utf-8")
+    out = node("""
+const { EngineHost } = require(process.argv[1]);
+const [, , python, script, dir] = process.argv;
+const t0 = Date.now(), notes = [];
+let host;
+const core = { notify: (m, p) => notes.push([m, p.record ?? p.lines.map((l) => l.line), Date.now() - t0, host.hasLive("search-tab")]) };
+host = new EngineHost({ core, getSpawnPaths: () => ({ pythonCmd: python, scriptPath: script, workingDir: dir }), extraEnv: {} });
+(async () => {
+  const run = (o) => host.hostMethods()["host.engine.exec"]({ kind: "search", owner: "search-tab", argv: [], ...o });
+  const reply = await run({ opId: "a", stream: true });
+  const end = Date.now() - t0, n = notes.length;
+  const plain = await run({ opId: "b", stream: false });
+  console.log(JSON.stringify({ notes: notes.slice(0, n), end, reply, plain: plain.stdout, after: notes.length - n }));
+})();
+""", ROOT / "UI-source" / "electron" / "core" / "engine-host.js", sys.executable, engine, tmp_path, kind="commonjs")
+    notes = [(m, body) for m, body, _at, _live in out["notes"]]
+    records = [n for n in out["notes"] if n[0] == "core.engine.record"]
+    assert [r[1] for r in records] == [{"results": {"t": "é"}}, {"waiting": []}]
+    assert notes.index(("core.engine.lines", ["before"])) < notes.index(("core.engine.record", {"results": {"t": "é"}}))
+    assert out["end"] - records[0][2] > 700, "the first record waited for the end"
+    assert records[0][3] is False, "a search on screen still counts as running"
+    assert out["reply"]["stdout"].replace("\r", "").split("\n")[:3] == ["noise", "\x1enot json", "\x1e[1]"] and out["reply"]["exitCode"] == 0
+    assert "\x1e{" in out["plain"] and out["after"] == 0  # not a stream op: untouched

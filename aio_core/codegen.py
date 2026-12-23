@@ -249,8 +249,8 @@ module.exports = Object.freeze({{
   CORE_EVENT_CHANNELS: Object.freeze({_js({e.name: e.channel for e in contract.CORE_EVENTS if e.channel})}),
   // Core → host requests the host must serve (CoreClient.setHostMethods).
   HOST_METHODS: Object.freeze({_js([m.name for m in contract.HOST_METHODS])}),
-  // Remote cover hosts that need their site's Referer: [hostSuffix, referer] (main.js onBeforeSendHeaders).
-  COVER_REFERERS: Object.freeze({_js([list(x) for x in contract.COVER_REFERERS])}),
+  // Remote cover hosts that need other request headers: [hostSuffix, headers] (main.js onBeforeSendHeaders).
+  COVER_HEADERS: Object.freeze({_js([list(x) for x in contract.COVER_HEADERS])}),
 }});
 """
 
@@ -408,7 +408,8 @@ def gen_kotlin_contract() -> str:
     event_entries = "".join(f"        {_kt(k)} to {_kt(v)},\n" for k, v in sorted(event_map.items()))
     caps = contract.CAPABILITIES["android"]
     cap_entries = "".join(f"        {_kt(k)} to {'true' if v else 'false'},\n" for k, v in caps.items())
-    referer_entries = "".join(f"        {_kt(k)} to {_kt(v)},\n" for k, v in contract.COVER_REFERERS)
+    cover_entries = "".join(
+        f"        {_kt(k)} to mapOf({', '.join(f'{_kt(n)} to {_kt(v)}' for n, v in h.items())}),\n" for k, h in contract.COVER_HEADERS)
     return f"""{banner}//
 // The contract's Android tables (plan §16.1, §16.7). The UI bridge checks every
 // page message against INVOKE_CHANNELS, routes "aio:core" calls whose method is in
@@ -458,11 +459,11 @@ object Contract {{
 {cap_entries}    )
 
     /**
-     * Remote cover hosts that refuse an image without their site's Referer: host suffix
-     * (subdomains only) → Referer. UiPage fetches those covers itself (desktop: main.js).
+     * Remote cover hosts that refuse the page's own image request: host suffix
+     * (subdomains only) → headers to send instead. UiPage fetches those covers itself (desktop: main.js).
      */
-    val COVER_REFERERS: Map<String, String> = mapOf(
-{referer_entries}    )
+    val COVER_HEADERS: Map<String, Map<String, String>> = mapOf(
+{cover_entries}    )
 }}
 
 /**
@@ -527,7 +528,10 @@ def main(argv: list[str]) -> int:
                 current = f.read()
         except FileNotFoundError:
             current = None
-        if current == text:
+        # Line endings are compared away: a Windows checkout with
+        # core.autocrlf=true holds these files as CRLF, though they are written
+        # (and committed) as LF; only a content change makes them stale.
+        if current is not None and current.replace("\r\n", "\n") == text:
             continue
         if check:
             stale.append(os.path.relpath(path, REPO))

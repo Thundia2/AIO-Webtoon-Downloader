@@ -215,6 +215,10 @@ class ChallengeActivity : ComponentActivity() {
             }
             if (phase == Phase.Failed) enter(Phase.Loading)
 
+            if (looksLikeRateLimit(text)) {
+                ChallengeSolver.fail(request.id, "the site is rate limiting this connection; try again later")
+                return
+            }
             if (looksLikeBlock(text)) {
                 ChallengeSolver.fail(request.id, "the site has blocked this connection; wait, or use another source")
                 return
@@ -229,7 +233,7 @@ class ChallengeActivity : ComponentActivity() {
                 enter(Phase.Passed)
                 // A window that vanishes on the tap reads as a crash.
                 delay(PASS_DWELL_MS)
-                ChallengeSolver.complete(request.id, view.settings.userAgentString.orEmpty())
+                ChallengeSolver.complete(request.id, view.settings.userAgentString.orEmpty(), current)
                 return
             }
         }
@@ -254,7 +258,7 @@ class ChallengeActivity : ComponentActivity() {
         ),
         Waiting(
             "Complete the check below",
-            "This site is asking for proof you're human. Tap it, and the download picks up on its own — " +
+            "This site is asking for proof you're human. Tap it, and the app goes on by itself — " +
                 "nothing else to do here.",
             R.color.aio_warning,
         ),
@@ -263,7 +267,7 @@ class ChallengeActivity : ComponentActivity() {
             "Trying again every few seconds. If it keeps failing, check the connection, or cancel.",
             R.color.aio_warning,
         ),
-        Passed("You're through", "Clearance saved. Returning to the download.", R.color.aio_success),
+        Passed("You're through", "The pass is saved. You can go on where you were.", R.color.aio_success),
     }
 
     private fun enter(next: Phase) {
@@ -298,7 +302,7 @@ class ChallengeActivity : ComponentActivity() {
         // page is the better judge.
         through = button("I'm through") {
             val view = page ?: return@button
-            shown?.let { ChallengeSolver.complete(it.id, view.settings.userAgentString.orEmpty()) }
+            shown?.let { ChallengeSolver.complete(it.id, view.settings.userAgentString.orEmpty(), view.url) }
         }
         lines = List(2) { View(this) }
 

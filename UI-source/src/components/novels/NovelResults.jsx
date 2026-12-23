@@ -8,7 +8,7 @@
 // this one novel), onOpen(hit)
 // ============================================================
 
-import React, { useEffect, useId, useMemo, useState } from "react";
+import React, { useId, useMemo, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { Badge, Button } from "@/components/ui/primitives";
 import { cn } from "@/lib/utils";
@@ -17,8 +17,8 @@ import NovelCard from "./NovelCard";
 
 export default function NovelResults({ novels, query, linked, onOpen }) {
   const { main, loose } = useMemo(() => novelRows(novels), [novels]);
+  // Kept when the same search sends its novels again; another search unmounts this.
   const [open, setOpen] = useState(false);
-  useEffect(() => setOpen(false), [novels]); // another search
   const id = useId();
   return (
     <section className="space-y-4 animate-slide-up" aria-label="Novels">
@@ -70,7 +70,7 @@ function Rows({ rows, onOpen }) {
                   <NovelCard
                     hit={h}
                     suggested={!!h.suggested && r.hits.length > 1}
-                    fallbackCover={r.hits.find((x) => x !== h && x.cover)?.cover}
+                    otherCovers={r.hits.filter((x) => x !== h).map((x) => x.cover)}
                     onOpen={onOpen}
                   />
                 </div>

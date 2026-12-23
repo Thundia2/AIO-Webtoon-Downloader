@@ -16,6 +16,7 @@ from typing import Any, Callable, Optional
 
 from . import PROTOCOL_VERSION, contract
 from .downloads import INLINE_METHODS, Downloads
+from .checks import Checks
 from .engine import Engine
 from .library.service import Library
 from .ops import EngineOps
@@ -39,10 +40,10 @@ def _once(fn: Optional[Callable[[], Any]]) -> Callable[[], None]:
 
 class CoreService:
     # Run on rpc.Peer's reader thread so they reach their actor in wire order:
-    # the downloads actor's host reports, and an engine op's streamed lines,
-    # which must precede its exec reply (resolved on that same thread).
+    # the downloads actor's host reports, and an engine op's streamed lines
+    # and records, which must precede its exec reply (resolved on that same thread).
     # Settings saves: two patches of one key must land in the order they were sent.
-    inline = INLINE_METHODS | {"core.engine.lines", "core.settings.save"}
+    inline = INLINE_METHODS | {"core.engine.lines", "core.engine.record", "core.settings.save"}
 
     def __init__(self, data_dir: str, notify: Callable[[str, Any], None],
                  request: Optional[Callable[[str, Any], Future]] = None, capacity: Optional[int] = None,
@@ -79,9 +80,12 @@ class CoreService:
                                prepare_images=images)
         self.updates = Updates(data_dir, self.engine, self.library, self.settings.resolved, notify)
         self.search = Search(data_dir, self.engine, self.settings.stored, notify)
+        self.checks = Checks(self.engine, notify)
+        self.checks.on_passed.append(self.updates.check_passed)
         self.library.on_ignored = self.updates.ignored_changed
         self.downloads.on_adopt.append(self.updates.adopted)
         self.downloads.on_adopt.append(self.search.adopted)
+        self.downloads.on_adopt.append(self.checks.adopted)
         self.methods: dict[str, Callable[[dict[str, Any]], Any]] = {
             "core.hello": self._hello,
             "core.settings.get": lambda p: self.settings.resolved(),
@@ -96,6 +100,7 @@ class CoreService:
             **self.library.methods(),
             **self.updates.methods(),
             **self.search.methods(),
+            **self.checks.methods(),
         }
         missing = {m.name for m in contract.CORE_METHODS} ^ set(self.methods)
         assert not missing, f"contract/service mismatch: {missing}"

@@ -35,7 +35,7 @@ The sweep's library scan runs on its own thread (it takes seconds).
 
 Events: `updates.progress` → renderer channel update-check-progress, kinds
 queued / running / completed / done (as before), plus `updated` (a row patched
-by a cross-out or queue/dismiss) and `snapshot` (a restored record after a core
+by a cross-out, queue/dismiss or a re-check's `recheck` mark) and `snapshot` (a restored record after a core
 restart); `updates.sweep {running}` is host-only (main: Device Sync's
 isCheckAllRunning, grep coreSweepRunning).
 
@@ -53,7 +53,7 @@ import traceback
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Callable, Optional
 
-from . import jsval
+from . import checks, jsval
 from .engine import Engine, Op
 from .library import update_check as U
 from .ops import LongOps
@@ -63,6 +63,7 @@ STATE_FILE = "update_check_state.json"
 PERSIST_DEBOUNCE_S = 0.3
 SWEEP_OWNER = "sweep"
 CHECK_OWNER = "check"
+RECHECK_OWNER = "recheck"
 
 
 def _now_ms() -> int:
@@ -173,6 +174,7 @@ class SweepRecord:
         rows = {}
         for row in run["rows"]:
             if isinstance(row, dict) and row.get("folderPath"):
+                row.pop("recheck", None)  # it died with that core too; the row is as it was
                 rows[row["folderPath"]] = row
         r = {**run, "rows": rows}
         if r.get("state") == "running":
@@ -213,6 +215,7 @@ class _Check:
         self._listing: Any = None
         self._volume_list: Any = None
         self._volumes_error: Optional[str] = None
+        self._volumes_page: Optional[str] = None  # the check behind that error, if the user can pass it
         self._file_based = False
         self._started = False
         self.units: Optional[list] = None  # a novel's: what is in no book (U.diff_novel)
@@ -275,21 +278,22 @@ class _Check:
             self._on_result({"error": "no_script",
                              "message": "aio-dl.py not found at " + spawn[len("script not found: "):]})
             return
-        blocked = U.listing_needs_check(reply)
-        if blocked is not None and not (plan == "split" and i == 1):
+        volumes_half = plan == "split" and i == 1
+        blocked = U.listing_needs_check(reply, "volumes" if volumes_half else "chapters")
+        if blocked is not None and not volumes_half:
             self._begin()
             self._on_result(blocked)
             return
         err = reply["spawnThrew"] if "spawnThrew" in reply else \
             U.run_error(reply, self._prepared.get("timeoutMs", U.LIST_TIMEOUT_MS))
         if blocked is not None:
-            err = blocked["message"]
+            err, self._volumes_page = blocked["message"], blocked.get("checkPage")
         parsed = None
         if err is None:
             parsed = U.parse_listing(reply.get("stdout") or "")
             if parsed is None:
                 err = "No JSON output from --list-chapters"
-        if plan == "split" and i == 1:
+        if volumes_half:
             # The volume half of a two-language series: its failure is reported
             # beside the chapter result, unless the whole check was cancelled.
             if err == "aborted":
@@ -326,10 +330,12 @@ class _Check:
             else:
                 r = U.diff(self._prepared, self._listing, self._volume_list, self._volumes_error,
                            file_based=self._file_based)
+                if self._volumes_page and not r.get("error"):
+                    r = {**r, "volumesCheckPage": self._volumes_page}
             check = jsval.get(self._listing, "check_pending")
             if jsval.truthy(check) and U.result_row({}, r)["state"] == "uptodate":
                 # Nothing new in a list that may be short: not known to be up to date.
-                r = U.needs_check(check)
+                r = U.unread_row(jsval.get(self._listing, "check_kind"), check, jsval.get(self._listing, "check_page"))
         except Exception as e:  # noqa: BLE001 - the old handler's catch → check_failed
             r = {"error": "check_failed", "message": str(e) or type(e).__name__}
         self._begin()
@@ -356,6 +362,7 @@ class Updates:
         # row does not name. Not in the record: 3,000 chapters each, written and sent
         # with every snapshot.
         self._novel_units: dict = {}
+        self._passed: dict = {}  # host -> when the user passed its check (monotonic)
 
     def methods(self) -> dict[str, Callable[[dict], Any]]:
         return {
@@ -463,6 +470,7 @@ class Updates:
         if self._sweep is not None:
             self._sweep["cancelled"] = True  # superseded: its late events are dropped by runId
             self.engine.cancel_owner(SWEEP_OWNER)
+        self.engine.cancel_owner(RECHECK_OWNER)  # the new sweep reads them all
         run_id, started_at = self.record.begin(0)
         sweep = {"runId": run_id, "startedAt": started_at, "cancelled": False, "launched": False,
                  "outstanding": 0, "completed": 0, "total": 0}
@@ -555,6 +563,7 @@ class Updates:
             return holder["base"]
 
         def on_start() -> None:
+            holder["asked"] = time.monotonic()
             self.record.emit(run_id, {"kind": "running", "row": {**base(), "state": "running"},
                                       "completed": sweep["completed"], "total": sweep["total"]})
 
@@ -567,6 +576,7 @@ class Updates:
                                           # Fresh site fields for the library grid; not part of the row.
                                           "updatedMeta": r.get("updatedMeta") or None,
                                           "completed": sweep["completed"], "total": sweep["total"]})
+                self._recheck_if_passed(entry["folderPath"], r, holder.get("asked", 0))
             sweep["outstanding"] -= 1
             if sweep["outstanding"] == 0:
                 self._sweep_closed(sweep)
@@ -592,7 +602,67 @@ class Updates:
             return {"ok": False}
         sweep["cancelled"] = True
         self.engine.cancel_owner(SWEEP_OWNER)  # queued ops end unreported; running ones report "aborted"
+        self.engine.cancel_owner(RECHECK_OWNER)
         return {"ok": True}
+
+    # ── the user passed a site's check (checks.py) ──
+    def check_passed(self, host: str) -> None:
+        """Read the last sweep's rows again that this host's check kept from being read."""
+        def job() -> None:
+            self._passed[host] = time.monotonic()
+            for row in list(self.record.run["rows"].values()) if self.record.run else []:
+                if checks.host_of(U.check_page(row)) == host:
+                    self._recheck(row["folderPath"])
+        self.post(job)
+
+    def _recheck_if_passed(self, folder: str, r: dict, asked: float) -> None:
+        """A blocked answer to what was asked before the user passed that check is no
+        answer. The next one is asked after it, so this cannot go round."""
+        if self._passed.get(checks.host_of(U.check_page(r)), 0) > asked:
+            self._recheck(folder)
+
+    def _recheck(self, folder: str) -> None:
+        """Check one blocked row again, outside the sweep's counters. The row stays what
+        it is, with `recheck` ("queued" | "running") beside it, until there is an answer:
+        a cancel or a core restart then has nothing to put back."""
+        run_id = self.record.run_id()
+        row = self.record.row_for(run_id, folder)
+        if row is None or not U.check_page(row) or row.get("recheck"):
+            return
+        asked = 0.0
+
+        def mark(state: Optional[str]) -> None:
+            def fn(now: dict) -> Optional[dict]:
+                if not U.check_page(now):
+                    return None  # dismissed meanwhile
+                rest = {k: v for k, v in now.items() if k != "recheck"}
+                return {**rest, "recheck": state} if state else rest
+            if self.record.run_id() == run_id:
+                self.record.patch([folder], fn)
+
+        def on_start() -> None:
+            nonlocal asked
+            asked = time.monotonic()
+            mark("running")
+
+        def on_result(r: Optional[dict]) -> None:
+            now = self.record.row_for(run_id, folder)
+            if now is None or not U.check_page(now):
+                return  # a newer sweep, or dismissed
+            if r is None or r.get("error") == "aborted":
+                return mark(None)
+            if check.units is not None:
+                self._novel_units[folder] = check.units
+            base = {k: now[k] for k in ("folderPath", "title", "cover", "site", "enqueuedAt", "memberFolders") if k in now}
+            self.record.emit(run_id, {"kind": "completed", "row": U.result_row(base, r),
+                                      "updatedMeta": r.get("updatedMeta") or None})
+            self._recheck_if_passed(folder, r, asked)
+
+        check = _Check(self, folder, lane="sweep", owner=RECHECK_OWNER, peers=row.get("memberFolders"),
+                       cancelled=lambda: self.record.run_id() != run_id,
+                       on_start=on_start, on_result=on_result)
+        mark("queued")
+        check.start()
 
     def _resolve_rows(self, p: dict) -> dict:
         folders = p.get("folderPaths")

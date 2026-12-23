@@ -143,7 +143,7 @@ class WeebCentralSiteHandler(BaseSiteHandler):
         hand so that impit stayed ahead of the window-opening solver on desktop
         while the Android WebView — the only rung that exists there — went
         first. All of that is now expressed once, inside rescue_cf_html, whose
-        tiers are impit → embedder WebView → zendriver, where anything that asks
+        tiers are impit → embedder WebView → cf_pass, where anything that asks
         a person is gated on an opt-in permission. A per-file copy of that policy is exactly how
         sites/manhwaread.py and sites/madara.py drifted apart.
 
@@ -182,7 +182,7 @@ class WeebCentralSiteHandler(BaseSiteHandler):
             errors.append(f"cloudscraper: {exc}")
 
         # ONE rung now, not three. rescue_cf_html owns the tier order itself
-        # (impit -> embedder WebView -> zendriver, with whatever asks a
+        # (impit -> embedder WebView -> cf_pass, with whatever asks a
         # person gated on interactive_solve_allowed()), so the hand-rolled
         # ladder that used to live here — including the embedder_only= dance
         # that existed purely to keep impit ahead of a window-opening solver on

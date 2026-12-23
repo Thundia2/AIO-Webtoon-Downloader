@@ -35,7 +35,7 @@ const { EngineHost } = require("./core/engine-host");
 // Device Sync's find-sources searches go through the core (aio_core/search.py).
 const { CoreSearcher } = require("./core/core-searcher");
 const { libraryHostMethods } = require("./core/library-host");
-const { CORE_EVENT_CHANNELS, COVER_REFERERS } = require("./core/contract.gen");
+const { CORE_EVENT_CHANNELS, COVER_HEADERS } = require("./core/contract.gen");
 const { CoreMirror } = require("./core/mirror");
 const { registerCoreRouter } = require("./core/router");
 const { bootstrapSpawnSettings, filterVolatilePaths } = require("./core/host-settings");
@@ -1131,10 +1131,10 @@ app.whenReady().then(async () => {
   });
 
   // ── Covers only their own site's pages can show ──
-  // Send the site's Referer, and drop the response header that makes Chromium
-  // refuse the image. The table is the contract's (COVER_REFERERS), shared with
+  // Send the headers the host wants, and drop the response header that makes Chromium
+  // refuse the image. The table is the contract's (COVER_HEADERS), shared with
   // Android's UiPage.
-  const coverFilter = { urls: COVER_REFERERS.map(([suffix]) => `*://*.${suffix}/*`) };
+  const coverFilter = { urls: COVER_HEADERS.map(([suffix]) => `*://*.${suffix}/*`) };
   session.defaultSession.webRequest.onHeadersReceived(coverFilter, (details, callback) => {
     if (details.resourceType !== "image") return callback({});
     const responseHeaders = Object.fromEntries(
@@ -1147,8 +1147,8 @@ app.whenReady().then(async () => {
     (details, callback) => {
       let host = "";
       try { host = new URL(details.url).hostname; } catch { /* not a URL: no header */ }
-      const hit = COVER_REFERERS.find(([suffix]) => host.endsWith(`.${suffix}`));
-      if (hit) details.requestHeaders["Referer"] = hit[1];
+      const hit = COVER_HEADERS.find(([suffix]) => host.endsWith(`.${suffix}`));
+      if (hit && details.resourceType === "image") Object.assign(details.requestHeaders, hit[1]);
       callback({ cancel: false, requestHeaders: details.requestHeaders });
     }
   );

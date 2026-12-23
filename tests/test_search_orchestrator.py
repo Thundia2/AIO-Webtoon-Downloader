@@ -334,7 +334,8 @@ def test_busy_site_is_a_notice_not_a_failure(tmp_path):
 
 
 @pytest.mark.parametrize("raises", [False, True])
-def test_a_site_behind_a_check_is_a_notice_not_a_failure(tmp_path, raises):
+@pytest.mark.parametrize("kind", ["needs_check", "rate_limited", "refused"])
+def test_a_site_that_could_not_be_read_is_named_with_its_reason(tmp_path, raises, kind):
     """Whether the handler raises or swallows the refusal into no hits."""
     from sites import cf_state
     from sites.base import BaseSiteHandler
@@ -344,7 +345,7 @@ def test_a_site_behind_a_check_is_a_notice_not_a_failure(tmp_path, raises):
         domains = ("checked.example",)
 
         def search(self, *a, **kw):
-            cf_state.note_check("https://checked.example/")
+            cf_state.note("https://checked.example/", kind)
             if raises:
                 raise RuntimeError("403")
             return []
@@ -365,7 +366,7 @@ def test_a_site_behind_a_check_is_a_notice_not_a_failure(tmp_path, raises):
                            probe_failure_cache=cache, diagnostics=diagnostics)
     finally:
         cf_state.reset()
-    assert [(h["site"], h["status"]) for h in diagnostics["site_health"]] == [("checkedsite", "needs_check")]
+    assert [(h["site"], h["status"]) for h in diagnostics["site_health"]] == [("checkedsite", kind)]
     assert diagnostics["tested_sites"] == ["emptysite"]
     assert cache.is_blocked("checked.example") is False
 
@@ -650,3 +651,52 @@ def test_primary_alt_names_reads_the_handler_context():
     assert _primary_alt_names(SimpleNamespace(comic={})) == []
     assert _primary_alt_names(SimpleNamespace(comic=None)) == []
     assert _primary_alt_names(object()) == []
+
+
+# ---- The quality slider decides who is sampled (aio_search_cli.quality_floor) ----
+
+@pytest.mark.parametrize("floor, sampled", [
+    (None, {"high"}),                # default 0.65
+    ("0.6", {"high", "listed"}),     # what the slider sends at 0.60; a site at exactly the floor is in
+    ("0.3", {"high", "listed", "extra"}),
+    ("0.95", set()),                 # a raised floor also stops sampling
+])
+def test_the_quality_floor_decides_which_sites_are_sampled(monkeypatch, floor, sampled):
+    import argparse
+    import aio_search_cli
+    from sites import search_orchestrator as so
+
+    class Site:
+        def __init__(self, name):
+            self.name, self.domains = name, (name + ".test",)
+
+        def search(self, *a, **kw):
+            return [_hit(self.name, "Series", f"https://{self.name}.test/s")]
+
+    seeds = {"high": 0.9, "listed": 0.6, "extra": 0.5}
+    handlers = {n: Site(n) for n in seeds}
+    monkeypatch.setattr("sites.iter_search_capable_handlers", lambda: list(handlers.values()))
+    monkeypatch.setattr("sites.get_handler_by_name", handlers.get)
+    monkeypatch.setattr(so, "_load_quality_seed", lambda: seeds)
+    seen = set()
+
+    def phase(scope, **kw):
+        seen.update(s.site for c in scope for s in c.sources
+                    if so._probe_eligible(s, kw["skip_probe_sites"], kw["min_seed"]))
+    monkeypatch.setattr(so, "_run_match_phase", phase)
+    p = argparse.ArgumentParser()
+    p.add_argument("--multi-source-quality-min", type=float, default=0.65)
+    args = p.parse_args(["--multi-source-quality-min", floor] if floor else [])
+    so.search_all("Series", MagicMock(return_value=None), MagicMock(), img_quality_cache=MagicMock(),
+                  probe_min_seed=aio_search_cli.quality_floor(args))
+    assert seen == sampled
+
+
+def test_both_searches_pass_the_users_floor(monkeypatch):
+    """run_search_mode and the direct-URL --multi-source search; the match phase gets it whole."""
+    import ast
+    import inspect
+    import aio_search_cli
+    calls = [n for n in ast.walk(ast.parse(inspect.getsource(aio_search_cli)))
+             if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "search_all"]
+    assert calls and all("probe_min_seed" in {k.arg for k in c.keywords} for c in calls)

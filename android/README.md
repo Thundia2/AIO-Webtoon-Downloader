@@ -217,7 +217,7 @@ Not installed:
 | curl_cffi | Images for MangaFire and LINE Webtoon use the slower path |
 | impit | Cloudflare checks go to the hidden page instead |
 | pyvips | WebP pages are encoded by Pillow, slower |
-| patchright, zendriver | The WebView replaces them, except for comix, which does not work |
+| patchright | The WebView replaces it, except for comix, which does not work |
 | pywidevine | kagane does not work |
 | pillow-jxl-plugin, an AVIF writer | No Modernize; Settings hides it |
 | fastapi, uvicorn | No REST server |

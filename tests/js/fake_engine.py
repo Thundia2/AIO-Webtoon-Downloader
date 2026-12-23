@@ -14,7 +14,9 @@ Engine operations (electron/core/engine-host.js; no --events-jsonl):
   --comix-login         stderr lines, then waits until killed
   --search <query>      stderr lines (ANSI + Playwright noise), then the --search-json
                         result (3 candidates, a down site, its argv); "hang" / "slow" /
-                        "fail" in the query: until killed / 4 s / exit 3
+                        "fail" in the query: until killed / 4 s / exit 3; with
+                        --search-stream the result is a record, then one with nothing
+                        waiting (aio_search_cli.py _finish_with_checks)
   --list-chapters fake://list/<n>[/<seconds>]   waits, then a log line and the
                         listing JSON with chapters 1..n (and volumes 1..2 with
                         --with-volumes / --download-volumes), exit 0
@@ -63,11 +65,17 @@ if "--search" in sys.argv:
         print("[!] Error: fake failure", file=sys.stderr, flush=True)
         sys.exit(3)
     print("[*] --auto-pick selected fakesite", file=sys.stderr, flush=True)
-    print(json.dumps({"candidates": [{"canonical_title": f"{q} {i}", "sources": [
+    result = json.dumps({"candidates": [{"canonical_title": f"{q} {i}", "sources": [
         {"site": "fakesite", "url": f"https://fake.example/{i}", "title": f"{q} {i}", "actual_chapter_count": 3}]}
         for i in range(3)],
         "site_health": [{"site": "deadsite", "status": "down", "reason": "timeout"}],
-        "tested_sites": ["fakesite", "deadsite"], "argv": sys.argv[1:]}), flush=True)
+        "tested_sites": ["fakesite", "deadsite"], "argv": sys.argv[1:]})
+    if "--search-stream" in sys.argv:
+        print('\x1e{"waiting": [{"site": "checked", "label": "Checked", "state": "passing"}], "results": ' + result + "}", flush=True)
+        print('\x1e{"waiting": []}', flush=True)
+        print("\x1enot a record", flush=True)
+    else:
+        print(result, flush=True)
     sys.exit(0)
 if "--comix-login" in sys.argv:
     print("fake login: waiting for the sign-in", file=sys.stderr, flush=True)

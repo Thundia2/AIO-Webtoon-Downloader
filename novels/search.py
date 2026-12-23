@@ -13,7 +13,7 @@ The steps of search(): ask all sites, under one deadline; _arrange (fit, cap per
 rows, the order inside a row); _probe (read a few chapters of the best rows and see
 whether their words are all there), in a budget of its own.
 
-Read by aio_search_cli.py (_search_novels, _novel_link). Result rows: components/novels/NovelResults.jsx
+Read by aio_search_cli.py (_NovelSearch, _novel_link). Result rows: components/novels/NovelResults.jsx
 and lib/novel.js (novelRows, probeNote, hitNotes: story, fit, suggested, why, lacks, probe) via
 aio_core/search.py, as `novels` (flat, in display order) and `novel_errors` beside the
 comics' `candidates`.
@@ -24,9 +24,10 @@ import re
 import sys
 import threading
 import time
+from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from difflib import SequenceMatcher
-from typing import Any, Dict, FrozenSet, List, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
 
 from novels.sources import LIGHT, UNKNOWN, VOLUMES, BadBody, Check, Empty, Gone, Locked, Net, Page, Source, best_edition, status_word
 from novels.sources.registry import BY_NAME, label
@@ -84,21 +85,30 @@ class Hit:
 
 def error(site: str, e: Exception) -> dict:
     """A site that gave no answer: {"site", "label", "kind", "message"}. The kinds differ
-    in what a person can do (SearchTab.jsx NOVEL_ERRORS): "slow" try again, "check" pass
-    the Cloudflare check, "blocked" nothing, "changed" wait for a new version.
+    in what a person can do (SearchTab.jsx NOVEL_ERRORS): "slow" try again, "rate_limited"
+    try again later, "check" pass the Cloudflare check, "blocked" nothing, "changed" wait
+    for a new version.
     aio_search_cli.py _novel_link adds "unsupported": a site this version knows but cannot
     read yet."""
     status = getattr(e, "status", None)
     if status is None:
         status = getattr(getattr(e, "response", None), "status_code", None)
     kind = ("check" if isinstance(e, Check) else "changed" if status is None else "blocked" if status in (401, 403, 451) else
-            "slow" if status in (0, 408, 429) or status >= 500 else "changed")
+            "rate_limited" if status == 429 else "slow" if status in (0, 408) or status >= 500 else "changed")
     return {"site": site, "label": label(site), "kind": kind, "message": f"{type(e).__name__}: {e}"}
 
 
-def search(query: str, sources: List[Tuple[Source, Net]], timeout: float) -> Tuple[List[dict], List[dict]]:
+def search(query: str, sources: List[Tuple[Source, Net]], timeout: float,
+           kept: Optional[Dict[str, List[Hit]]] = None,
+           on_check: Optional[Callable[[Source], None]] = None) -> Tuple[List[dict], List[dict]]:
     """(hits in display order, errors of the sites without an answer), after `timeout`
-    and PROBE_SECONDS at the latest, however many sites hang. Never raises for a site."""
+    and PROBE_SECONDS at the latest, however many sites hang. Never raises for a site.
+
+    `kept`: site -> its hits, filled with what the sites answer; a site already in it is
+    not asked again. For a second call once a site got past its browser check
+    (aio_search_cli.py _NovelSearch). `on_check`: called at once, on that site's
+    thread, for a site that shows one."""
+    kept = {} if kept is None else kept
     answers: Dict[str, Any] = {}  # site -> its hits, or what it raised
 
     def ask(source: Source, net: Net) -> None:
@@ -106,7 +116,9 @@ def search(query: str, sources: List[Tuple[Source, Net]], timeout: float) -> Tup
             answers[source.site] = source.search(query, net)
         except Exception as e:  # a changed answer raises whatever it likes
             answers[source.site] = e
-    threads = [threading.Thread(target=ask, args=x, daemon=True) for x in sources]
+            if on_check is not None and isinstance(e, Check):
+                on_check(source)
+    threads = [threading.Thread(target=ask, args=x, daemon=True) for x in sources if x[0].site not in kept]
     for t in threads:
         t.start()
     end = time.monotonic() + timeout
@@ -116,13 +128,14 @@ def search(query: str, sources: List[Tuple[Source, Net]], timeout: float) -> Tup
     found: List[Tuple[Source, List[Hit]]] = []
     errors: List[dict] = []
     for source, _net in sources:
-        answer = got.get(source.site, TimeoutError())
+        answer = kept.get(source.site) if source.site in kept else got.get(source.site, TimeoutError())
         if isinstance(answer, TimeoutError):
             errors.append({**error(source.site, answer), "kind": "slow", "message": f"no answer in {timeout:.0f} seconds"})
         elif isinstance(answer, Exception):
             errors.append(error(source.site, answer))
         else:
-            found.append((source, answer))
+            kept[source.site] = answer
+            found.append((source, deepcopy(answer)))  # _arrange writes into the hits
     for e in errors:
         print(f"[!] {e['site']}: novels could not be searched: {e['message']}", file=sys.stderr)
     hits = _arrange(query, found)

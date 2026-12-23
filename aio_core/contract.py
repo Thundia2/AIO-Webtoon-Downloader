@@ -248,12 +248,21 @@ RENDERER_METHODS: tuple[RendererMethod, ...] = (
         "one (its process is killed). The core merges settings.collapseSplits / disabledSites under "
         "opts and applies the Resource Limits network cap. Progress, the result and the per-site health "
         "arrive on onSearchProgress.")),
-    _c("cancelSearch", "core.search.cancel", doc="{ok, wasRunning}; the search then ends \"cancelled\"."),
+    _c("cancelSearch", "core.search.cancel", doc="{ok, wasRunning}; the search then ends \"cancelled\", or keeps its results if they are "
+       "there and only stops passing checks."),
     _c("getSearchState", "core.search.state", doc=(
-        "The search session: {seq, search:{searchId, status, query, opts, results, error, startedAt, "
+        "The search session: {seq, search:{searchId, status, query, opts, results, error, waiting, startedAt, "
         "endedAt?, interrupted?}, logs:[{searchId, line, level, ts}], siteHealth}. Survives a renderer "
         "reload and a core restart (hooks/useSearch.js adopts it).")),
     _c("clearSearchLogs", "core.search.clearLogs", doc="Empty the session's log feed."),
+    # ── "Pass the check" (aio_core/checks.py) ──
+    _c("passChecks", "core.checks.pass", ["pages"], doc=(
+        "Open a browser window with a tab per page (Android: the app's check window, one after another) "
+        "for the user to pass the sites' browser checks. {ok, opened}. How each ends arrives on "
+        "onChecksProgress; the passes are saved for every later search, update check and download.")),
+    _c("cancelChecks", "core.checks.cancel", ["pages"], doc="Close the windows these pages are in; no pages: all."),
+    _c("getChecksState", "core.checks.state", doc=(
+        "{epoch, seq, sites:[{host, page, state: waiting | open | passed | failed, why, at}]} of this core process.")),
     # ── comix.to sign-in ──
     # Desktop only: the sign-in needs the downloader's own visible browser (plan §16.3).
     _c("comixLogin", "core.comix.login", long=True, platforms=DESKTOP, doc=(
@@ -362,14 +371,18 @@ RENDERER_EVENTS: tuple[RendererEvent, ...] = (
        platforms=DESKTOP),
     _e("onSearchProgress", "search-progress",
        "Search session events, each with seq: started {searchId, query, opts, startedAt} / lines "
-       "{searchId, lines:[{line, level, ts}]} / done {searchId, status, results, error, siteHealth} / "
+       "{searchId, lines:[{line, level, ts}]} / done {searchId, status, results, error, siteHealth, waiting}, "
+       "again whenever the results grow / waiting {searchId, waiting}: the sites still being got past a check, "
+       "[{site, label, state}] / "
        "logsCleared / snapshot {snapshot} (a restored session after a core restart)."),
+    _e("onChecksProgress", "checks-progress",
+       "getChecksState's answer, whole, after every change (hooks/useChecks.js)."),
     _e("onThumbnailReady", "library-thumb-ready",
        "{folderPath, thumbPath}: a cover the core cached after scanLibrary answered (web cover "
        "or PDF page 1)."),
     _e("onUpdateCheckProgress", "update-check-progress",
        "Sweep events tagged by kind (queued/running/completed/done; updated = a row patched by a "
-       "cross-out or queue/dismiss; snapshot = a restored record), each with runId; `row` is the "
+       "cross-out, queue/dismiss or a re-check after a passed check; snapshot = a restored record), each with runId; `row` is the "
        "fully derived panel row the core builds (stored verbatim by useUpdateCheck.js)."),
     _e("onAppUpdateStatus", "app-update-status"),
     _e("onCoreState", "aio:core-state",
@@ -452,8 +465,14 @@ CORE_METHODS: tuple[CoreMethod, ...] = (
     CoreMethod("core.search.find", ("opId", "query"),
                "Device Sync's search (find-sources' options, its own lane); answered on search.found."),
     CoreMethod("core.search.cancelFind", (), "Cancel Device Sync's searches (queued and running)."),
+    CoreMethod("core.checks.pass", ("pages",), "Open the window in which the user passes checks (aio_core/checks.py)."),
+    CoreMethod("core.checks.cancel", ("pages",), "Close the windows these pages are in, or all."),
+    CoreMethod("core.checks.state", (), "How each site's check stands."),
     CoreMethod("core.engine.lines", ("opId", "lines"),
                "Notification from the host: filtered stderr lines [{line, level}] of a streaming op."),
+    CoreMethod("core.engine.record", ("opId", "record"),
+               "Notification from the host: one record a streaming op printed (\\x1e + JSON on stdout), left out of "
+               "its reply's stdout. A search prints its results so (aio_core/search.py _record)."),
     CoreMethod("core.sites.capabilities", ("opId",), "Long: site handler capabilities."),
     CoreMethod("core.novel.preview", ("url", "folderPath", "edition", "acceptShorter", "opId"), "Long: a novel's chapter list (ops.py)."),
     CoreMethod("core.novel.cancelPreview", (), "End the running preview."),
@@ -484,6 +503,8 @@ CORE_EVENTS: tuple[CoreEvent, ...] = (
               "isCheckAllRunning, grep coreSweepRunning)."),
     CoreEvent("search.progress", "A search session event {kind, seq, …} → search-progress.",
               channel="search-progress"),
+    CoreEvent("checks.progress", "{epoch, seq, sites}: the whole state of core.checks.state → checks-progress.",
+              channel="checks-progress"),
     CoreEvent("search.found", "{opId, ok, result?, multiSource?, cancelled?, error?}: a core.search.find "
               "finished (host-only: electron/core/core-searcher.js)."),
     CoreEvent("library.thumb", "{folderPath, thumbPath}: a cover the core cached after a scan → "
@@ -502,7 +523,7 @@ HOST_METHODS: tuple[HostMethod, ...] = (
     HostMethod("host.engine.exec", ("opId", "kind", "owner", "script", "argv", "stdin", "timeoutMs", "stream"),
                "Run one engine op (electron/core/engine-host.js) and reply when it ENDS: {exitCode, "
                "signal, timedOut, cancelled, spawnError, stdout, stderrTail}. Streamed lines arrive "
-               "first as core.engine.lines. Refused while quitting.", served_by="executor"),
+               "first as core.engine.lines, records as core.engine.record. Refused while quitting.", served_by="executor"),
     HostMethod("host.engine.cancel", ("opId",), "Kill one op's process tree; its exec reply follows.",
                served_by="executor"),
     HostMethod("host.collate", ("groups",),
@@ -569,17 +590,23 @@ ANDROID_LOCALFILE_PATH = "/localfile/"
 # The WebMessageListener's JS object name (addWebMessageListener).
 ANDROID_BRIDGE_OBJECT = "aioBridge"
 
-# Remote cover hosts whose images only their own site's pages can show: host suffix
-# (subdomains only, as Electron's `*://*.<suffix>/*` filter matches) → the Referer to
-# send. All refuse the request without it (hotlink protection); atsu.moe also answers
-# with `Cross-Origin-Resource-Policy: same-site`, which makes the BROWSER drop the
-# image, so it needs both halves (either alone stays blank, measured in Electron).
+# Remote cover hosts that refuse the app window's own request: host suffix (subdomains
+# only, as Electron's `*://*.<suffix>/*` filter matches) → the headers to send instead.
+# Most want their own site's Referer (hotlink protection). MangaDex gives a browser
+# User-Agent a "Browser verification" page and wants a client to name itself, as
+# sites/mangadex.py configure_session does for its API. atsu.moe refuses an image the
+# browser labels cross-site (Sec-Fetch-Site), and answers with
+# `Cross-Origin-Resource-Policy: same-site`, which makes the BROWSER drop the image, so
+# the answer's header has to go too (either alone stays blank, measured in Electron).
 # Desktop: main.js onBeforeSendHeaders + onHeadersReceived; Android: UiPage's
 # shouldInterceptRequest fetches those covers itself (CoverFetch.kt), without that header.
-COVER_REFERERS: tuple[tuple[str, str], ...] = (
-    ("pstatic.net", "https://www.webtoons.com/"),
-    ("webtoons.com", "https://www.webtoons.com/"),
-    ("atsu.moe", "https://atsu.moe/"),
+COVER_HEADERS: tuple[tuple[str, dict[str, str]], ...] = (
+    ("pstatic.net", {"Referer": "https://www.webtoons.com/"}),
+    ("webtoons.com", {"Referer": "https://www.webtoons.com/"}),
+    ("atsu.moe", {"Referer": "https://atsu.moe/", "Sec-Fetch-Site": "same-site"}),
+    ("2xstorage.com", {"Referer": "https://www.mangabats.com/"}),  # manganato and its mirrors
+    ("readdetectiveconan.com", {"Referer": "https://mangapill.com/"}),
+    ("mangadex.org", {"User-Agent": "AIO-Webtoon-Downloader/1.0"}),
 )
 
 # Channels the generated preload allows beyond the renderer members above.
@@ -612,7 +639,7 @@ def to_json() -> dict[str, Any]:
         "adapterEventChannels": list(ADAPTER_EVENT_CHANNELS),
         "adapterMembers": list(ADAPTER_MEMBERS),
         "capabilities": CAPABILITIES,
-        "coverReferers": [list(x) for x in COVER_REFERERS],
+        "coverHeaders": [list(x) for x in COVER_HEADERS],
         "android": {"assetHost": ANDROID_ASSET_HOST, "uiPath": ANDROID_UI_PATH,
                     "localfilePath": ANDROID_LOCALFILE_PATH, "bridgeObject": ANDROID_BRIDGE_OBJECT},
     }

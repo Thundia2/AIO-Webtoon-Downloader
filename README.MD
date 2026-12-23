@@ -106,7 +106,6 @@ The most versatile, feature-rich & customizable tool to download webtoons (manhw
   - requests
   - fastapi / uvicorn — REST API server
   - impit — Chrome/Firefox TLS impersonation for bot-protected sites (handles zstd/brotli)
-  - zendriver — Cloudflare Managed Challenge solver for CF-protected sites
   - patchright — Playwright-compatible browser automation for MangaFire VRF generation and site probes (`python -m patchright install chromium` after pip install)
   - rapidfuzz — cross-site title matching
   - pywidevine / cryptography — Kagane DRM support
@@ -198,8 +197,8 @@ For all supported sites, check [docs/SUPPORTED_SITES.MD](docs/SUPPORTED_SITES.MD
 | [galaxymanga.io](https://galaxymanga.io) | | recent check 05.20.26 ✅ |
 | [kagane.org](https://kagane.org) | DRM-protected, requires Widevine `.wvd` file. See [docs/Widevine.md](docs/Widevine.md) | updated API (v2) 03.08.26 ⚠️ |
 | [kappabeast.com](https://kappabeast.com) | Dedicated Strapi API handler; CF-protected when needed | recent check 05.20.26 ✅ |
-| [kingofshojo.com](https://kingofshojo.com) | CF-protected; solved via zendriver with cached session reuse | recent check 05.20.26 ✅ |
-| [likemanga.ink](https://likemanga.ink) / [likemanga.in](https://likemanga.in) | CF-protected; solved via zendriver where needed | `.ink` chapter filter broken; `.in` recent check 11.26.25 ⚠️ |
+| [kingofshojo.com](https://kingofshojo.com) | CF-protected; passed in a hidden browser, the pass is saved and reused | recent check 05.20.26 ✅ |
+| [likemanga.ink](https://likemanga.ink) / [likemanga.in](https://likemanga.in) | CF-protected; passed in a hidden browser where needed | `.ink` chapter filter broken; `.in` recent check 11.26.25 ⚠️ |
 | [mangabuddy.com](https://mangabuddy.com) | Platform went down May 2026 | offline/deprecated ⚠️ |
 | [**mangadex.org**](https://mangadex.org) | Supports scanlation group selection and official-publisher detection | recent check 05.20.26 ✅ |
 | [**mangafire.to**](https://mangafire.to) | Supports multiple languages; Patchright VRF bridge; async image path | recent check 05.20.26 ✅ |
@@ -215,7 +214,7 @@ For all supported sites, check [docs/SUPPORTED_SITES.MD](docs/SUPPORTED_SITES.MD
 | [utoon.net](https://utoon.net) | | recent check 05.20.26 ✅ |
 | [violetscans.org](https://violetscans.org) | | recent check 05.20.26 ✅ |
 | [**weebcentral.com**](https://weebcentral.com) | Supports scanlation group selection; impit fallback for zstd | recent check 05.20.26 ✅ |
-| [webtoon.xyz](https://www.webtoon.xyz) | CF-protected; solved via zendriver | recent check 05.20.26 ✅ |
+| [webtoon.xyz](https://www.webtoon.xyz) | CF-protected; passed in a hidden browser | recent check 05.20.26 ✅ |
 | [zeroscann.com](https://zeroscann.com) | Migrated from zscans.com REST API to HTML scraping; intermittent 525 upstream errors | recent check 05.20.26 ⚠️ |
 | ~~bato.to / mangapark~~ | Shut down permanently | ⛓️‍💥 removed |
 
@@ -328,7 +327,7 @@ Useful multi-source flags:
 | Flag | Default | Purpose |
 | ---- | ------- | ------- |
 | `--multi-source` | `False` | Enable cross-site fallback |
-| `--multi-source-quality-min FLOAT` | `0.65` | Minimum source-quality seed/probe score for fallback candidates |
+| `--multi-source-quality-min FLOAT` | `0.65` | Minimum built-in site rating for a search to sample and rate a site's pages, and for an unmeasured site to be a fallback |
 | `--no-collapse-splits` | `False` | Keep decimal split chapters counted separately in diagnostics |
 | `--multi-source-prefetched FILE` | _none_ | Reuse alternatives already discovered by the UI/search layer |
 
@@ -374,7 +373,7 @@ Installer builds use `npm run dist:win`, `npm run dist:mac`, or `npm run dist:li
 | `--search-min-match FLOAT`    | Drop search hits below this fuzzy title-match score (`0.0`–`1.0`).                                                                                                                                                           | `0.55`      |
 | `--search-json`               | Force JSON candidate output even with `--auto-pick`.                                                                                                                                                                         | `False`     |
 | `--multi-source`              | Enable cross-site alternative chapter fallback.                                                                                                                                                                              | `False`     |
-| `--multi-source-quality-min FLOAT` | Minimum source-quality score for multi-source alternatives.                                                                                                                                                              | `0.65`      |
+| `--multi-source-quality-min FLOAT` | Minimum built-in site rating to be sampled and rated by a search, or used unmeasured as an alternative.                                                                                                                                                              | `0.65`      |
 | `--seeded-only`               | Restrict search and direct-URL alternative discovery to handlers listed in `sites/quality_seed.json`.                                                                                                                        | `False`     |
 | `--multi-source-prefetched PATH` | Use pre-discovered alternative sources from JSON, usually from the Electron Search tab.                                                                                                                                   | _none_      |
 | `--save-params`               | Save download parameters to the series output folder for future `--update-all` runs.                                                                                                                                         | `False`     |
@@ -731,7 +730,6 @@ This project stands on the shoulders of many wonderful open-source tools and lib
 - **pypdf** ([py-pdf/pypdf](https://github.com/py-pdf/pypdf)) – PDF generation and manipulation
 - **FastAPI** ([fastapi/fastapi](https://github.com/fastapi/fastapi)) – REST API backend
 - **impit** – Chrome/Firefox TLS fingerprint impersonation; handles zstd/brotli compression without launching a browser
-- **zendriver** – CDP-based Chrome automation with built-in Cloudflare challenge solving
 - **Patchright / Playwright** ([microsoft/playwright-python](https://github.com/microsoft/playwright-python)) – Browser automation for MangaFire VRF generation and site probes
 - **rapidfuzz** ([rapidfuzz/RapidFuzz](https://github.com/rapidfuzz/RapidFuzz)) – Fast fuzzy matching for cross-site search
 - **curl_cffi** ([lexiforest/curl_cffi](https://github.com/lexiforest/curl_cffi)) – HTTP/2 + browser-like TLS fingerprints for fast image paths

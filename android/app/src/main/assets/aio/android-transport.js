@@ -46,6 +46,7 @@
     "aio:op-done",
     "aio:resync",
     "app-update-status",
+    "checks-progress",
     "download-complete",
     "download-log",
     "download-progress",

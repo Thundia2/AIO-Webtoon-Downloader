@@ -120,6 +120,7 @@ class EngineOps:
     def methods(self) -> dict[str, Callable[[dict], Any]]:
         return {
             "core.engine.lines": self._lines,
+            "core.engine.record": self._record,
             "core.sites.capabilities": self._caps_start,
             "core.comix.login": self._login_start,
             "core.novel.preview": self._preview_start,
@@ -130,6 +131,9 @@ class EngineOps:
 
     def _lines(self, p: dict) -> None:
         self._engine.lines(p)
+
+    def _record(self, p: dict) -> None:
+        self._engine.record(p)
 
     # ── site capabilities ──
     def _caps_start(self, p: dict) -> dict:

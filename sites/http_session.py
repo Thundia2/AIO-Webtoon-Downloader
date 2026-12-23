@@ -12,7 +12,9 @@ which runs AFTER this, so a handler that pins its own UA (mangadex, comix,
 anything syncing a cached Cloudflare solve via crawlee_utils) still wins.
 
 Depends on: sites/browser_identity.py for FALLBACK_UA, the project's maintained
-modern Chrome UA; sites/cf_state.py, which notes the Cloudflare checks this session meets. cloudscraper is optional.
+modern Chrome UA; sites/cf_state.py, which notes the Cloudflare checks this session meets;
+sites/cf_pass.py, which loads saved check passes into it and re-sends a checked
+request with a pass (its UA cache also decides SESSION_USER_AGENT). cloudscraper is optional.
 
 WHY THE UA IS PINNED instead of left to cloudscraper (measured 2026-10-31):
 cloudscraper 1.2.71 picks a RANDOM User-Agent per session from a bundled list
@@ -42,6 +44,7 @@ from typing import Any
 
 import requests
 
+from sites import cf_pass
 from sites.browser_identity import FALLBACK_UA
 from sites.cf_state import watch_session
 
@@ -50,10 +53,12 @@ try:
 except Exception:  # pragma: no cover - optional dependency
     cloudscraper = None  # type: ignore
 
-# The UA every shared session starts with. An alias rather than a second
-# constant so a FALLBACK_UA refresh (kept in step with Patchright's Chromium)
-# moves the HTTP sessions with it.
-SESSION_USER_AGENT = FALLBACK_UA
+# The UA every shared session starts with: the one the check-pass browser
+# presents (sites/cf_pass.py caches it once it has run), so a pass it earns works
+# in this session as plain cookies; FALLBACK_UA until then. The two are equal
+# today (measured 2026-12-23); reading the cache keeps them equal after the
+# bundled Chromium moves on.
+SESSION_USER_AGENT = cf_pass.stable_user_agent() or FALLBACK_UA
 
 # Current Chrome's top-level document Accept, the partner of the UA above.
 SESSION_ACCEPT = (
@@ -83,4 +88,7 @@ def create_http_session() -> Any:
     session.headers["User-Agent"] = SESSION_USER_AGENT
     session.headers["Accept"] = SESSION_ACCEPT
     watch_session(session)
+    # After watch_session: cf_state's hook records the check, then this one
+    # replaces the answer with a passed one (hooks run in order).
+    cf_pass.watch_session(session)
     return session

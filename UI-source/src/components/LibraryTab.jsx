@@ -32,6 +32,7 @@ import { cn, chapterSpec, getInitials, naturalCompare } from "@/lib/utils";
 import { libraryRecipe } from "@/lib/queueRecipe";
 import { count, isLight, isNovelEntry, localRecipe, novelRecipe, rowsOf } from "@/lib/novel";
 import NovelUpdates from "./novels/NovelUpdates";
+import PassCheck from "./PassCheck";
 import { KOMIKKU_VOLUMES_MESSAGE } from "@/lib/downloadArgs";
 import { useSiteCapabilities, volumesSupportedForSite } from "@/lib/siteCapabilities";
 import UpdatesCenter from "./UpdatesCenter";
@@ -815,7 +816,7 @@ function mergeErrorText(code) {
 // whole run as new. Cross-outs appear once a volume download made it tracked.
 function VolumeUpdateBlock({
   entry, meta, result, browse, komikku, onStartDownload, onSwitchTab,
-  onSetChaptersIgnored, onResultChange, onError,
+  onSetChaptersIgnored, onResultChange, onError, onCheckPassed,
 }) {
   const newVolumes = result?.newVolumes || [];
   const ignoredVolumes = result?.ignoredVolumes || [];
@@ -870,9 +871,12 @@ function VolumeUpdateBlock({
 
   if (result?.volumesError) {
     return (
-      <div className="flex items-center gap-2 text-xs text-destructive">
-        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-        <span>Volumes: {result.volumesError}</span>
+      <div className="space-y-2">
+        <div className="flex items-center gap-2 text-xs text-destructive">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+          <span>Volumes: {result.volumesError}</span>
+        </div>
+        {result.volumesCheckPage && <PassCheck pages={[result.volumesCheckPage]} onPassed={onCheckPassed} />}
       </div>
     );
   }
@@ -978,6 +982,9 @@ function VolumeUpdateBlock({
 function UpdateSection({ entry, onStartDownload, onSwitchTab, settings, onSetChaptersIgnored }) {
   const meta = entry.seriesMeta;
   const [checking, setChecking] = useState(false);
+  // The check that kept the last look from working and that the user can pass, with that
+  // look's options: {page, opts}.
+  const [blocked, setBlocked] = useState(null);
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
   const [manualUrl, setManualUrl] = useState("");
@@ -1012,6 +1019,7 @@ function UpdateSection({ entry, onStartDownload, onSwitchTab, settings, onSetCha
   const handleCheck = async (opts = {}) => {
     setChecking(true);
     setError(null);
+    setBlocked(null);
     setResult(null);
     setVolumeBrowse(!!opts.includeVolumes);
     setCheckSeq((n) => n + 1);
@@ -1022,6 +1030,7 @@ function UpdateSection({ entry, onStartDownload, onSwitchTab, settings, onSetCha
       const res = await window.electronAPI.checkForUpdates(entry.folderPath, opts);
       if (res.error) {
         setError(res.message || res.error);
+        if (res.checkPage) setBlocked({ page: res.checkPage, opts });
       } else {
         setResult(res);
       }
@@ -1202,6 +1211,7 @@ function UpdateSection({ entry, onStartDownload, onSwitchTab, settings, onSetCha
           <span>{error}</span>
         </div>
       )}
+      {error && blocked && <PassCheck pages={[blocked.page]} onPassed={() => handleCheck(blocked.opts)} />}
 
       {result && showVolumes && (
         <VolumeUpdateBlock
@@ -1210,6 +1220,7 @@ function UpdateSection({ entry, onStartDownload, onSwitchTab, settings, onSetCha
           meta={meta}
           result={result}
           browse={volumeBrowse}
+          onCheckPassed={() => handleCheck({ includeVolumes: volumeBrowse })}
           komikku={komikku}
           onStartDownload={onStartDownload}
           onSwitchTab={onSwitchTab}
@@ -1219,7 +1230,13 @@ function UpdateSection({ entry, onStartDownload, onSwitchTab, settings, onSetCha
         />
       )}
 
-      {result && showChapters && (
+      {result?.chaptersError && (
+        <div className="flex items-center gap-2 text-xs text-destructive">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+          <span>{result.chaptersError}</span>
+        </div>
+      )}
+      {result && showChapters && !result.chaptersError && (
         <div className="space-y-2">
           {newChapters.length > 0 ? (
             <div className="rounded-md border border-orange-500/30 bg-orange-500/10 p-3 space-y-2">
@@ -2029,6 +2046,11 @@ export default function LibraryTab({
   // took the listener (and every row it had collected) with it. It lives in
   // hooks/useUpdateCheck.js now; the three callbacks below are all that is
   // left, and they only decide WHEN a scan is allowed to start.
+  // Not "Up to date": nothing is known of these (a browser check, a dead site).
+  const unreadCount = useMemo(
+    () => [...seriesStates.values()].filter((r) => r.state === "error" && r.error !== "aborted").length,
+    [seriesStates]);
+
   const handleOpenPanel = useCallback(() => setUpdatesPanelOpen(true), []);
 
   // Starts a sweep only when there is nothing to show yet — see the toolbar
@@ -2546,11 +2568,15 @@ export default function LibraryTab({
                 ? `Check ${ongoingCount} ongoing series for new chapters`
                 : updatesFoundCount > 0
                 ? `${updatesFoundCount} series have new chapters — click to view`
+                : unreadCount > 0
+                ? `${unreadCount} series could not be checked — click to see why`
                 : "Last check found nothing new — click to view, then Rescan for a fresh check"
             }
           >
             {updatesButtonMode === "scanning" ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : updatesButtonMode === "results" && updatesFoundCount === 0 && unreadCount > 0 ? (
+              <AlertTriangle className="w-3.5 h-3.5 text-warn-fg" />
             ) : updatesButtonMode === "results" && updatesFoundCount === 0 ? (
               <Check className="w-3.5 h-3.5" />
             ) : (
@@ -2562,6 +2588,8 @@ export default function LibraryTab({
               ? "Check All"
               : updatesFoundCount > 0
               ? `Updates ${updatesFoundCount}`
+              : unreadCount > 0
+              ? `${unreadCount} not checked`
               : "Up to date"}
             {updatesButtonMode === "results" && updatesFoundCount > 0 && (
               <span

@@ -822,6 +822,13 @@ class BaseSiteHandler:
     # search_orchestrator.py, _classify_site_health). No handler sets it
     # today (MangaFire's 2026 REST-API rewrite dropped its VRF cost).
     EXPENSIVE_PROBE: bool = False
+    # True on handlers that read the site through a browser of their own, kept
+    # open on a persistent profile (mangafire, comix). A search does not earn
+    # such a site a hidden check pass (its own browser has just failed to clear
+    # the same check), only waits for a person's, and does not start that browser
+    # again for an update unless the site joined in it (search_orchestrator.py,
+    # grep OWN_BROWSER). A new one also needs a line in release_own_browsers there.
+    OWN_BROWSER: bool = False
 
     # Relative cost class of this handler's search() for the search
     # orchestrator's fan-out scheduler. "slow" handlers are enqueued FIRST

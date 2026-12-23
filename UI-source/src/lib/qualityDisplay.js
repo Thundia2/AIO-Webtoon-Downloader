@@ -50,7 +50,7 @@ const BASIS = {
   unmatched: { label: "not compared", title: "None of its pages matched another site's copy of the same page (different chapters, or a different cut)." },
   pending: { label: "not measured", title: "It wasn't measured in this search." },
   unreachable: { label: "unreachable", title: "The site didn't serve pages in this search. It is left out of fallbacks." },
-  seed: { label: "not measured", title: "Not probed in this search: it was outside the sources the search compares." },
+  seed: { label: "not measured", title: "Not sampled in this search: the site is below your quality floor, or this result is not one of the top matches." },
   cover: { label: "not measured", title: "Not measured from chapter pages." },
 };
 

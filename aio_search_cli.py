@@ -55,7 +55,7 @@ from typing import Any, Callable, List, Optional
 
 import requests
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait
 from urllib.parse import urlparse
 
 from novels.sources.registry import canonical, is_novel_link
@@ -63,8 +63,12 @@ from sites import get_handler_by_name, get_handler_for_url, novel_sources
 from sites.base import NovelNotSupportedError, SearchHit, readable_chapters
 from sites.chapter_merger import _classify_main_chapters, align_chapter_lists
 from sites.fetch_memo import FetchMemo
+from sites import cf_pass as _cf_pass
+from sites import cf_state, check_feed
 from sites.http_session import create_http_session
 from sites.search_orchestrator import (
+    release_own_browsers,
+    CHAPTER_PROBE_MIN_SEED,
     DEFAULT_MIN_MATCH,
     DEFAULT_PER_SITE_TIMEOUT_S,
     ImageQualityCache,
@@ -458,7 +462,10 @@ def _fetch_chapters_for_winner(
     def _timed_fetch(source) -> dict:
         t0 = time.monotonic()
         try:
-            return _fetch_one(source)
+            # Alternatives' lists use saved check passes only: no hidden browser
+            # while the download waits on discovery (sites/_cf_pass.py).
+            with _cf_pass.no_quiet_pass():
+                return _fetch_one(source)
         finally:
             fetch_times.append((source.site, time.monotonic() - t0))
 
@@ -605,25 +612,111 @@ def alternatives_from_search_state(state: dict, primary_handler, primary_chapter
     )
 
 
-def _search_novels(query: str, args: Any, factory: Callable, request: Callable, timeout: float) -> dict:
-    """{"novels": [...], "novel_errors": [...]} from every enabled site that has novels
-    (novels/search.py). Takes no part in the comic search's health or failure records."""
-    from novels.search import search
-    from novels.sources import Net
+class _NovelSearch:
+    """The novel side of a search (novels/search.py): every enabled site that has
+    novels. Takes no part in the comic search's health or failure records. A site
+    behind a check is offered to the feed and asked again (run_search_mode
+    _update); the others' answers are kept, not asked for twice."""
 
-    off, sources = parse_disable_sites(args), []
-    for handler, source in novel_sources():
-        if handler.name.lower() not in off:
-            scraper = factory(handler)
-            # Less than the search waits for a site: what it knows without asking must not be lost with it.
-            source.live = max(0.0, min(8.0, timeout - 2.0)) if getattr(args, "blog_search", True) else 0.0
-            sources.append((source, Net(lambda url, s=scraper, **kw: request(url, s, **kw), scraper)))
-    hits, failed = search(query, sources, timeout)
-    return {"novels": hits, "novel_errors": failed}
+    def __init__(self, query: str, args: Any, factory: Callable, request: Callable, timeout: float,
+                 feed: Optional[check_feed.CheckFeed]) -> None:
+        self.query, self.args, self.timeout, self.feed = query, args, timeout, feed
+        self._factory, self._request = factory, request
+        self._answers: dict = {}  # site -> its hits as it gave them (novels/search.py search)
+        self._errors: dict = {}   # site -> the error to show
+        self._behind: dict = {}   # site -> the kind of what stood behind its check
+        self._lock = threading.Lock()  # both, against the feed's workers (_gave_up)
+        self.result: dict = {"novels": [], "novel_errors": []}
+
+    def _source(self, handler: Any, source: Any) -> tuple:
+        from novels.sources import Net
+
+        scraper = self._factory(handler)
+        # Less than the search waits for a site: what it knows without asking must not be lost with it.
+        source.live = max(0.0, min(8.0, self.timeout - 2.0)) if getattr(self.args, "blog_search", True) else 0.0
+        return source, Net(lambda url, s=scraper, **kw: self._request(url, s, **kw), scraper)
+
+    def _sites(self) -> list:
+        off = parse_disable_sites(self.args)
+        return [(h, s) for h, s in novel_sources() if h.name.lower() not in off]
+
+    def run(self, only: Optional[list] = None) -> None:
+        """Ask every site, or only these (feed site names) beside the kept answers."""
+        from novels.search import label, search
+
+        handlers = {}
+        sources = []
+        for handler, source in self._sites():
+            if only is None or handler.name in only or source.site in self._answers:
+                sources.append(self._source(handler, source))
+                handlers[source.site] = handler
+        def on_check(source: Any) -> None:
+            # Now, not when all have answered: the comic search may pass the same
+            # host meanwhile, and its page is off the record then.
+            handler = handlers[source.site]
+            if self.feed is not None:
+                self.feed.offer("novel", handler.name, label(source.site),
+                                [cf_state.check_page(h) for h in cf_state.pending_hosts(handler)],
+                                lambda _page: True,  # asked again with the rest: update()
+                                lambda: self._gave_up(source.site, handler),
+                                quiet=not handler.OWN_BROWSER)
+
+        hits, failed = search(self.query, sources, self.timeout, self._answers, on_check)
+        with self._lock:
+            for site in handlers:
+                self._errors.pop(site, None)
+            self._errors.update({e["site"]: e for e in failed})
+            self._name_behind()
+            self.result = {"novels": hits, "novel_errors": list(self._errors.values())}
+
+    def _gave_up(self, site: str, handler: Any) -> None:
+        """The feed got no pass. Behind the check may be a refusal: say that instead.
+        May come before run() has its errors, when another site is still being asked."""
+        unread = cf_state.unread(handler)
+        kind = {cf_state.RATE_LIMITED: "rate_limited", cf_state.REFUSED: "blocked"}.get(unread.kind if unread else "")
+        with self._lock:
+            self._behind[site] = kind
+            self._name_behind()
+            self.result = {**self.result, "novel_errors": list(self._errors.values())}
+
+    def _name_behind(self) -> None:
+        for site, kind in self._behind.items():
+            had = self._errors.get(site)
+            if kind and had and had["kind"] == "check":
+                self._errors[site] = {**had, "kind": kind}
+
+    def payload(self) -> dict:
+        """The result, with the page of each check a person may pass."""
+        handlers = {source.site: handler for handler, source in self._sites()}
+        result = self.result
+        return {**result, "novel_errors": [_with_page(e, handlers.get(e["site"])) if e["kind"] == "check" else e
+                                           for e in result["novel_errors"]]}
+
+    def update(self) -> None:
+        """Ask the sites that got past their check, and tell the feed when it is in."""
+        names = self.feed.take("novel")
+        if not names:
+            return
+        # Off the record until they show a check again (search_orchestrator _search_passed).
+        asked = {source.site: handler for handler, source in self._sites() if handler.name in names}
+        for handler in asked.values():
+            cf_state.note_passed(*cf_state.pending_hosts(handler))
+        self.run(only=names)
+        with self._lock:
+            still = [asked[site].name for site, e in self._errors.items() if site in asked and e["kind"] == "check"]
+        self.feed.finish("novel", still_checked=still)
+
+
+def _with_page(entry: dict, handler: Any) -> dict:
+    """A left-out site's entry, with `page` when a person may pass its check: what the
+    app's "Pass the check" button opens (components/PassCheck.jsx). Asked for each
+    payload, since a look at the check can change the answer."""
+    page = _cf_pass.page_for_person(cf_state.pending_hosts(handler)) if handler is not None else ""
+    return {**entry, "page": page} if page else entry
 
 
 def _novel_link(url: str, args: Any, timeout: float) -> Optional[dict]:
-    """What _search_novels answers, for a pasted link that may lead to a novel: that
+    """What _NovelSearch finds, for a pasted link that may lead to a novel: that
     novel, or why it could not be read. None when it is a comic's."""
     from novels.search import error, of_link
     from novels.sources import Net
@@ -641,7 +734,77 @@ def _novel_link(url: str, args: Any, timeout: float) -> Optional[dict]:
                 return {"novels": [], "novel_errors": [{**error(source.site, e), "kind": "unsupported"}]}
         return {"novels": [of_link(url, source, Net(lambda u, **kw: request(u, scraper, **kw), scraper))], "novel_errors": []}
     except Exception as e:
-        return {"novels": [], "novel_errors": [error(handler.name, e)]}
+        entry = error(handler.name, e)
+        return {"novels": [], "novel_errors": [_with_page(entry, handler) if entry["kind"] == "check" else entry]}
+
+
+# Cross-file: aio-dl.py EVENT_MARK (downloads' records). A search's records are
+# {"results": <the --search-json payload>, "waiting": [{site, label, state}]};
+# "results" is left out while it is the same as in the record before. Read by engine-host.js
+# (grep EVENT_MARK) and aio_core/search.py _record.
+_RECORD_MARK = "\x1e"
+
+# How long a finished search goes on passing checks. Not a target: it ends with the
+# last hidden pass (_cf_pass.QUIET_WAIT_S each, QUIET_TABS at once), this only ends
+# one that hangs.
+_PASSES_LIMIT_S = 300.0
+
+
+# How long the Search tab's search listens for a person to pass a check, since the last
+# one passed (user decision 2026-12-23). As long as the button's window stays open.
+_PERSON_LIMIT_S = _cf_pass.BUTTON_WAIT_S
+
+
+def _finish_with_checks(feed: check_feed.CheckFeed, results: Callable[[], dict],
+                        update: Callable[[], None], stream: bool) -> None:
+    """Print a finished search and what its feed still brings in. `results()` is
+    the payload as it stands, `update()` takes what the feed found into it.
+
+    stream (the Search tab, --search-stream): every state is a record, the first at
+    once, the last with nothing waiting. Otherwise one answer, when all are in: a
+    caller that keeps the answer (Device Sync's Find sources) would never see the
+    sites that came later (user decision 2026-12-23)."""
+    sent: dict = {}
+
+    def send(waiting: list, settled: bool = True) -> None:
+        """settled=False: an update is changing the results; send the sites only."""
+        record: dict = {"waiting": waiting}
+        now = results() if settled else sent["results"]
+        if now != sent.get("results"):
+            record["results"] = now
+        elif waiting == sent.get("waiting"):
+            return
+        sent.update(record)
+        sys.stdout.write(_RECORD_MARK + json.dumps(record, ensure_ascii=True) + "\n")
+        sys.stdout.flush()
+
+    def on_change(found: bool) -> None:
+        if found and not stream:
+            update()
+        elif found:
+            # Rating can take minutes, and the indicator goes on meanwhile.
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                job = pool.submit(update)
+                while not wait([job], timeout=0.5).done:
+                    feed.look()  # a check passed meanwhile is searched beside it
+                    send(feed.sites(), settled=False)
+            job.result()
+        if found:
+            release_own_browsers()
+        if stream:
+            send(feed.sites())
+
+    if stream:
+        send(feed.sites())
+    release_own_browsers()
+    try:
+        check_feed.drain(feed, on_change, _PASSES_LIMIT_S, person_s=_PERSON_LIMIT_S if stream else 0.0)
+    finally:
+        feed.close()
+    if stream:
+        send([])
+    else:
+        print(json.dumps(results(), ensure_ascii=False, indent=2))
 
 
 def run_search_mode(
@@ -727,23 +890,37 @@ def run_search_mode(
     factory = _scraper_factory_for(args)
     search_mr = _search_make_request_factory(timeout=timeout, attempts=2)
 
-    kind = getattr(args, "search_kind", None) or "comics"
-    novels: dict = {}
-    novel_thread = None
-    if kind != "comics":
-        novel_thread = threading.Thread(
-            target=lambda: novels.update(_search_novels(query, args, factory, search_mr, timeout)), daemon=True)
-        novel_thread.start()
-    if kind == "novels":
-        novel_thread.join()
-        print(json.dumps({"query": query, "language": language, "candidates": [], **novels}, ensure_ascii=False, indent=2))
-        return None
-
     # Status output always goes to stderr — JSON consumers reading stdout
     # are unaffected, but a user who pipes the JSON still sees progress in
     # their terminal.
     def _status(msg: str) -> None:
         print(msg, file=sys.stderr)
+
+    # Sites behind a check are passed beside the search (sites/check_feed.py). An
+    # --auto-pick run goes on to download, so it takes what is back by the end and
+    # waits for nothing.
+    answers_json = json_output and not auto_pick
+    stream = answers_json and bool(getattr(args, "search_stream", False))
+    feed = check_feed.for_search(_status, hold=answers_json, person=stream)
+
+    kind = getattr(args, "search_kind", None) or "comics"
+    novels = None
+    novel_thread = None
+    if kind != "comics":
+        novels = _NovelSearch(query, args, factory, search_mr, timeout, feed)
+        novel_thread = threading.Thread(target=novels.run, daemon=True)
+        novel_thread.start()
+    if kind == "novels":
+        novel_thread.join()
+
+        def _novel_results() -> dict:
+            return {"query": query, "language": language, "candidates": [], **novels.payload()}
+
+        if feed is not None:
+            _finish_with_checks(feed, _novel_results, novels.update, stream)
+        else:
+            print(json.dumps(_novel_results(), ensure_ascii=False, indent=2))
+        return None
 
     # Search-health sink (2026-07-13): search_all fills this with per-site
     # slow/down verdicts + phase timings; surfaced in the JSON payload below so
@@ -767,6 +944,7 @@ def run_search_mode(
         # handler sets it today) - no plumbing here.
         on_status=_status,
         seeded_only=bool(getattr(args, "seeded_only", False)),
+        probe_min_seed=quality_floor(args),
         # Probe scope (2026-07-12, user decision): --auto-pick only ever
         # reads candidates[0] → probing other candidates' sources is pure
         # waste (1). UI searches (JSON output) probe the top TWO candidates
@@ -779,6 +957,7 @@ def run_search_mode(
         # Drop the user's disabled sites from the fan-out + probe entirely.
         exclude_sites=parse_disable_sites(args),
         diagnostics=diag,
+        check_feed=feed,
     )
 
     multi_source = bool(getattr(args, "multi_source", False))
@@ -786,15 +965,21 @@ def run_search_mode(
     # Multi-source: fetch chapter lists for the winner's sources and align
     # them, for the JSON chapter map and (--auto-pick) the primary choice; the
     # fetched lists are handed to aio-dl.py for the rescue (search_ms_state).
-    winner_chapter_map = None
-    search_ms_state = None  # handed to aio-dl.py main() via take_latest_multi_source_state
-    if multi_source and candidates:
+    # map_state: the last map and the sources it is of, plus the ones whose list
+    # could not be read, which an update does not try again.
+    map_state: dict = {"key": None, "map": None, "ms": None, "failed": set()}
+
+    def _map_winner(candidates: list) -> None:
+        """Make the map for candidates[0], unless it is of the same sources. An
+        update can bring the winner a source or put another series first."""
+        if not (multi_source and candidates):
+            return
         winner = candidates[0]
         # Apply quality threshold to the WHOLE candidate's sources before
         # fetching chapter lists, so we don't waste time pre-fetching from
         # low-quality / foreign-language sites that would never be picked
         # as alternatives anyway.
-        quality_min = float(getattr(args, "multi_source_quality_min", 0.65) or 0.65)
+        quality_min = quality_floor(args)
         # Keep top-ranked source even if it's below threshold (it's the
         # primary the user picks via --auto-pick); just filter the rest.
         eligible_alts = _filter_and_rank_alt_sources(
@@ -811,12 +996,24 @@ def run_search_mode(
             canonical_year=winner.canonical_year,
             sources=[winner.sources[0]] + eligible_alts,
         )
+        key = [(s.site, s.url) for s in winner.sources]
+        if key == map_state["key"]:
+            return
+        map_state["key"] = key
+        winner = SeriesCandidate(
+            canonical_title=winner.canonical_title,
+            canonical_year=winner.canonical_year,
+            sources=[s for s in winner.sources if (s.site, s.url) not in map_state["failed"]],
+        )
+        map_state["map"] = map_state["ms"] = None
         if winner.sources:
             source_records = _fetch_chapters_for_winner(
                 winner, args, make_request, on_status=_status,
                 fetch_memo=fetch_memo,
             )
             _status(fetch_memo.stats_line())
+            map_state["failed"].update(
+                (r["site"], r["url"]) for r in source_records if not r.get("chapters"))
             # Alignment input is the older tuple shape; project the richer
             # records down for align_chapter_lists.
             # collapse_splits flows from the --collapse-splits CLI flag
@@ -849,7 +1046,7 @@ def run_search_mode(
                 collapse_splits=collapse_splits,
                 consensus_set=alignment.consensus_set,
             )
-            winner_chapter_map = {
+            map_state["map"] = {
                 "canonical_title": winner.canonical_title,
                 "merge_diagnostics": alignment.merge_diagnostics,
                 "collapse_splits_applied": alignment.collapse_splits_applied,
@@ -892,7 +1089,7 @@ def run_search_mode(
             # alternatives_from_search_state), the same as a direct-URL run.
             # Alternatives keyed here would be keyed on the anchor's list as
             # the search saw it, not on the list the download walks.
-            search_ms_state = {
+            map_state["ms"] = {
                 "anchor_site": next(
                     (s for s, d in alignment.merge_diagnostics.items()
                      if d.get("role") == "anchor"),
@@ -904,7 +1101,11 @@ def run_search_mode(
                 "sources": list(winner.sources),
             }
 
-    if json_output and not auto_pick:
+    _map_winner(candidates)
+    winner_chapter_map = map_state["map"]
+    search_ms_state = map_state["ms"]  # handed to aio-dl.py main() via take_latest_multi_source_state
+
+    def _results() -> dict:
         payload = {
             "query": query,
             "language": language,
@@ -914,7 +1115,9 @@ def run_search_mode(
         # healthy, so the UI shows no callout. eligible_count lets the UI's
         # "Disable & re-search" guard avoid emptying the roster.
         if diag.get("site_health"):
-            payload["site_health"] = diag["site_health"]
+            payload["site_health"] = [
+                _with_page(e, get_handler_by_name(e["site"])) if e["status"] == cf_state.NEEDS_CHECK else e
+                for e in diag["site_health"]]
         if diag.get("eligible_count") is not None:
             payload["eligible_count"] = diag["eligible_count"]
         # tested_sites = the sites actually searched this run. The UI decays a
@@ -923,15 +1126,33 @@ def run_search_mode(
         # whenever the search fanned out at all (search_orchestrator.py).
         if diag.get("tested_sites"):
             payload["tested_sites"] = diag["tested_sites"]
-        if winner_chapter_map is not None:
-            payload["winner_chapter_map"] = winner_chapter_map
+        if map_state["map"] is not None:
+            payload["winner_chapter_map"] = map_state["map"]
+        if novels is not None:
+            payload.update(novels.payload())
+        return payload
+
+    def _update() -> None:
+        nonlocal candidates
+        if novels is not None:
+            novels.update()
+        if feed.found("comic"):
+            candidates = feed.regroup()
+            _map_winner(candidates)
+            feed.finish("comic")
+
+    if answers_json:
         if novel_thread is not None:
             novel_thread.join()  # has deadlines of its own, whatever its sites do
-            payload.update(novels)
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        if feed is not None:
+            _finish_with_checks(feed, _results, _update, stream)
+        else:
+            print(json.dumps(_results(), ensure_ascii=False, indent=2))
         return None
 
     # --auto-pick path
+    if feed is not None:
+        feed.close()
     if not candidates:
         sys.exit(f"No candidates found for '{query}'.")
     winner = candidates[0]
@@ -1035,6 +1256,15 @@ def _edition_of(s) -> str:
     (undecided counts as original). Mirror: editionOf in
     UI-source/src/lib/prefetchedAlts.js."""
     return "alternate" if getattr(s, "edition", None) == "alternate" else "original"
+
+
+def quality_floor(args) -> float:
+    """--multi-source-quality-min: the seed_quality a site needs to have its pages
+    sampled by the search (search_all probe_min_seed) and, unmeasured, to serve as a
+    fallback (_filter_and_rank_alt_sources). One value for both, so a site the user lets
+    in is also measured."""
+    value = getattr(args, "multi_source_quality_min", None)
+    return CHAPTER_PROBE_MIN_SEED if value is None else float(value)
 
 
 def _filter_and_rank_alt_sources(
@@ -1180,6 +1410,8 @@ def find_alternatives_for_direct_url(
     # same as run_search_mode. Scoped to this discovery call.
     fetch_memo = FetchMemo()
 
+    # Checked sites that get through before this ends take part; it waits for none.
+    feed = check_feed.for_search(on_status, hold=False)
     candidates = search_all(
         title,
         factory,
@@ -1196,6 +1428,7 @@ def find_alternatives_for_direct_url(
         # decides which alternatives qualify (_filter_and_rank_alt_sources).
         on_status=on_status,
         seeded_only=bool(getattr(args, "seeded_only", False)),
+        probe_min_seed=quality_floor(args),
         # Only candidates[0] is consumed below — probing the sub-series
         # candidates' sources would be pure waste on the download-start
         # path (2026-07-12 perf change; ranking unaffected — candidate
@@ -1214,7 +1447,10 @@ def find_alternatives_for_direct_url(
         # a MangaFire "Monster Tale" download found no alternative on the
         # sites that list it as "Bakemonogatari". See search_all title_variants.
         title_variants=_primary_alt_names(primary_context),
+        check_feed=feed,
     )
+    if feed is not None:
+        feed.close()
     if not candidates:
         if on_status:
             on_status("[!] Multi-source: no search candidates found; no alternatives available")
@@ -1230,7 +1466,7 @@ def find_alternatives_for_direct_url(
     except Exception:
         pass
 
-    quality_min = float(getattr(args, "multi_source_quality_min", 0.65) or 0.65)
+    quality_min = quality_floor(args)
     winner = candidates[0]
     primary_entry = next(
         (s for s in winner.sources

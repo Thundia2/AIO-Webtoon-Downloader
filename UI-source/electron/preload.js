@@ -63,6 +63,7 @@ const EVENT_CHANNELS = new Set([
   "aio:core-state",
   "aio:op-done",
   "app-update-status",
+  "checks-progress",
   "confirm-quit",
   "download-complete",
   "download-log",

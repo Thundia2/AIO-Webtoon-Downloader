@@ -13,13 +13,13 @@
 // sources per candidate. ~160px wide.
 // ============================================================
 
-import React, { useEffect, useState } from "react";
+import React from "react";
 import { Button, Badge } from "@/components/ui/primitives";
 import { Download, Image as ImageIcon, AlertTriangle, Clock } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { buildPrefetchedAlts } from "@/lib/prefetchedAlts";
 import { editionNote, measuredRating, measuredTitle, qualityStatus, sameNote } from "@/lib/qualityDisplay";
-import { coverUrl } from "@/lib/fileUrl";
+import { useCover } from "@/hooks/useCover";
 
 // Map a 0..1 quality score to one of 4 visual tiers. Returns Tailwind
 // classes that match the existing primitives' destructive/warning/
@@ -56,7 +56,7 @@ export default function SearchSourceCard({
   source,           // SourceEntry from JSON (site, url, cover, scores, etc.)
   officialPublisher, // string | null — non-null if any chapter via this site is is_official=true
   multiSourceUsed,   // bool — adds --multi-source to the queued download by default
-  fallbackCover,     // string | null — sibling candidate cover when this source's cover is blocked
+  otherCovers,       // the sibling sources' covers, for when this source's cover is blocked (useCover)
   candidate,         // full SeriesCandidate this source belongs to — needed to
                      // bundle sibling sources into the prefetched-alts payload
                      // so aio-dl.py can skip its own cross-site search. Optional
@@ -65,13 +65,7 @@ export default function SearchSourceCard({
   onQueue,           // (url, opts) => void — pushes to dl.queueDownload
   index,             // for staggered slide-up animation delay
 }) {
-  const [imgErr, setImgErr] = useState(false);
-  const [fallbackImgErr, setFallbackImgErr] = useState(false);
-
-  useEffect(() => {
-    setImgErr(false);
-    setFallbackImgErr(false);
-  }, [source.cover, fallbackCover]);
+  const cover = useCover(source.cover, otherCovers);
 
   // quality_basis: search_orchestrator._quality_basis (match_session.rate_sources
   // decides it; "seed" = not probed). img_quality_metadata:
@@ -106,9 +100,6 @@ export default function SearchSourceCard({
     source.actual_chapter_count !== source.chapter_count_hint
       ? `${source.actual_chapter_count} downloadable · the site's info claims ${source.chapter_count_hint}`
       : undefined;
-  const displayCover = coverUrl(source.cover && !imgErr
-    ? source.cover
-    : (fallbackCover && !fallbackImgErr ? fallbackCover : null));
 
   const handleDownload = () => {
     // Phase B / Fix B (2026-05-07): when we have the parent candidate's other
@@ -147,18 +138,11 @@ export default function SearchSourceCard({
     >
       {/* Cover — 3:4 aspect ratio matches typical manga cover proportions */}
       <div className="relative aspect-[3/4] bg-muted overflow-hidden">
-        {displayCover ? (
+        {cover.src ? (
           <img
-            src={displayCover}
+            {...cover}
             alt={source.title || source.site}
             loading="lazy"
-            onError={() => {
-              if (source.cover && displayCover === source.cover) {
-                setImgErr(true);
-              } else {
-                setFallbackImgErr(true);
-              }
-            }}
             className="w-full h-full object-cover"
           />
         ) : (

@@ -428,7 +428,7 @@ def _fake_spawner():
     return SubprocessSpawner(script=FAKE, env={"AIO_TEST_REPO": REPO})
 
 
-def _judge_op(sc, reply, lines):
+def _judge_op(sc, reply, lines, records):
     """Twin of tests/js/engine_host_check.js judge()."""
     bad = []
     for k, v in sc["reply"].items():
@@ -437,6 +437,12 @@ def _judge_op(sc, reply, lines):
     for s in sc.get("stdoutIncludes", []):
         if s not in reply["stdout"]:
             bad.append(f"stdout lacks {s}")
+    for s in sc.get("stdoutExcludes", []):
+        if s in reply["stdout"]:
+            bad.append(f"stdout has {s}")
+    waiting = [[w["site"] for w in r["waiting"]] for r in records]
+    if waiting != sc.get("recordsWaiting", []):
+        bad.append(f"records: {waiting}")
     for s in sc.get("stderrTailIncludes", []):
         if s not in reply["stderrTail"]:
             bad.append(f"stderrTail lacks {s}")
@@ -466,7 +472,8 @@ def test_shared_ops(sc, tmp_path):
         threading.Timer(sc["cancelAfterMs"] / 1000, eng.cancel_op, ("op1",)).start()
     reply = fut.result(30)
     lines = [x for e in core.events if e[0] == "lines" and e[1] == "op1" for x in e[2]]
-    assert _judge_op(sc, reply, lines) == [], (reply["stderrTail"][-2000:], lines)
+    records = [e[2]["record"] for e in core.events if e[:2] == ("report", "core.engine.record")]
+    assert _judge_op(sc, reply, lines, records) == [], (reply["stderrTail"][-2000:], lines)
 
 
 class CoreHarness:

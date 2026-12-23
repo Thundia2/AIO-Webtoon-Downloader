@@ -156,6 +156,7 @@ class MangaFireSiteHandler(BaseSiteHandler):
     # reader is up), not a page render, so the orchestrator may probe at full
     # breadth for an accurate image-quality signal.
     EXPENSIVE_PROBE = False
+    OWN_BROWSER = True  # sites/mangafire_vrf.py
 
     # Opt into BaseSiteHandler.fast_download_images (curl_cffi async + HTTP/2).
     SUPPORTS_FAST_DOWNLOAD = _CURL_CFFI_AVAILABLE

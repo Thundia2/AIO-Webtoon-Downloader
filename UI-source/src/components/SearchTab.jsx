@@ -39,11 +39,15 @@ import {
   Info,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { LANGUAGES } from "@/lib/constants";
+import { LANGUAGES, QUALITY_FLOOR_HELP } from "@/lib/constants";
 import { searchDialogInitial } from "@/lib/downloadArgs";
 import { applyEdits } from "@/lib/downloadForm";
 import { useSiteCapabilities, volumesSupportedForUrl } from "@/lib/siteCapabilities";
 import { novelLink } from "@/lib/novel";
+import { atWork, newSites, resultsToShow, settled, stateWords } from "@/lib/searchUpdates";
+import { againOptions, leftOutChecks } from "@/lib/checks";
+import { useChecks } from "@/hooks/useChecks";
+import PassCheck from "./PassCheck";
 import ItemKindSwitch from "./ItemKindSwitch";
 import NovelDialog from "./novels/NovelDialog";
 import NovelResults from "./novels/NovelResults";
@@ -142,6 +146,7 @@ function healthRowView(h) {
     let detail;
     if (reason === "unreachable") detail = "unreachable";
     else if (reason === "blocked") detail = "blocked · repeated failures";
+    else if (reason === "refused") detail = "refuses access";
     else if (reason === "probe_stuck") detail = "probe hung";
     else if (reason === "late_fanout") detail = "timed out";
     else detail = h.lastFanoutS != null ? `error · ${h.lastFanoutS.toFixed(1)}s` : "unreachable";
@@ -269,6 +274,18 @@ export default function SearchTab({
   const isRunning = searchState?.status === "running";
   const hasResults = searchState?.status === "done" && searchState.results;
 
+  // What is on screen, which is not always the newest: lib/searchUpdates.js. A new
+  // search has no results at first, which clears it.
+  const latest = hasResults ? searchState.results : null;
+  const waiting = atWork(searchState?.waiting);
+  const checks = useChecks();
+  const [held, setHeld] = useState(null);
+  const shown = useMemo(() => resultsToShow(held, latest), [held, latest]);
+  useEffect(() => {
+    if (shown !== held) setHeld(shown);
+  }, [shown, held]);
+  const arrived = shown === latest ? null : newSites(shown, latest);
+
   // Single find: prefill once per request, and run the find's own search
   // once nothing else is running. A search already running is left to
   // finish (it may be the user's), and the request stays un-searched until
@@ -377,7 +394,7 @@ export default function SearchTab({
   // series like One Piece.
   const officialBySite = useMemo(() => {
     const map = {};
-    const cm = searchState?.results?.winner_chapter_map;
+    const cm = shown?.winner_chapter_map;
     if (!cm?.chapters) return map;
     for (const entry of cm.chapters) {
       for (const s of entry.sources || []) {
@@ -387,7 +404,7 @@ export default function SearchTab({
       }
     }
     return map;
-  }, [searchState?.results]);
+  }, [shown]);
 
   // Set of currently-disabled handler names (durable setting). A disabled site
   // is already excluded from the fan-out, so it must never be re-recommended.
@@ -659,35 +676,30 @@ export default function SearchTab({
             />
           </div>
 
-          {/* Quality-min slider — only meaningful when multi-source is on,
-              since it gates which sources qualify as per-chapter fallbacks. */}
-          {opts.multiSource && (
-            <div className="col-span-2 animate-slide-up">
-              <div className="flex items-center justify-between gap-3 mb-1.5">
-                <Label htmlFor="opt-quality-min" className="text-xs font-medium">
-                  Alternative quality floor
-                </Label>
-                <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                  {opts.multiSourceQualityMin.toFixed(2)}
-                </span>
-              </div>
-              <Slider
-                id="opt-quality-min"
-                min={0.3}
-                max={0.95}
-                step={0.05}
-                value={opts.multiSourceQualityMin}
-                onValueChange={(v) => set("multiSourceQualityMin", v)}
-                disabled={isRunning}
-              />
-              <p className="text-[10px] text-muted-foreground mt-1">
-                Applies to unmeasured sources (their seed rating): below it they
-                won't be used as fallbacks. Measured sources that served pages
-                qualify at any rating. Default 0.65 keeps unknown-language Madara
-                extras out.
-              </p>
+          {/* Quality floor. Shown with Multi-source off too: it decides which sites
+              any search samples and rates (aio_search_cli.py quality_floor). */}
+          <div className="col-span-2">
+            <div className="flex items-center justify-between gap-3 mb-1.5">
+              <Label htmlFor="opt-quality-min" className="text-xs font-medium">
+                Site quality floor
+              </Label>
+              <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                {opts.multiSourceQualityMin.toFixed(2)}
+              </span>
             </div>
-          )}
+            <Slider
+              id="opt-quality-min"
+              min={0.3}
+              max={0.95}
+              step={0.05}
+              value={opts.multiSourceQualityMin}
+              onValueChange={(v) => set("multiSourceQualityMin", v)}
+              disabled={isRunning}
+            />
+            <p className="text-[10px] text-muted-foreground mt-1">
+              {QUALITY_FLOOR_HELP}
+            </p>
+          </div>
         </div>
 
         )}
@@ -871,12 +883,28 @@ export default function SearchTab({
         )}
 
         {/* ── Sites left out for a reason that is not the site's health ── */}
-        {hasResults && <SkippedSitesNotice health={searchState.results.site_health} />}
+        {hasResults && <SkippedSitesNotice health={settled(latest.site_health, waiting)} />}
+        {hasResults && (
+          <LeftOutChecks
+            {...leftOutChecks({
+              health: settled(latest.site_health, waiting),
+              novelErrors: settled(latest.novel_errors, waiting),
+              waiting: searchState.waiting,
+              checks,
+              startedAt: searchState.startedAt,
+            })}
+            onSearchAgain={() => runSearch(searchState.query, againOptions(searchState.opts))}
+          />
+        )}
+        {hasResults && waiting.length > 0 && <CheckProgress waiting={waiting} onStop={cancelSearch} />}
+        {arrived && <ArrivedLine sites={arrived} onShow={() => setHeld(latest)} />}
 
         {/* ── Results ── */}
         {hasResults && (
           <SearchResults
-            results={searchState.results}
+            results={shown}
+            novelErrors={settled(latest.novel_errors, waiting)}
+            waiting={waiting}
             opts={searchState.opts}
             officialBySite={officialBySite}
             onQueue={openDownloadDialog}
@@ -919,18 +947,23 @@ export default function SearchTab({
 //
 // One info line per reason a site was left out of this search: another AIO
 // process had its browser (site_health status "busy" — today only mangafire;
-// grep SiteBusyError in sites/base.py), or it showed a Cloudflare check
-// ("needs_check", sites/cf_state.py). Deliberately NOT part of SlowSitesCallout:
-// neither is the site's health, so no strike, no checkbox and no "disable" offer
-// (aio_core/search.py NOTICE_STATUSES). Renders nothing when no site was left out.
+// grep SiteBusyError in sites/base.py), or it could not be read (sites/cf_state.py):
+// it is rate limited or refused access (a check, "needs_check": LeftOutChecks below).
+// Apart from SlowSitesCallout: these are not the site's health, so no strike and no
+// "disable" offer (aio_core/search.py NOTICE_STATUSES). Only "refused" is in both.
+// Renders nothing when no site was left out.
 // ────────────────────────────────────────────────────────────
+const RATE_LIMITED_LINE = (names) => `Left out ${names}: rate limited by the site. Try again later.`;
+const REFUSED_LINE = (names) => `Left out ${names}: access refused, so nothing could be searched there.`;
+
 function SkippedSitesNotice({ health }) {
   const named = (status) =>
     (Array.isArray(health) ? health : [])
       .filter((h) => h?.status === status)
       .map((h) => h.display_name || h.site);
   const busy = named("busy");
-  const checks = named("needs_check");
+  const limited = named("rate_limited");
+  const refused = named("refused");
   return (
     <>
       {busy.length > 0 && (
@@ -939,13 +972,99 @@ function SkippedSitesNotice({ health }) {
           Search again once that finishes to include it.
         </SkippedLine>
       )}
-      {checks.length > 0 && (
-        <SkippedLine title={checks.join(", ")}>
-          Left out {shortList(checks)}: showing a Cloudflare check that this search did not get
-          past. You can still try a download with a link from there.
+      {limited.length > 0 && (
+        <SkippedLine title={limited.join(", ")}>{RATE_LIMITED_LINE(shortList(limited))}</SkippedLine>
+      )}
+      {refused.length > 0 && (
+        <SkippedLine title={refused.join(", ")}>{REFUSED_LINE(shortList(refused))}</SkippedLine>
+      )}
+    </>
+  );
+}
+
+// Sites behind a browser check, comics and novels together (lib/checks.js leftOutChecks).
+// While the search listens (10 minutes after its last pass), a passed site joins the results
+// by itself; after that the pass is kept and the user searches again (user decision 2026-12-23).
+function LeftOutChecks({ stuck, todo, again, onSearchAgain }) {
+  const names = todo.map((t) => t.name);
+  const joins = todo.every((t) => t.listening);
+  return (
+    <>
+      {todo.length > 0 && (
+        <SkippedLine title={names.join(", ")}>
+          Left out {shortList(names)}: showing a browser check.{" "}
+          {joins ? "Pass it yourself and the results are added here." : "Pass it yourself, then search again."}
+          <PassCheck className="mt-2" pages={todo.map((t) => t.page)} />
+        </SkippedLine>
+      )}
+      {again.length > 0 && (
+        <SkippedLine title={again.join(", ")}>
+          You passed the check of {shortList(again)}. This search had already ended.
+          <span className="mt-2 block">
+            <Button type="button" variant="outline" size="sm" className="h-7 gap-1.5 text-xs" onClick={onSearchAgain}>
+              <Search className="h-3.5 w-3.5" /> Search again
+            </Button>
+          </span>
+        </SkippedLine>
+      )}
+      {stuck.length > 0 && (
+        <SkippedLine title={stuck.join(", ")}>
+          Left out {shortList(stuck)}: showing a browser check that this app cannot get past.
         </SkippedLine>
       )}
     </>
+  );
+}
+
+// The sites the finished search is still getting past a check, each with where it
+// is (sites/check_feed.py; user decision 2026-12-23). They join the results through
+// ArrivedLine. Stop ends that and keeps the results.
+function CheckProgress({ waiting, onStop }) {
+  const rows = waiting.slice(0, 6);
+  return (
+    <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs animate-slide-up">
+      <Loader2 className="w-3.5 h-3.5 mt-0.5 shrink-0 animate-spin text-primary" />
+      <div className="min-w-0 flex-1 space-y-1.5">
+        <p aria-live="polite">
+          Still working on {waiting.length} site{waiting.length === 1 ? "" : "s"} that showed a browser check
+        </p>
+        <ul className="flex flex-wrap gap-x-4 gap-y-1">
+          {rows.map((w) => (
+            <li key={w.site} className="min-w-0 break-words">
+              <span className="font-medium">{w.label || w.site}</span>{" "}
+              <span className="text-muted-foreground">{stateWords(w.state)}</span>
+            </li>
+          ))}
+          {waiting.length > rows.length && (
+            <li className="text-muted-foreground" title={waiting.slice(rows.length).map((w) => w.label || w.site).join(", ")}>
+              and {waiting.length - rows.length} more
+            </li>
+          )}
+        </ul>
+      </div>
+      <Button type="button" variant="ghost" size="sm" className="-my-1 h-7 px-2 text-xs" onClick={onStop}>
+        Stop
+      </Button>
+    </div>
+  );
+}
+
+// `sites` is empty when the newer results only rate or order the same ones anew.
+function ArrivedLine({ sites, onShow }) {
+  return (
+    <div className="flex items-center gap-2 rounded-lg border border-info/25 bg-info/10 px-3 py-2 text-xs text-info-fg animate-slide-up" title={sites.join(", ")}>
+      <Info className="w-3.5 h-3.5 shrink-0" />
+      <span className="min-w-0 flex-1 break-words" aria-live="polite">
+        {sites.length === 0
+          ? "The ratings have been updated."
+          : sites.length === 1
+            ? `${sites[0]} answered.`
+            : `${sites.length} more sites answered.`}
+      </span>
+      <Button type="button" variant="outline" size="sm" className="-my-1 h-7 px-2 text-xs" onClick={onShow}>
+        {sites.length === 1 ? "Show it" : "Show them"}
+      </Button>
+    </div>
   );
 }
 
@@ -960,7 +1079,7 @@ function SkippedLine({ children, title }) {
   return (
     <div title={title} className="flex items-start gap-2 rounded-lg border border-info/25 bg-info/10 px-3 py-2 text-xs text-info-fg animate-slide-up">
       <Info className="w-3.5 h-3.5 mt-0.5 shrink-0" />
-      <span>{children}</span>
+      <div className="min-w-0 flex-1">{children}</div>
     </div>
   );
 }
@@ -1475,18 +1594,18 @@ function SearchDownloadOptionsDialog({ pending, settings, onClose, onConfirm }) 
 // ────────────────────────────────────────────────────────────
 
 // What to say of the sites that gave no answer about novels, by novels/search.py error().
+// Kind "check" is LeftOutChecks'.
 const NOVEL_ERRORS = {
   slow: (names) => `No answer about novels from ${names}. Search again to include what is missing.`,
-  check: (names) => `Left out ${names}: showing a Cloudflare check that this search did not get past. You can still try a download with a link from there.`,
-  blocked: (names) => `Left out ${names}: access refused, so nothing could be searched there.`,
+  rate_limited: RATE_LIMITED_LINE,
+  blocked: REFUSED_LINE,
   changed: (names) => `Left out ${names}: the answer was not understood. The site may have changed.`,
   unsupported: (names) => `Novels from ${names} can't be downloaded yet.`,
 };
 
-function SearchResults({ results, opts, officialBySite, onQueue, onNovel }) {
+function SearchResults({ results, novelErrors, waiting, opts, officialBySite, onQueue, onNovel }) {
   const candidates = results?.candidates || [];
   const novels = results?.novels || [];
-  const novelErrors = results?.novel_errors || [];
   const comicsSearched = (opts?.searchKind || "comics") !== "novels";
   // A site that did not answer is said, or "no novel" would read as a fact.
   const silent = novelErrors.length > 0 && Object.entries(NOVEL_ERRORS).map(([kind, text]) => {
@@ -1501,6 +1620,17 @@ function SearchResults({ results, opts, officialBySite, onQueue, onNovel }) {
   const novelOnly = !!results?.novels && URL_RE.test(results.query);
 
   if (candidates.length === 0 && novels.length === 0) {
+    // No advice yet: a new search would end the one that may be about to find it.
+    if (waiting.length > 0) {
+      return (
+        <div className="space-y-3">
+          {silent}
+          <p className="py-12 text-center text-sm font-medium animate-slide-up">
+            Nothing yet for "{results.query}". Still trying {shortList(waiting.map((w) => w.label || w.site))}.
+          </p>
+        </div>
+      );
+    }
     return (
       <div className="space-y-3">
       {silent}
@@ -1572,21 +1702,16 @@ function SearchResults({ results, opts, officialBySite, onQueue, onNovel }) {
                 without scrolling, ~5 on a 960px window. */}
             <div className="flex gap-2.5 overflow-x-auto pb-2 -mx-1 px-1 snap-x">
               {candidate.sources.map((source, si) => (
-                <div key={`${source.site}-${si}`} className="snap-start">
+                <div key={`${source.site} ${source.url}`} className="snap-start">
                   <SearchSourceCard
                     source={source}
                     officialPublisher={officialBySite[source.site] || null}
                     multiSourceUsed={!!opts?.multiSource}
-                    fallbackCover={
-                      candidate.sources.find(
-                        (s) =>
-                          s.url !== source.url &&
-                          s.cover &&
-                          isLocalFileUrl(s.cover)
-                      )?.cover ||
-                      candidate.sources.find((s) => s.url !== source.url && s.cover)?.cover ||
-                      null
-                    }
+                    /* covers saved on this machine first: those are sure to load */
+                    otherCovers={candidate.sources
+                      .filter((s) => s.url !== source.url && s.cover)
+                      .map((s) => s.cover)
+                      .sort((a, b) => isLocalFileUrl(b) - isLocalFileUrl(a))}
                     /* Fix B (2026-05-07): pass the full candidate so the card
                        can build a prefetched-alts payload. Without this each
                        card only knows its own source and would still trigger

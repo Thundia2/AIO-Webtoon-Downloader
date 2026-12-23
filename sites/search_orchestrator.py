@@ -32,14 +32,17 @@ import json
 import os
 import queue
 import re
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from . import fuzzy_match
+from . import cf_pass as _cf_pass
 from . import cf_state
 from .base import BaseSiteHandler, SearchHit, SiteBusyError
+from .check_feed import CheckFeed
 
 
 # --- Tunables -----------------------------------------------------------
@@ -97,12 +100,12 @@ PROBE_FAILURE_TTL_S = 3600  # 1 hour
 # Hosts re-encode rarely, so a (site, series) is re-matched about once a month.
 IMG_QUALITY_TTL_S = 30 * 24 * 3600
 
-# Only sources whose seed_quality is at or above this take part in the
-# matched-page probe (grep _probe_eligible). Sites at >= 0.65 are the ones
-# explicitly listed in sites/quality_seed.json — the candidates that actually
-# compete for "best source"; the long tail of Madara/MangaThemesia extras
-# (default seed 0.50) keeps its seed as its rating, which bounds the probe
-# phase. The same threshold powers the --multi-source-quality-min default.
+# Default floor on a site's seed_quality for the matched-page probe (grep
+# _probe_eligible); the user's quality slider (--multi-source-quality-min, whose default
+# is the same) replaces it through search_all(probe_min_seed). At 0.65 most sites listed
+# in sites/quality_seed.json take part; the listed ones below it (manganato, manhuaus...)
+# and the long tail of Madara/MangaThemesia extras (default seed 0.50) keep their seed as
+# their rating, which bounds the probe phase.
 CHAPTER_PROBE_MIN_SEED = 0.65
 
 # Gate for the official-publisher tiebreaker in source_rank_key. is_official wins
@@ -141,7 +144,7 @@ PROBE_PHASE_DEADLINE_S = 240.0
 # at _FANOUT_DEADLINE_S and moves on, but the straggler threads keep running;
 # any that complete before result finalization (after the probe phase) merge
 # their hits with title-match + seed/cached quality only (they are never
-# probed — user decision 2026-07-12). See search_all's fan-out block + the late-adoption
+# probed — user decision 2026-07-12). See search_all's fan-out block + the late-answers
 # block near the end of search_all.
 #
 # _FANOUT_MAX widens the fan-out beyond --search-parallelism (which also
@@ -342,7 +345,7 @@ def _quality_basis(s: "SourceEntry") -> str:
       - "unreachable": every non-timeout fetch failed, or no readable chapter;
         rated 0.0 and sinks.
       - "pending": timed out or cut by the deadline; seed shows, re-probed soon.
-      - "seed": not probed (seed below CHAPTER_PROBE_MIN_SEED, outside the
+      - "seed": not probed (seed below search_all's probe_min_seed, outside the
         probe scope, SKIP_QUALITY_PROBE, skip_probe_sites, late fan-out).
 
     Cross-file: emitted as `quality_basis` in SeriesCandidate.to_json; read by
@@ -690,6 +693,31 @@ class ImageQualityCache:
         ("mangadex:", "img_quality.purged-mangadex-linkouts"),
     )
 
+    def reload(self) -> None:
+        """Take in what other jobs wrote since, before a write that comes long after
+        __init__: put_records writes the whole state. Merged, not replaced: a job
+        that loaded the file before our write and wrote after it has dropped our
+        records from it."""
+        with self._lock:
+            mine = self._state
+            self._load_snapshot()
+            if self._state is mine:
+                return  # nothing readable
+            now = time.time()
+            for key, rec in mine.items():
+                if float(rec.get("expires_at") or 0.0) <= now:
+                    continue
+                theirs = self._state.get(key)
+                if theirs is None:
+                    self._state[key] = rec
+                    continue
+                pairs = dict(theirs["pairs"])
+                for peer, edge in rec["pairs"].items():
+                    if peer not in pairs or (edge.get("at") or 0) > (pairs[peer].get("at") or 0):
+                        pairs[peer] = edge
+                newest = rec if rec["expires_at"] > theirs["expires_at"] else theirs
+                self._state[key] = {**newest, "pairs": pairs}
+
     def _run_one_shot_purges(self) -> None:
         cache_dir = os.path.dirname(self._snapshot_path)
         for prefix, marker_name in self._ONE_SHOT_PURGES:
@@ -1010,15 +1038,16 @@ def _edges_among(records: Dict, extra=()) -> List:
     return list(out.values())
 
 
-def _probe_eligible(src: "SourceEntry", skip_probe_sites: Optional[Set[str]]) -> bool:
+def _probe_eligible(src: "SourceEntry", skip_probe_sites: Optional[Set[str]],
+                    min_seed: float = CHAPTER_PROBE_MIN_SEED) -> bool:
     """Whether a source takes part in image-quality rating at all: seed >=
-    CHAPTER_PROBE_MIN_SEED (the long tail of foreign-language extras stays on
-    its seed, and the fallback filter drops it anyway), not in
+    min_seed (what is below stays on its seed, and the fallback filter, which gets
+    the same floor, drops it), not in
     skip_probe_sites, a registered handler without SKIP_QUALITY_PROBE. Shared
     by _run_match_phase and _rate_candidate_from_cache so a late hit cannot
     change who is rated."""
     from . import get_handler_by_name
-    if src.seed_quality < CHAPTER_PROBE_MIN_SEED:
+    if src.seed_quality < min_seed:
         return False
     if skip_probe_sites and src.site in skip_probe_sites:
         return False
@@ -1027,19 +1056,30 @@ def _probe_eligible(src: "SourceEntry", skip_probe_sites: Optional[Set[str]]) ->
 
 
 def _rate_candidate_from_cache(cand: "SeriesCandidate", img_cache: "ImageQualityCache",
-                               skip_probe_sites: Optional[Set[str]] = None) -> None:
+                               skip_probe_sites: Optional[Set[str]] = None,
+                               min_seed: float = CHAPTER_PROBE_MIN_SEED) -> None:
     """Re-rate a candidate entirely from the cache (which already holds this
-    run's results): used after late fan-out adoption, which adds sources but
-    runs no probe. Only probe-eligible sources are rated, as in the phase."""
+    run's results): for late answers, which add sources but run no probe. Only
+    probe-eligible sources are rated, as in the phase."""
     records = {}
     for src in cand.sources:
-        if not _probe_eligible(src, skip_probe_sites):
+        if not _probe_eligible(src, skip_probe_sites, min_seed):
             continue
         rec = img_cache.get_record(src.site, src.url)
         if rec is not None:
             records[_src_key(src)] = rec
     if records:
         _apply_ratings(cand.sources, {k: r[0] for k, r in records.items()}, _edges_among(records))
+
+
+def release_own_browsers() -> None:
+    """Let go of the browsers this process opened on shared profiles (OWN_BROWSER
+    handlers). For a search that stays alive after its result: a download may need
+    the profile. The next use opens the browser again."""
+    for name in ("mangafire_vrf", "comix"):
+        module = sys.modules.get(f"sites.{name}")
+        if module is not None:
+            module.release_browser()
 
 
 def _run_match_phase(
@@ -1057,6 +1097,8 @@ def _run_match_phase(
     probe_inflight: Dict[Tuple[str, str], float],
     probe_times: List[Tuple[str, float]],
     fanout_elapsed: float,
+    own_browsers: Optional[Set[str]] = None,
+    min_seed: float = CHAPTER_PROBE_MIN_SEED,
 ) -> None:
     """search_all's image-quality phase: rate every probe-eligible source of the
     candidates in scope by comparing the SAME pages across sources
@@ -1067,9 +1109,17 @@ def _run_match_phase(
     picks run, plus ONE cached anchor peer per candidate (the best-rated) so the
     new sources have a page in common with the rated ones. One session covers
     every candidate, so the probe pool and the phase deadline stay shared.
-    Results go to the cache in one write."""
+    Results go to the cache in one write.
+
+    own_browsers: the only OWN_BROWSER sites whose sources may be probed or used as
+    the anchor (None: all); the others are served from the cache. An update runs
+    minutes after the search, when that browser's profile may be a download's, so it
+    names just the sites that joined after their check."""
     from . import get_handler_by_name
     from .match_session import MatchSession, DEPTH_TOP, DEPTH_OTHER, no_page_evidence
+
+    def barred(h: Any) -> bool:
+        return own_browsers is not None and getattr(h, "OWN_BROWSER", False) and h.name not in own_browsers
 
     plans = []
     session_members = []
@@ -1079,7 +1129,7 @@ def _run_match_phase(
         elig = []
         for src in cand.sources:
             hit = hit_by_url.get(src.url)
-            if hit is None or not _probe_eligible(src, skip_probe_sites):
+            if hit is None or not _probe_eligible(src, skip_probe_sites, min_seed):
                 continue
             elig.append((src, hit, get_handler_by_name(src.site)))
         cached = {}
@@ -1089,12 +1139,14 @@ def _run_match_phase(
                 cached[_src_key(src)] = rec
         served = [k for k, (v, _) in cached.items() if v.status == "served"]
         need = [(src, hit, h) for src, hit, h in elig
-                if _needs_probe(_src_key(src), cached.get(_src_key(src)), depth, served)]
+                if _needs_probe(_src_key(src), cached.get(_src_key(src)), depth, served)
+                and not barred(h)]
         n_cached += len(elig) - len(need)
         members = list(need)
         if need:
             need_keys = {_src_key(s) for s, _, _ in need}
-            linked = [k for k in served if k not in need_keys]
+            unused = {_src_key(s) for s, _, h in elig if barred(h)}
+            linked = [k for k in served if k not in need_keys and k not in unused]
             if linked:
                 # the anchor: the best cached copy by the cached ratings
                 pre = {k: cached[k][0] for k in linked}
@@ -1215,6 +1267,15 @@ def _run_match_phase(
 
 
 # --- Search-health classification --------------------------------------
+# Why a site that found nothing could not be read (sites/cf_state.py kinds):
+# kind, also its site_health status -> (reason, words for the log).
+_LEFT_OUT = {
+    cf_state.NEEDS_CHECK: ("cloudflare", "is behind a browser check"),
+    cf_state.RATE_LIMITED: ("rate_limited", "is rate limited"),
+    cf_state.REFUSED: ("refused", "refuses this connection"),
+}
+
+
 def _classify_site_health(
     fanout_s: Optional[float],
     probe_s: Optional[float],
@@ -1387,10 +1448,11 @@ def _run_reachability_probe(
                 return
             verdict: Optional[bool] = None
             try:
-                verdict = _probe_site_reachable(
-                    p["handler"], scraper_factory,
-                    timeout_s=SEARCH_REACHABILITY_TIMEOUT_S,
-                )
+                with _cf_pass.no_quiet_pass():  # see _fanout_worker
+                    verdict = _probe_site_reachable(
+                        p["handler"], scraper_factory,
+                        timeout_s=SEARCH_REACHABILITY_TIMEOUT_S,
+                    )
             except Exception:
                 verdict = None
             with rlock:
@@ -1428,6 +1490,7 @@ def search_all(
     img_quality_cache: Optional[ImageQualityCache] = None,
     seed_hits: Optional[List[SearchHit]] = None,
     skip_probe_sites: Optional[Set[str]] = None,
+    probe_min_seed: float = CHAPTER_PROBE_MIN_SEED,
     on_status: Optional[Callable[[str], None]] = None,
     seeded_only: bool = False,
     probe_candidate_limit: Optional[int] = None,
@@ -1435,6 +1498,7 @@ def search_all(
     exclude_sites: Optional[Set[str]] = None,
     diagnostics: Optional[dict] = None,
     title_variants: Optional[Sequence[str]] = None,
+    check_feed: Optional[CheckFeed] = None,
 ) -> List[SeriesCandidate]:
     """Fan out search across all search-capable handlers, dedupe, rank.
 
@@ -1461,6 +1525,9 @@ def search_all(
         direct-URL --multi-source path used to skip its committed primary, but
         the primary's pages are now what its alternatives are compared with and
         its edition decides which alternatives qualify.
+      probe_min_seed: a source whose site's seed_quality is below this is not
+        probed and keeps its seed; the callers pass the user's quality floor
+        (aio_search_cli.quality_floor).
       on_status: optional progress callback for human output (e.g., the
         "[*] Matching pages across N sources..." line).
       probe_candidate_limit: cap how many top candidates get their sources
@@ -1489,8 +1556,8 @@ def search_all(
         provided, search_all fills diagnostics["site_health"] (a list of
         {site, display_name, host, status, reason, fanout_s, probe_s} for every
         slow/down participating site, plus status "busy" for a site whose
-        search raised SiteBusyError, or "needs_check" for one that showed a
-        Cloudflare check — notices, not verdicts),
+        search raised SiteBusyError, and "needs_check", "rate_limited" or
+        "refused" for one that could not be read, see _LEFT_OUT),
         ["eligible_count"], ["tested_sites"] and ["phase_times"].
         Assembled at return under the fan-out/probe locks (stragglers may still
         be mutating the timing containers). See _classify_site_health.
@@ -1505,6 +1572,12 @@ def search_all(
         — see external_metadata's poisoned-synonym note): they widen
         admission. None/empty with no seed_hits = keyword search, scored and
         queried exactly as before.
+      check_feed: sites/check_feed.py. A site that answers with a browser check
+        is offered to it, passed beside this search and searched again. What is
+        back before the hits are grouped takes part like any other site; the rest
+        is the caller's to fetch after this returns: check_feed.regroup() gives
+        the whole list again with it, rated, and puts `diagnostics` right. None:
+        checked sites are only reported.
 
     Returns:
       List of SeriesCandidate, ranked best-first.
@@ -1538,8 +1611,9 @@ def search_all(
     # kept them from answering (mangafire's browser profile held by another AIO
     # process). Neither errored nor tested — see _emit_site_health.
     busy_names: Dict[str, str] = {}
-    # Sites that answered nothing because of a Cloudflare check (_behind_check).
-    check_names: Set[str] = set()
+    # name -> cf_state kind of the sites that found nothing because they could not be
+    # read: a check, a rate limit, a refusal (_left_out).
+    left_out: Dict[str, str] = {}
     blocked_skipped: List[Tuple[str, str, str]] = []  # (name, display_name, host)
 
     cache = probe_failure_cache  # may be None
@@ -1734,20 +1808,69 @@ def search_all(
                 break
         return merged
 
-    def _behind_check(handler: BaseSiteHandler) -> bool:
-        """True when the site answered nothing because of a Cloudflare check it
-        is still showing (sites/cf_state.py). Records it for _emit_site_health:
-        a notice like busy_names, not a failure of the site."""
-        host = cf_state.pending_for(handler)
-        if not host:
+    def _left_out(handler: BaseSiteHandler, passed: Optional[str] = None) -> bool:
+        """True when the site found nothing because it could not be read
+        (sites/cf_state.py: a check, a rate limit, a refusal). Records it for
+        _emit_site_health, and is no failure for the ProbeFailureCache: its hour
+        of silence would hide the reason from the next searches.
+
+        `passed`: this is the second search, with a pass for that page. Only that
+        host is named then: a handler with several addresses goes on to the
+        others after an honest "no results", and their checks say nothing new."""
+        unread = cf_state.unread(handler, only=passed)
+        if unread is None or unread.kind not in _LEFT_OUT:
             return False
         with fanout_lock:
-            check_names.add(handler.name)
+            left_out[handler.name] = unread.kind
+        offered = unread.kind == cf_state.NEEDS_CHECK and not passed and _offer(handler)
         if on_status:
-            on_status(f"[!] {handler.name}: {host} is behind a Cloudflare check; left out of this search")
+            on_status(f"[!] {handler.name}: {unread.host} {_LEFT_OUT[unread.kind][1]}; "
+                      + ("passing it" if offered else "left out of this search"))
         return True
 
-    def _run_one(handler: BaseSiteHandler) -> List[SearchHit]:
+    def _check_stays(handler: BaseSiteHandler) -> None:
+        """The feed got no pass. What its browser met may not be the check at all:
+        then the notice names that."""
+        unread = cf_state.unread(handler)
+        if unread is not None and unread.kind in _LEFT_OUT:
+            with fanout_lock:
+                same = left_out.get(handler.name) == unread.kind
+                left_out[handler.name] = unread.kind
+            # Not for nothing: a site being searched again is in no list right now.
+            if not same and diagnostics is not None and "tested_sites" in diagnostics:
+                _correct_site_health(set())  # else the snapshot is still to come
+
+    def _offer(handler: BaseSiteHandler) -> bool:
+        """Hand a checked site to the feed. One with a browser of its own
+        (OWN_BROWSER) only for a person: that browser has just failed to clear the
+        same check."""
+        if check_feed is None:
+            return False
+        pages = [cf_state.check_page(h) for h in cf_state.pending_hosts(handler)]
+        return check_feed.offer("comic", handler.name, getattr(handler, "display_name", handler.name),
+                                pages, lambda page: _search_passed(handler, page),
+                                lambda: _check_stays(handler),
+                                quiet=not getattr(handler, "OWN_BROWSER", False))
+
+    def _search_passed(handler: BaseSiteHandler, page: str) -> bool:
+        """The feed's `again`: one site once more, now with a pass for `page`."""
+        # Off the record until it shows a check again: a site that now times out
+        # is slow, not behind one.
+        cf_state.note_passed(page)
+        with fanout_lock:
+            left_out.pop(handler.name, None)
+        hits = _run_one(handler, passed=page)
+        with fanout_lock:
+            passed_hits[handler.name] = hits
+        if not hits and diagnostics is not None and "tested_sites" in diagnostics:
+            # The snapshot is out and there is nothing to regroup for, but the
+            # site is no longer left out of the search.
+            _correct_site_health(set())
+        if not hits and getattr(handler, "OWN_BROWSER", False):
+            release_own_browsers()  # with hits, the update that rates them is its last use
+        return bool(hits)
+
+    def _run_one(handler: BaseSiteHandler, passed: Optional[str] = None) -> List[SearchHit]:
         host = (handler.domains[0] if getattr(handler, "domains", None) else "") or ""
         try:
             scraper = scraper_factory(handler)
@@ -1757,7 +1880,7 @@ def search_all(
             # can't tear against a straggler still erroring past the barrier.
             with fanout_lock:
                 errored_names.add(handler.name)
-            if cache and host:
+            if cache and host and not passed:
                 cache.record_failure(host)
             return []
         try:
@@ -1767,7 +1890,9 @@ def search_all(
             )
             if not isinstance(hits, list):
                 hits = []
-            if not hits and _behind_check(handler):
+            with fanout_lock:
+                left_out.pop(handler.name, None)  # _emit_site_health's word on a site not done yet
+            if not hits and _left_out(handler, passed):
                 return []  # its other names would meet the same check
             hits = _search_other_names(
                 handler, scraper, hits, time.monotonic() - _primary_t0,
@@ -1796,14 +1921,17 @@ def search_all(
                 on_status(f"[!] {handler.name}: {e}")
             return []
         except Exception:
-            if _behind_check(handler):
+            with fanout_lock:
+                left_out.pop(handler.name, None)
+            if _left_out(handler, passed):
                 return []
             # Attribute this run's failure to the site for the health signal —
             # under fanout_lock so the return-time set(errored_names) snapshot
             # can't tear against a straggler still erroring past the barrier.
             with fanout_lock:
                 errored_names.add(handler.name)
-            if cache and host:
+            # Not for a second search: the first already spoke for the host.
+            if cache and host and not passed:
                 cache.record_failure(host)
             return []
 
@@ -1811,7 +1939,7 @@ def search_all(
     # WHY not ThreadPoolExecutor: (a) its `with`-block join waited for the
     # SLOWEST handler — the old `fut.result(timeout=per_site_timeout_s)` was
     # dead code because as_completed only yields already-finished futures,
-    # so the phase was unbounded in practice; (b) late adoption requires NOT
+    # so the phase was unbounded in practice; (b) taking late answers requires NOT
     # joining: a straggler past the barrier must keep running so its hits
     # can merge at finalization, and non-daemon executor threads would also
     # block interpreter exit on a wedged handler. Same daemon-thread pattern
@@ -1820,7 +1948,12 @@ def search_all(
     # — only COMPLETED calls record, so a slow-but-alive straggler is never
     # punished as a dead host.
     fanout_results: Dict[str, List[SearchHit]] = {}
+    # What the feed's second searches found (check_feed), apart from the first
+    # answers: a worker may still write a site's empty first one after its second.
+    passed_hits: Dict[str, List[SearchHit]] = {}
+    passed_in: Set[str] = set()  # of these, the sites the feed handed over (_all_hits)
     fanout_lock = threading.Lock()
+    health_lock = threading.Lock()  # diagnostics' site_health + tested_sites; taken before fanout_lock
     fanout_pending: Set[str] = {h.name for h in eligible}
     fanout_done = threading.Event()
     late_pending: Set[str] = set()
@@ -1845,7 +1978,11 @@ def search_all(
                 except queue.Empty:
                     return
                 _t = time.monotonic()
-                hits = _run_one(h)  # never raises; swallows + records per-host
+                # Saved check passes only: a search never waits on a hidden
+                # browser here, even inside a --multi-source download whose
+                # process allows them (sites/cf_pass.py).
+                with _cf_pass.no_quiet_pass():
+                    hits = _run_one(h)  # never raises; swallows + records per-host
                 with fanout_lock:
                     fanout_times[h.name] = time.monotonic() - _t
                     fanout_results[h.name] = hits or []
@@ -1867,9 +2004,6 @@ def search_all(
         with fanout_lock:
             late_pending = set(fanout_pending)
             fanout_slowest = sorted(fanout_times.items(), key=lambda kv: -kv[1])[:5]
-            for _name, hits in fanout_results.items():
-                if hits:
-                    all_hits.extend(hits)
         if on_status and fanout_slowest:
             on_status(
                 "[*] fan-out slowest: "
@@ -1900,12 +2034,60 @@ def search_all(
     # barrier and probe workers past the deadline can still be mutating these
     # containers, so a bare read risks "dict/list changed size during iteration".
     # `late_pending` holds sites still pending at the barrier; by the FINAL
-    # return the adoption block below has discarded any straggler that finished
+    # return _all_hits has discarded any straggler that finished
     # late (those keep a real fanout_times entry and classify "slow" instead),
     # leaving only genuinely never-finished sites (down/late_fanout). Excluded
     # (user-disabled) sites get no entry so a disabled site isn't re-flagged as
     # down. Consumed by aio_search_cli's --search-json payload → the UI's
     # SlowSitesCallout. Closure over the phase locals (read at call time).
+    def _notice(h: BaseSiteHandler, status: str, reason: str, fanout_s: Optional[float]) -> dict:
+        return {
+            "site": h.name,
+            "display_name": getattr(h, "display_name", h.name),
+            "host": (h.domains[0] if getattr(h, "domains", None) else "") or "",
+            "status": status,
+            "reason": reason,
+            "fanout_s": round(fanout_s, 1) if fanout_s is not None else None,
+            "probe_s": None,
+        }
+
+    def _correct_site_health(late: Set[str]) -> None:
+        """Put the snapshot right with what has happened since: `late` sites have
+        ended after all (well, slowly or with an error), a passed site is off the
+        notice, one whose second search failed is reachable but its search is not
+        working. No new reachability probe."""
+        with health_lock:
+            if diagnostics is None or "tested_sites" not in diagnostics:
+                return
+            with fanout_lock:
+                left, busy = dict(left_out), dict(busy_names)
+                again = set(passed_hits) - set(left) - set(busy)
+                errored = set(errored_names)
+                times = dict(fanout_times)
+            health = []
+            for e in diagnostics["site_health"]:
+                site = e["site"]
+                if site in again or (e["status"] in _LEFT_OUT and left.get(site) != e["status"]):
+                    continue
+                if site in late and (site not in errored or site in left or site in busy):
+                    continue  # its new entry, if it needs one, is made below
+                health.append(e)
+            listed = {e["site"] for e in health}
+            for h in eligible:
+                if h.name in listed:
+                    continue
+                fo = times.get(h.name)
+                if h.name in left:
+                    health.append(_notice(h, left[h.name], _LEFT_OUT[left[h.name]][0], fo))
+                elif h.name in busy:
+                    health.append(_notice(h, "busy", busy[h.name], fo))
+                elif h.name in again and h.name in errored:
+                    health.append(_notice(h, "slow", "search_error", fo))
+                elif h.name in late and fo is not None and fo >= SEARCH_SLOW_FANOUT_S:
+                    health.append(_notice(h, "slow", "slow_fanout", fo))
+            diagnostics["site_health"] = health
+            diagnostics["tested_sites"] = [h.name for h in eligible if h.name not in busy and h.name not in left]
+
     def _emit_site_health() -> None:
         if diagnostics is None:
             return
@@ -1915,7 +2097,14 @@ def search_all(
             _never = set(late_pending)
             _blocked = list(blocked_skipped)
             _busy = dict(busy_names)
-            _checks = set(check_names)
+            for h in eligible:
+                # A handler that waits out a rate limit is still at it here: late for
+                # that reason, not down. _run_one takes it off again when it ends.
+                if h.name in _never and h.name not in left_out:
+                    unread = cf_state.unread(h)
+                    if unread is not None and unread.kind == cf_state.RATE_LIMITED:
+                        left_out[h.name] = unread.kind
+            _left = dict(left_out)
         with probe_track_lock:
             _stuck = {site for (site, _u) in probe_inflight}
             _probe_by_site: Dict[str, float] = {}
@@ -1934,7 +2123,7 @@ def search_all(
             name = h.name
             if _exclude and name.lower() in _exclude:
                 continue
-            if name in _busy or name in _checks:
+            if name in _busy or name in _left:
                 continue  # reported as a notice below, never classified
             host = (h.domains[0] if getattr(h, "domains", None) else "") or ""
             fo = _ft.get(name)
@@ -2025,32 +2214,21 @@ def search_all(
                 "fanout_s": None,
                 "probe_s": None,
             })
-        # Sites this machine had no browser for ("busy") or that showed a Cloudflare
-        # check ("needs_check"): a NOTICE, not a verdict. The UI shows it but adds
-        # no strike (aio_core/search.py, grep NOTICE_STATUSES), and they are
+        # Sites this machine had no browser for ("busy") or that could not be read
+        # (_LEFT_OUT): the UI names each with its reason. No strike, except for a
+        # refusal (aio_core/search.py, grep NOTICE_STATUSES), and they are
         # left out of tested_sites below so a busy run doesn't decay a strike
         # either — the site simply wasn't measured this time.
         for h in eligible:
-            if (h.name not in _busy and h.name not in _checks) or (
-                _exclude and h.name.lower() in _exclude
-            ):
-                continue
-            fo = _ft.get(h.name)
-            _health.append({
-                "site": h.name,
-                "display_name": getattr(h, "display_name", h.name),
-                "host": (h.domains[0] if getattr(h, "domains", None) else "") or "",
-                "status": "busy" if h.name in _busy else cf_state.NEEDS_CHECK,
-                "reason": _busy.get(h.name, "cloudflare"),
-                "fanout_s": round(fo, 1) if fo is not None else None,
-                "probe_s": None,
-            })
+            if h.name in _busy:
+                _health.append(_notice(h, "busy", _busy[h.name], _ft.get(h.name)))
+            elif h.name in _left:
+                _health.append(_notice(h, _left[h.name], _LEFT_OUT[_left[h.name]][0], _ft.get(h.name)))
         if on_status and _reach:
             on_status(
                 f"[*] reachability: probed {len(_reach)} flagged site(s), "
                 f"{_unreachable_ct} unreachable"
             )
-        diagnostics["site_health"] = _health
         diagnostics["eligible_count"] = len(eligible)
         # The names of the sites actually fanned out this run (disabled /
         # seed-hit / blocked / unseeded sites never enter `eligible`). The UI
@@ -2060,21 +2238,17 @@ def search_all(
         # untouched. Without this the UI can't tell "tested & ok" from "not
         # tested", so recovered sites would never drop off the recommend list.
         # Cross-file: useDownloader.js setSearchSiteHealth fold (grep tested_sites).
-        diagnostics["tested_sites"] = [
-            h.name for h in eligible if h.name not in _busy and h.name not in _checks
-        ]
+        with health_lock:
+            diagnostics["site_health"] = _health
+            diagnostics["tested_sites"] = [
+                h.name for h in eligible if h.name not in _busy and h.name not in _left
+            ]
+        if check_feed is not None:
+            _correct_site_health(set())  # sites passed since the sets above were read
         diagnostics["phase_times"] = {
             "fanout": round(_fanout_elapsed, 1),
             "probe": round(_probe_elapsed, 1),
         }
-
-    if not all_hits:
-        # Nothing matched by the barrier and no seeds. Stragglers (if any)
-        # are abandoned here — an empty result at ~the barrier matches the
-        # user's "stop waiting" semantics; a handler that alone needs >60s
-        # for the only hits is the degenerate case we accept.
-        _emit_site_health()
-        return []
 
     if seed_title_variants and on_status:
         _shown = ", ".join(seed_title_variants[:3])
@@ -2084,442 +2258,373 @@ def search_all(
             f"alt-title(s): {_shown}{_more}"
         )
 
-    # Score every hit against the query.
-    scored: List[Tuple[float, SearchHit]] = []
-    below_floor: List[SearchHit] = []
-    for hit in all_hits:
-        score = _best_title_match(query, hit, seed_title_variants)
-        if score >= min_match:
-            scored.append((score, hit))
-        else:
-            below_floor.append(hit)
+    def _title_order(c: SeriesCandidate) -> float:
+        return max((s.title_match for s in c.sources), default=0.0)
 
-    if not scored:
-        _emit_site_health()
-        return []
+    def _all_hits(take: bool = True) -> List[SearchHit]:
+        """Every hit in hand: seeds, the sites that answered (stragglers past the
+        barrier once they do), and the passed sites the feed handed over. `take`:
+        those it has now, too; False where they could not be rated."""
+        if check_feed is not None and take:
+            passed_in.update(check_feed.take("comic"))
+        with fanout_lock:
+            for name in [n for n in late_pending if n in fanout_results]:
+                late_pending.discard(name)
+                late_in.add(name)
+            return [*(seed_hits or []),
+                    *(h for hits in list(fanout_results.values()) for h in hits),
+                    *(h for name in sorted(passed_in) for h in passed_hits.get(name, []))]
 
-    # Group by canonical title key. Within a candidate, multiple sources may
-    # appear; we rank them per-candidate and emit one candidate per group.
-    #
-    # Merge strategy: union-find over normalized title-keys.
-    # Each hit contributes its primary key + every alt-title key as members of
-    # one set. Any two hits whose keysets overlap end up in the same group.
-    # This is symmetric — site A returning "Frieren ..." with "Sousou no
-    # Frieren" as alt and site B returning "Sousou no Frieren" with no useful
-    # alts will still merge, regardless of which arrived first. The earlier
-    # one-directional approach (only fold new hit's alts into existing groups)
-    # missed that case.
-    parent: Dict[str, str] = {}
-
-    def _find(k: str) -> str:
-        path: List[str] = []
-        while parent.get(k) and parent[k] != k:
-            path.append(k)
-            k = parent[k]
-        for p in path:
-            parent[p] = k
-        parent.setdefault(k, k)
-        return k
-
-    def _union(a: str, b: str) -> None:
-        ra, rb = _find(a), _find(b)
-        if ra != rb:
-            parent[ra] = rb
-
-    def _hit_merge_keys(hit: SearchHit) -> List[str]:
-        keys: List[str] = []
-        for t in [hit.title, *(hit.alt_titles or [])]:
-            k = _title_merge_key(t)
-            if k and k not in keys:
-                keys.append(k)
-        return keys
-
-    # Pass 1: build keysets per hit; union all keys within a hit; track which
-    # hits ended up in which root.
-    hit_keys: List[Tuple[float, SearchHit, List[str]]] = []
-    # merge key -> best title-match of an ADMITTED hit carrying it. The
-    # evidence anchored admission (below) and the late-adoption block read.
-    anchor_score: Dict[str, float] = {}
-    for score, hit in scored:
-        keys = _hit_merge_keys(hit)
-        if not keys:
-            continue
-        for k in keys:
-            _find(k)  # ensure node exists
-            if score > anchor_score.get(k, 0.0):
-                anchor_score[k] = score
-        for k in keys[1:]:
-            _union(keys[0], k)
-        hit_keys.append((score, hit, keys))
-
-    # ANCHORED ADMISSION (2026-10-17). A hit below the title-match floor is
-    # admitted when one of its titles has exactly the merge key of a title an
-    # ADMITTED hit carries — the other site already vouched for that title.
-    # WHY: the floor compares the query with each site's own spelling, and
-    # loses the right series whenever a site lists it differently from the
-    # query: mangahub's only title for Railgun is the romaji "To Aru Kagaku no
-    # Railgun" (0.50 vs the English query), and the floor's scorer is
-    # case-sensitive, so linewebtoon's "CHAINSAW MAN" scores 0.25 and
-    # mangafire's "SPY×FAMILY" 0.18. Each has a correctly-spelled twin on
-    # another site. Measured over 16 live searches: 38 hits admitted, about
-    # 32 correct; the wrong ones all come from _normalize_title dropping
-    # parentheticals ("(Novel)", "(Guide Book)"), an over-merge admitted hits
-    # already get.
-    # WHY not fix the scorer instead: making it case-insensitive admits 44-67
-    # hits of mostly NOISE, because WRatio gives 0.855 to any title sharing a
-    # single word with the query (memory search-title-gate-measurements).
-    # Three rules keep this from growing candidates out of noise:
-    #   * Anchors are only hits the FLOOR admitted — an anchored hit never
-    #     anchors another (no chaining).
-    #   * The hit attaches by its ONE best-scoring matching key and adds no
-    #     union, so it can join a group but never weld two groups together.
-    #   * It inherits that anchor's title-match: the key match is the
-    #     evidence, so it ranks as the title it matched (its own score is a
-    #     measure of the spelling, not of the series). Never above the
-    #     group's best, so candidate ORDER cannot change.
-    anchored_sites: List[str] = []
-    for hit in below_floor:
-        best_key, best = None, 0.0
-        for k in _hit_merge_keys(hit):
-            sc = anchor_score.get(k, 0.0)
-            if sc > best:
-                best_key, best = k, sc
-        if best_key is None:
-            continue
-        hit_keys.append((best, hit, [best_key]))
-        anchored_sites.append(hit.site)
-    if anchored_sites and on_status:
-        on_status(
-            f"[*] title anchoring: admitted {len(anchored_sites)} hit(s) below "
-            f"the match floor by exact title ({', '.join(sorted(set(anchored_sites)))})"
-        )
-
-    # Pass 2: bucket by root.
-    groups: Dict[str, List[Tuple[float, SearchHit]]] = {}
-    for score, hit, keys in hit_keys:
-        root = _find(keys[0])
-        groups.setdefault(root, []).append((score, hit))
-
-    # Source order: source_rank_key (module level), shared with
-    # aio_search_cli's fallback ranking. Applied at build time below, after the
-    # image-quality phase, and after late adoption.
-    from collections import Counter
-    candidates: List[SeriesCandidate] = []
-    # root-of-union-find → candidate object, for the late-adoption merge
-    # (a straggler's hit attaches to an existing candidate when any of its
-    # normalized title-keys _find()s to one of these roots).
-    candidate_by_root: Dict[str, SeriesCandidate] = {}
-    for key, members in groups.items():
-        # canonical_title: most-common title across the bucket; shortest as
-        # tiebreaker. Length-as-primary biases toward edition variants like
-        # "One Piece - Digital Colored Comics" over the canonical "One Piece"
-        # when 3 of 4 sources agree on the short name.
-        title_counts = Counter((h.title or "") for _, h in members if (h.title or ""))
-        if title_counts:
-            max_freq = max(title_counts.values())
-            top_titles = [t for t, c in title_counts.items() if c == max_freq]
-            canonical_title = min(top_titles, key=len)
-        else:
-            canonical_title = ""
-        # Year: take the max non-None year (most recent edition).
-        year = max(
-            (h.year for _, h in members if isinstance(h.year, int)),
-            default=None,
-        )
-        sources: List[SourceEntry] = []
-        # Dedupe within the same site — keep the highest title-match per site.
-        per_site_best: Dict[str, Tuple[float, SearchHit]] = {}
-        for score, hit in members:
-            cur = per_site_best.get(hit.site)
-            if cur is None or score > cur[0]:
-                per_site_best[hit.site] = (score, hit)
-        for site, (score, hit) in per_site_best.items():
-            seed_q = seed.get(site.lower(), 0.5)
-            # is_official is the AND of site-level handler.OFFICIAL_PUBLISHER
-            # (set by class attr) AND per-hit SearchHit.is_official (set by
-            # the handler's search() method when a single handler legitimately
-            # serves both official + non-official content — e.g. linewebtoon
-            # for Originals (official) vs Canvas (user-uploaded, not
-            # publisher-curated). hit.is_official=None means the handler
-            # didn't differentiate per-hit, so site-level is the only signal.
-            site_level = site.lower() in official_sites
-            per_hit = hit.is_official
-            if per_hit is None:
-                src_is_official = site_level
+    def _assemble(all_hits: List[SearchHit]) -> Tuple[List[SeriesCandidate], Dict[str, SearchHit]]:
+        """Score, group and order `all_hits` into unrated candidates, and the hits
+        the matched-page probe may use, by URL. Always from scratch: whatever comes
+        in later goes through here again with everything else, so the list is the
+        one the search would have given had it all answered in time (a late title
+        can join two groups, vouch for a hit below the floor, or be a hollowed-out
+        copy; user decision 2026-12-23, replacing a separate merge of late hits)."""
+        # Score every hit against the query.
+        scored: List[Tuple[float, SearchHit]] = []
+        below_floor: List[SearchHit] = []
+        for hit in all_hits:
+            score = _best_title_match(query, hit, seed_title_variants)
+            if score >= min_match:
+                scored.append((score, hit))
             else:
-                # AND ensures a rogue handler can't claim is_official without
-                # opting in via the class attribute.
-                src_is_official = bool(per_hit) and site_level
-            sources.append(
-                SourceEntry(
-                    site=site,
-                    url=hit.url,
-                    title=hit.title,
-                    cover=hit.cover,
-                    title_match=score,
-                    seed_quality=seed_q,
-                    composite_score=score,  # Phase 1a: composite = title_match
-                    chapter_count_hint=hit.chapter_count_hint,
-                    actual_chapter_count=hit.actual_chapter_count,
-                    dmca_likely=hit.dmca_likely,
-                    raw_score=hit.raw_score,
-                    is_official=src_is_official,
-                )
+                below_floor.append(hit)
+
+        if not scored:
+            return [], {}
+
+        # Group by canonical title key. Within a candidate, multiple sources may
+        # appear; we rank them per-candidate and emit one candidate per group.
+        #
+        # Merge strategy: union-find over normalized title-keys.
+        # Each hit contributes its primary key + every alt-title key as members of
+        # one set. Any two hits whose keysets overlap end up in the same group.
+        # This is symmetric — site A returning "Frieren ..." with "Sousou no
+        # Frieren" as alt and site B returning "Sousou no Frieren" with no useful
+        # alts will still merge, regardless of which arrived first. The earlier
+        # one-directional approach (only fold new hit's alts into existing groups)
+        # missed that case.
+        parent: Dict[str, str] = {}
+
+        def _find(k: str) -> str:
+            path: List[str] = []
+            while parent.get(k) and parent[k] != k:
+                path.append(k)
+                k = parent[k]
+            for p in path:
+                parent[p] = k
+            parent.setdefault(k, k)
+            return k
+
+        def _union(a: str, b: str) -> None:
+            ra, rb = _find(a), _find(b)
+            if ra != rb:
+                parent[ra] = rb
+
+        def _hit_merge_keys(hit: SearchHit) -> List[str]:
+            keys: List[str] = []
+            for t in [hit.title, *(hit.alt_titles or [])]:
+                k = _title_merge_key(t)
+                if k and k not in keys:
+                    keys.append(k)
+            return keys
+
+        # Pass 1: build keysets per hit; union all keys within a hit; track which
+        # hits ended up in which root.
+        hit_keys: List[Tuple[float, SearchHit, List[str]]] = []
+        # merge key -> best title-match of an ADMITTED hit carrying it. The
+        # evidence anchored admission (below) reads.
+        anchor_score: Dict[str, float] = {}
+        for score, hit in scored:
+            keys = _hit_merge_keys(hit)
+            if not keys:
+                continue
+            for k in keys:
+                _find(k)  # ensure node exists
+                if score > anchor_score.get(k, 0.0):
+                    anchor_score[k] = score
+            for k in keys[1:]:
+                _union(keys[0], k)
+            hit_keys.append((score, hit, keys))
+
+        # ANCHORED ADMISSION (2026-10-17). A hit below the title-match floor is
+        # admitted when one of its titles has exactly the merge key of a title an
+        # ADMITTED hit carries — the other site already vouched for that title.
+        # WHY: the floor compares the query with each site's own spelling, and
+        # loses the right series whenever a site lists it differently from the
+        # query: mangahub's only title for Railgun is the romaji "To Aru Kagaku no
+        # Railgun" (0.50 vs the English query), and the floor's scorer is
+        # case-sensitive, so linewebtoon's "CHAINSAW MAN" scores 0.25 and
+        # mangafire's "SPY×FAMILY" 0.18. Each has a correctly-spelled twin on
+        # another site. Measured over 16 live searches: 38 hits admitted, about
+        # 32 correct; the wrong ones all come from _normalize_title dropping
+        # parentheticals ("(Novel)", "(Guide Book)"), an over-merge admitted hits
+        # already get.
+        # WHY not fix the scorer instead: making it case-insensitive admits 44-67
+        # hits of mostly NOISE, because WRatio gives 0.855 to any title sharing a
+        # single word with the query (memory search-title-gate-measurements).
+        # Three rules keep this from growing candidates out of noise:
+        #   * Anchors are only hits the FLOOR admitted — an anchored hit never
+        #     anchors another (no chaining).
+        #   * The hit attaches by its ONE best-scoring matching key and adds no
+        #     union, so it can join a group but never weld two groups together.
+        #   * It inherits that anchor's title-match: the key match is the
+        #     evidence, so it ranks as the title it matched (its own score is a
+        #     measure of the spelling, not of the series). Never above the
+        #     group's best, so candidate ORDER cannot change.
+        anchored_sites: List[str] = []
+        for hit in below_floor:
+            best_key, best = None, 0.0
+            for k in _hit_merge_keys(hit):
+                sc = anchor_score.get(k, 0.0)
+                if sc > best:
+                    best_key, best = k, sc
+            if best_key is None:
+                continue
+            hit_keys.append((best, hit, [best_key]))
+            anchored_sites.append(hit.site)
+        if anchored_sites and on_status:
+            on_status(
+                f"[*] title anchoring: admitted {len(anchored_sites)} hit(s) below "
+                f"the match floor by exact title ({', '.join(sorted(set(anchored_sites)))})"
             )
 
-        # Cross-site chapter-count divergence detection. Two distinct
-        # failure modes share the same "actual << peers' max" signal:
-        #
-        # (a) DMCA-affected source: source's OWN chapter_count_hint claims
-        #     ~as many chapters as peers (so its metadata is intact) but
-        #     actual_chapter_count is far below — the hosted chapters were
-        #     hollowed by takedown. Originally caught:
-        #       - Witch Hat Atelier (MangaDex hint=96, actual=1, MF=96)
-        #       - One Piece (MangaDex hint=1181, actual=7, MF=1181)
-        #       - Eleceed (MangaDex hint=400+, actual=102 at 25.5%)
-        #     Flagged as dmca_likely → surfaced in to_json/UI.
-        #
-        # (b) Wrong-match / count outlier: source's OWN hint is missing or
-        #     also low — the source genuinely has those few chapters; it
-        #     just isn't the same series despite the union-find merge
-        #     (typically caused by short generic normalized titles like
-        #     "one piece" colliding with Canvas user uploads). Flagged as
-        #     count_outlier → ranking penalty WITHOUT the DMCA claim in
-        #     to_json (avoids users misreading a wrong-match for a
-        #     takedown).
-        #
-        # Both end up sinking to the back of the source list via
-        # source_rank_key's first element; the differentiator is purely semantic (which flag
-        # is surfaced in the JSON output).
-        #
-        # Threshold: actual < 50% of max peer hint. Tuned for Eleceed
-        # which slipped through at 25.5% under a 25% cap; 50% catches
-        # substantially-incomplete without false-positiving series where
-        # one source legitimately lags by a chapter or two.
-        max_other_count = 0
-        for s in sources:
-            if isinstance(s.chapter_count_hint, int) and s.chapter_count_hint > max_other_count:
-                max_other_count = s.chapter_count_hint
-        if max_other_count >= 10:
-            for s in sources:
-                if s.dmca_likely or s.count_outlier:
-                    continue
-                actual = s.actual_chapter_count
-                if not isinstance(actual, int) or actual >= max_other_count * 0.5:
-                    continue
-                own_hint = s.chapter_count_hint
-                if isinstance(own_hint, int) and own_hint >= max_other_count * 0.5:
-                    # Pattern (a): source claimed it has many, delivered few.
-                    s.dmca_likely = True
+        # Pass 2: bucket by root.
+        groups: Dict[str, List[Tuple[float, SearchHit]]] = {}
+        for score, hit, keys in hit_keys:
+            root = _find(keys[0])
+            groups.setdefault(root, []).append((score, hit))
+
+        # Source order: source_rank_key (module level), shared with
+        # aio_search_cli's fallback ranking. Applied at build time below and after
+        # every rating.
+        from collections import Counter
+        candidates: List[SeriesCandidate] = []
+        for key, members in groups.items():
+            # canonical_title: most-common title across the bucket; shortest as
+            # tiebreaker. Length-as-primary biases toward edition variants like
+            # "One Piece - Digital Colored Comics" over the canonical "One Piece"
+            # when 3 of 4 sources agree on the short name.
+            title_counts = Counter((h.title or "") for _, h in members if (h.title or ""))
+            if title_counts:
+                max_freq = max(title_counts.values())
+                top_titles = [t for t, c in title_counts.items() if c == max_freq]
+                canonical_title = min(top_titles, key=len)
+            else:
+                canonical_title = ""
+            # Year: take the max non-None year (most recent edition).
+            year = max(
+                (h.year for _, h in members if isinstance(h.year, int)),
+                default=None,
+            )
+            sources: List[SourceEntry] = []
+            # Dedupe within the same site — keep the highest title-match per site.
+            per_site_best: Dict[str, Tuple[float, SearchHit]] = {}
+            for score, hit in members:
+                cur = per_site_best.get(hit.site)
+                if cur is None or score > cur[0]:
+                    per_site_best[hit.site] = (score, hit)
+            for site, (score, hit) in per_site_best.items():
+                seed_q = seed.get(site.lower(), 0.5)
+                # is_official is the AND of site-level handler.OFFICIAL_PUBLISHER
+                # (set by class attr) AND per-hit SearchHit.is_official (set by
+                # the handler's search() method when a single handler legitimately
+                # serves both official + non-official content — e.g. linewebtoon
+                # for Originals (official) vs Canvas (user-uploaded, not
+                # publisher-curated). hit.is_official=None means the handler
+                # didn't differentiate per-hit, so site-level is the only signal.
+                site_level = site.lower() in official_sites
+                per_hit = hit.is_official
+                if per_hit is None:
+                    src_is_official = site_level
                 else:
-                    # Pattern (b): source either claims few or didn't expose
-                    # a hint at all — the union-find merge with the high-count
-                    # peer is almost certainly a false-positive driven by a
-                    # title-string collision (e.g. Canvas series titled
-                    # "One Piece" with 20 real episodes union-find-merged
-                    # with the actual 1100-chapter One Piece).
-                    s.count_outlier = True
-        # Sort now so output is deterministic even if the probe phase fails
-        # entirely; the same key re-sorts after it rates the sources.
-        sort_sources(sources)
-        cand_obj = SeriesCandidate(
-            canonical_title=canonical_title or key,
-            canonical_year=year,
-            sources=sources,
-        )
-        candidates.append(cand_obj)
-        candidate_by_root[key] = cand_obj
+                    # AND ensures a rogue handler can't claim is_official without
+                    # opting in via the class attribute.
+                    src_is_official = bool(per_hit) and site_level
+                sources.append(
+                    SourceEntry(
+                        site=site,
+                        url=hit.url,
+                        title=hit.title,
+                        cover=hit.cover,
+                        title_match=score,
+                        seed_quality=seed_q,
+                        composite_score=score,  # Phase 1a: composite = title_match
+                        chapter_count_hint=hit.chapter_count_hint,
+                        actual_chapter_count=hit.actual_chapter_count,
+                        dmca_likely=hit.dmca_likely,
+                        raw_score=hit.raw_score,
+                        is_official=src_is_official,
+                    )
+                )
+
+            # Cross-site chapter-count divergence detection. Two distinct
+            # failure modes share the same "actual << peers' max" signal:
+            #
+            # (a) DMCA-affected source: source's OWN chapter_count_hint claims
+            #     ~as many chapters as peers (so its metadata is intact) but
+            #     actual_chapter_count is far below — the hosted chapters were
+            #     hollowed by takedown. Originally caught:
+            #       - Witch Hat Atelier (MangaDex hint=96, actual=1, MF=96)
+            #       - One Piece (MangaDex hint=1181, actual=7, MF=1181)
+            #       - Eleceed (MangaDex hint=400+, actual=102 at 25.5%)
+            #     Flagged as dmca_likely → surfaced in to_json/UI.
+            #
+            # (b) Wrong-match / count outlier: source's OWN hint is missing or
+            #     also low — the source genuinely has those few chapters; it
+            #     just isn't the same series despite the union-find merge
+            #     (typically caused by short generic normalized titles like
+            #     "one piece" colliding with Canvas user uploads). Flagged as
+            #     count_outlier → ranking penalty WITHOUT the DMCA claim in
+            #     to_json (avoids users misreading a wrong-match for a
+            #     takedown).
+            #
+            # Both end up sinking to the back of the source list via
+            # source_rank_key's first element; the differentiator is purely semantic (which flag
+            # is surfaced in the JSON output).
+            #
+            # Threshold: actual < 50% of max peer hint. Tuned for Eleceed
+            # which slipped through at 25.5% under a 25% cap; 50% catches
+            # substantially-incomplete without false-positiving series where
+            # one source legitimately lags by a chapter or two.
+            max_other_count = 0
+            for s in sources:
+                if isinstance(s.chapter_count_hint, int) and s.chapter_count_hint > max_other_count:
+                    max_other_count = s.chapter_count_hint
+            if max_other_count >= 10:
+                for s in sources:
+                    if s.dmca_likely or s.count_outlier:
+                        continue
+                    actual = s.actual_chapter_count
+                    if not isinstance(actual, int) or actual >= max_other_count * 0.5:
+                        continue
+                    own_hint = s.chapter_count_hint
+                    if isinstance(own_hint, int) and own_hint >= max_other_count * 0.5:
+                        # Pattern (a): source claimed it has many, delivered few.
+                        s.dmca_likely = True
+                    else:
+                        # Pattern (b): source either claims few or didn't expose
+                        # a hint at all — the union-find merge with the high-count
+                        # peer is almost certainly a false-positive driven by a
+                        # title-string collision (e.g. Canvas series titled
+                        # "One Piece" with 20 real episodes union-find-merged
+                        # with the actual 1100-chapter One Piece).
+                        s.count_outlier = True
+            # Sort now so output is deterministic even if the probe phase fails
+            # entirely; the same key re-sorts after it rates the sources.
+            sort_sources(sources)
+            candidates.append(SeriesCandidate(
+                canonical_title=canonical_title or key,
+                canonical_year=year,
+                sources=sources,
+            ))
+        # Candidate order is pure title match, before and after any rating.
+        candidates.sort(key=_title_order, reverse=True)
+        return candidates, {h.url: h for _, h in scored}
 
     # ---- Image-quality phase: matched-page probe ----
     # Every probe-eligible source of the candidates in scope is rated by
     # comparing the SAME pages across sources (_run_match_phase,
     # sites/match_session.py). Cached sources are served from their verdicts +
     # pair edges; the rest are probed in one session that shares the pool and
-    # the PROBE_PHASE_DEADLINE_S deadline. Replaces the per-source chapter
-    # aggregate + cover probe + T3 pairwise pass (plan
+    # the PROBE_PHASE_DEADLINE_S deadline (plan
     # sync-temp/plans/image-ranker-rework.md, P2).
-    probe_scope: List[SeriesCandidate] = []   # read by late adoption below
-    if img_cache is not None and candidates:
-        # Candidate order is pure title match (the final sort below is the
-        # same); ranking first tells the phase which candidate is the top one
-        # (3 target chapters; others 1) and lets probe_candidate_limit cut the
-        # scope.
-        candidates.sort(
-            key=lambda c: max((s.title_match for s in c.sources), default=0.0),
-            reverse=True,
-        )
-        _probe_started = time.monotonic()
-        hit_by_url: Dict[str, SearchHit] = {h.url: h for _, h in scored}
-        # probe_candidate_limit (2026-07-12): candidates outside the scope keep
-        # img_quality_score=None -> seed, exactly like SKIP_QUALITY_PROBE
-        # sources; candidate RANK can't change because it's pure title match.
-        if probe_candidate_limit is not None:
-            probe_scope = candidates[: max(0, int(probe_candidate_limit))]
-        else:
-            probe_scope = candidates
+    rated_keys: Set[str] = set()
+
+    def _rate(candidates: List[SeriesCandidate], hit_by_url: Dict[str, SearchHit],
+              probe: bool, update: bool = False) -> None:
+        """Rate the candidates in scope and sort their sources. probe=False: from
+        the cache only, which holds this run's results too. `update`: a list is on
+        screen already; of the sites with a browser of their own only those that
+        joined since are probed then (_run_match_phase own_browsers)."""
+        if img_cache is None or not candidates:
+            return
+        # Ranked by title match already, which tells the phase which candidate is
+        # the top one (3 target chapters; others 1) and lets probe_candidate_limit
+        # (2026-07-12) cut the scope: candidates outside it keep
+        # img_quality_score=None -> seed, exactly like SKIP_QUALITY_PROBE sources.
+        scope = candidates if probe_candidate_limit is None else candidates[: max(0, int(probe_candidate_limit))]
+        cached_only = [c for c in candidates[len(scope):] if any(_src_key(s) in rated_keys for s in c.sources)]
         try:
-            _run_match_phase(
-                probe_scope,
-                hit_by_url=hit_by_url,
-                img_cache=img_cache,
-                scraper_factory=scraper_factory,
-                make_request=make_request,
-                fetch_memo=fetch_memo,
-                parallelism=parallelism,
-                skip_probe_sites=skip_probe_sites,
-                on_status=on_status,
-                probe_track_lock=probe_track_lock,
-                probe_inflight=probe_inflight,
-                probe_times=probe_times,
-                fanout_elapsed=_fanout_elapsed,
-            )
+            if probe:
+                _run_match_phase(
+                    scope,
+                    hit_by_url=hit_by_url,
+                    img_cache=img_cache,
+                    scraper_factory=scraper_factory,
+                    make_request=make_request,
+                    fetch_memo=fetch_memo,
+                    parallelism=parallelism,
+                    skip_probe_sites=skip_probe_sites,
+                    on_status=on_status,
+                    probe_track_lock=probe_track_lock,
+                    probe_inflight=probe_inflight,
+                    probe_times=probe_times,
+                    fanout_elapsed=_fanout_elapsed,
+                    own_browsers=set(passed_in) if update else None,
+                    min_seed=probe_min_seed,
+                )
+            else:
+                cached_only = [*scope, *cached_only]
         except Exception as _e:
             # ranking must survive a probe bug: sources keep their seed
             if on_status:
                 on_status(f"[!] Image-quality phase failed: {_e!r}; ranking on seed")
-        _probe_elapsed = time.monotonic() - _probe_started
+        for c in cached_only:
+            _rate_candidate_from_cache(c, img_cache, skip_probe_sites, probe_min_seed)
+        rated_keys.update(_src_key(s) for c in scope for s in c.sources)
         for c in candidates:
             sort_sources(c.sources)
 
-    # ---- Late fan-out adoption (2026-07-12) ----
-    # Stragglers that completed AFTER the soft barrier merge here — post-probe,
-    # pre-final-rank — ranked by title match with cached ratings only: no fresh
-    # probe (user decision 2026-07-12: a late site costs no visible time). The
-    # candidates they join are re-rated from the cache, which already holds this
-    # run's results (_rate_candidate_from_cache).
-    # Documented edge, accepted by the same decision: a late candidate with
-    # the best title-match can become candidates[0] with seed/cache-only
-    # quality, so --auto-pick then picks on title-match + seed. Late entries
-    # also skip the cross-site DMCA/count-outlier analysis (it ran at build
-    # time); hit-level dmca_likely (e.g. mangadex sets it per-hit) still
-    # rides in and still sinks in source_rank_key.
-    if late_pending:
-        with fanout_lock:
-            late_now: Dict[str, List[SearchHit]] = {
-                name: fanout_results[name]
-                for name in list(late_pending)
-                if name in fanout_results
-            }
-            for name in late_now:
-                late_pending.discard(name)
-        # Attach to an existing candidate when any normalized title-key
-        # resolves through the union-find to a known root (READ-ONLY lookups
-        # — parent is not mutated here, so pre-built candidates keep their
-        # roots); late hits that match no existing candidate cluster among
-        # THEMSELVES via late_key_map so two stragglers returning the same
-        # series form one new candidate, not two.
-        late_key_map: Dict[str, SeriesCandidate] = {}
-        adopted_hits = 0
-        adopted_into: List[SeriesCandidate] = []
-        adopted_sites: set = set()
-        for _name, hits in late_now.items():
-            for hit in hits or []:
-                score = _best_title_match(query, hit, seed_title_variants)
-                keys = _hit_merge_keys(hit)
-                if not keys:
-                    continue
-                anchored = score < min_match
-                if anchored:
-                    # Anchored admission, same rules as the build pass: only
-                    # pre-barrier admitted hits anchor, one key, no new group.
-                    best_key, best = None, 0.0
-                    for k in keys:
-                        sc = anchor_score.get(k, 0.0)
-                        if sc > best:
-                            best_key, best = k, sc
-                    if best_key is None:
-                        continue
-                    score, keys = best, [best_key]
-                target: Optional[SeriesCandidate] = None
-                for k in keys:
-                    if k in parent:
-                        target = candidate_by_root.get(_find(k))
-                        if target is not None:
-                            break
-                if target is None and anchored:
-                    # Its anchor's candidate was filtered out after the build;
-                    # an anchored hit never founds a candidate of its own.
-                    continue
-                if target is None:
-                    for k in keys:
-                        target = late_key_map.get(k)
-                        if target is not None:
-                            break
-                # Same is_official derivation as the build loop: site-level
-                # class attr ANDed with the per-hit flag when present.
-                site_level = hit.site.lower() in official_sites
-                per_hit = hit.is_official
-                src_is_official = (
-                    site_level if per_hit is None
-                    else (bool(per_hit) and site_level)
-                )
-                entry = SourceEntry(
-                    site=hit.site,
-                    url=hit.url,
-                    title=hit.title,
-                    cover=hit.cover,
-                    title_match=score,
-                    seed_quality=seed.get(hit.site.lower(), 0.5),
-                    composite_score=score,
-                    chapter_count_hint=hit.chapter_count_hint,
-                    actual_chapter_count=hit.actual_chapter_count,
-                    dmca_likely=hit.dmca_likely,
-                    raw_score=hit.raw_score,
-                    is_official=src_is_official,
-                )
-                if target is None:
-                    target = SeriesCandidate(
-                        # keys are space-stripped comparison keys — never a
-                        # display title (see _title_merge_key).
-                        canonical_title=hit.title or next(
-                            (a for a in (hit.alt_titles or []) if a), ""
-                        ),
-                        canonical_year=hit.year if isinstance(hit.year, int) else None,
-                        sources=[],
-                    )
-                    candidates.append(target)
-                for k in keys:
-                    late_key_map.setdefault(k, target)
-                # Per-site dedupe within the candidate — same rule as the
-                # build loop's per_site_best (highest title_match wins). A
-                # same-site entry can only pre-exist from THIS late batch:
-                # the handler was late, so none of its hits were in the
-                # pre-barrier build, and seeded sites never enter `eligible`.
-                existing = next(
-                    (s for s in target.sources if s.site == entry.site), None,
-                )
-                if existing is not None:
-                    if entry.title_match <= existing.title_match:
-                        continue
-                    target.sources[target.sources.index(existing)] = entry
-                else:
-                    target.sources.append(entry)
-                adopted_hits += 1
-                if not any(t is target for t in adopted_into):
-                    adopted_into.append(target)
-                adopted_sites.add(hit.site)
-        if adopted_hits:
-            # Re-rate the candidates that gained a source (cached verdicts and
-            # edges only) and re-sort them: adopted entries landed after the
-            # post-probe sort. In-memory apart from the cache lookups.
-            for c in adopted_into:
-                # candidates outside probe_candidate_limit stay on seed, as in
-                # the phase (a late hit must not change who is rated)
-                if img_cache is not None and any(c is p for p in probe_scope):
-                    _rate_candidate_from_cache(c, img_cache, skip_probe_sites)
-                sort_sources(c.sources)
-            if on_status:
-                on_status(
-                    f"[*] fan-out: merged {adopted_hits} late hit(s) from "
-                    f"{', '.join(sorted(adopted_sites))} (seed/cached rating "
-                    f"only — no probe)"
-                )
+    def _regroup() -> List[SeriesCandidate]:
+        """check_feed.regroup: the whole list again, with every site that got past
+        its check or was still searching when the last one was made, rated."""
+        late_in.clear()
+        if img_cache is not None:
+            img_cache.reload()  # minutes may have passed; put_records writes the whole file
+        candidates, hit_by_url = _assemble(_all_hits())
+        _rate(candidates, hit_by_url, probe=True, update=True)
+        _correct_site_health(set(late_in))
+        return candidates
 
-    # Rank candidates: best title_match across any of their sources.
-    candidates.sort(
-        key=lambda c: max((s.title_match for s in c.sources), default=0.0),
-        reverse=True,
-    )
+    late_in: Set[str] = set()  # stragglers _all_hits picked up
+    if check_feed is not None:
+        check_feed.regroup = _regroup
+    candidates, hit_by_url = _assemble(_all_hits())
+    if not candidates:
+        # Nothing matched by the barrier. Stragglers (if any) are abandoned here:
+        # an empty result at ~the barrier matches the user's "stop waiting"
+        # semantics. Checked sites are not: the feed goes on.
+        _emit_site_health()
+        if check_feed is not None:
+            check_feed.finish("comic")
+        return []
+    late_in.clear()
+    _probe_started = time.monotonic()
+    _rate(candidates, hit_by_url, probe=True)
+    _probe_elapsed = time.monotonic() - _probe_started
+
+    # ---- Late answers ----
+    # Stragglers that finished during the probe join here with cached ratings
+    # only: no fresh probe (user decision 2026-07-12: a late site costs no visible
+    # time). Documented edge, accepted by the same decision: a late candidate with
+    # the best title match can become candidates[0] with seed/cache-only quality,
+    # so --auto-pick then picks on title match + seed. Passed sites wait for the
+    # update, which rates them (check_feed.hold), unless the caller makes none.
+    with fanout_lock:
+        _late = any(n in fanout_results for n in late_pending)
+    if _late or (check_feed is not None and not check_feed.hold):
+        _known = len(passed_in)
+        candidates, hit_by_url = _assemble(_all_hits(take=check_feed is not None and not check_feed.hold))
+        _rate(candidates, hit_by_url, probe=False)
+        if on_status and (late_in or len(passed_in) > _known):
+            on_status(
+                f"[*] fan-out: merged late answers from "
+                f"{', '.join(sorted(late_in | passed_in))} (seed/cached rating only — no probe)"
+            )
+
     if on_status:
         on_status(
             f"[*] Search phases: fan-out {_fanout_elapsed:.1f}s · probe "
@@ -2527,12 +2632,11 @@ def search_all(
             f"{time.monotonic() - _phase_t0:.1f}s"
         )
 
-    # Emit the search-health snapshot on the success path too (defined after
-    # the fan-out barrier above; also called before the no-hits/no-match early
-    # returns). By this FINAL call the late-adoption block has run, so
-    # late_pending holds only never-finished sites and the probe phase's timing
-    # is included.
+    # After the late answers: late_pending holds only never-finished sites now,
+    # and the probe phase's timing is included.
     _emit_site_health()
+    if check_feed is not None:
+        check_feed.finish("comic")
 
     return candidates
 

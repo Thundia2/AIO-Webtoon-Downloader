@@ -52,6 +52,14 @@
       "linesExclude": ["Error: write EPIPE"]
     },
     {
+      "name": "a streamed search gives its results as records, not in the reply",
+      "params": {"kind": "search", "argv": ["--search", "Solo Leveling", "--search-stream"], "stream": true},
+      "reply": {"exitCode": 0, "cancelled": false, "timedOut": false, "spawnError": null},
+      "stdoutIncludes": ["\u001enot a record"],
+      "stdoutExcludes": ["canonical_title", "waiting"],
+      "recordsWaiting": [["checked"], []]
+    },
+    {
       "name": "a search fails",
       "params": {"kind": "search", "argv": ["--search", "fail now"], "stream": true},
       "reply": {"exitCode": 3, "cancelled": false, "timedOut": false, "spawnError": null},

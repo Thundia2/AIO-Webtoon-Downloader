@@ -119,7 +119,7 @@ class BrowserBackend(Protocol):
         """False means "I can navigate, but I can't get past an interactive
         challenge" — the caller then falls back to its own solver rather than
         burning a user interaction on a backend that cannot finish the job.
-        Patchright returns False (zendriver owns CF solving on desktop); a
+        Patchright returns False (sites/cf_pass.py owns CF solving on desktop); a
         WebView backend returns True (it can just show the page to the user)."""
         ...
 
@@ -127,7 +127,7 @@ class BrowserBackend(Protocol):
         """Past `url`'s check without asking anybody, from any job: the pass the
         browser holds (unless it is `rejected`, the cf_clearance just refused), or
         one earned in a page nobody sees. {"outcome": "passed" | "check" |
-        "blocked", "cookies": [...], "user_agent": str}; "check" = a person is
+        "blocked" | "rate_limited", "cookies": [...], "user_agent": str}; "check" = a person is
         needed. Raises when the site could not be loaded, or when unsupported."""
         ...
 
@@ -206,7 +206,7 @@ def custom_backend(profile: str = "default") -> Optional[BrowserBackend]:
 
     This is the function the three consumers actually call, and the reason
     desktop behavior cannot regress: each of them keeps its existing,
-    hard-won Patchright/zendriver code path verbatim and only diverts when
+    hard-won desktop code path verbatim and only diverts when
     somebody has explicitly supplied a browser via set_backend_factory.
 
     Concretely, that preserves things a generic backend would quietly drop —
@@ -258,6 +258,28 @@ atexit.register(reset)
 # ---------------------------------------------------------------------------
 
 
+def embedder_installed() -> bool:
+    """True when an embedder (Android) installed a backend factory. Cheap: builds
+    nothing. Desktop-only machinery (sites/cf_pass.py) stands down when it is True,
+    because the embedder earns and keeps passes itself."""
+    return _FACTORY is not None
+
+
+def app_data_root() -> str:
+    """The per-user folder every Python-side app file lives in (browser profiles,
+    saved check passes). aio-dl children get no Electron userData path, so this is
+    derived from the OS the same way in every process."""
+    if sys.platform == "win32":
+        root = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    elif sys.platform == "darwin":
+        root = os.path.join(os.path.expanduser("~"), "Library", "Application Support")
+    else:
+        root = os.environ.get("XDG_CACHE_HOME") or os.path.join(
+            os.path.expanduser("~"), ".cache"
+        )
+    return os.path.join(root, "AIO-Webtoon-Downloader")
+
+
 def _profile_dir(profile: str) -> str:
     """App-owned Chromium user-data dir, one per profile name.
 
@@ -270,15 +292,7 @@ def _profile_dir(profile: str) -> str:
     sites/mangafire_vrf.py:_profile_dir, whose per-consumer env overrides still
     win — see PatchrightBackend.__init__.
     """
-    if sys.platform == "win32":
-        root = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-    elif sys.platform == "darwin":
-        root = os.path.join(os.path.expanduser("~"), "Library", "Application Support")
-    else:
-        root = os.environ.get("XDG_CACHE_HOME") or os.path.join(
-            os.path.expanduser("~"), ".cache"
-        )
-    return os.path.join(root, "AIO-Webtoon-Downloader", f"{profile}-profile")
+    return os.path.join(app_data_root(), f"{profile}-profile")
 
 
 class PatchrightBackend:
@@ -465,8 +479,8 @@ class PatchrightBackend:
     @property
     def supports_challenge_solving(self) -> bool:
         # False ON PURPOSE. Patchright can navigate, but it has no interactive
-        # Cloudflare solver — zendriver owns that on desktop and already works
-        # (sites/crawlee_utils.py:_solve_cf_async). Claiming True here would
+        # Cloudflare solver here — sites/cf_pass.py owns that on desktop
+        # (through crawlee_utils.get_cf_session). Claiming True here would
         # route CF solving away from the code that can actually finish it.
         return False
 
@@ -478,5 +492,5 @@ class PatchrightBackend:
     ) -> Dict[str, Any]:
         raise BrowserUnavailable(
             "PatchrightBackend cannot solve interactive challenges; "
-            "sites/crawlee_utils.py falls back to zendriver on desktop"
+            "sites/crawlee_utils.py uses sites/cf_pass.py on desktop"
         )

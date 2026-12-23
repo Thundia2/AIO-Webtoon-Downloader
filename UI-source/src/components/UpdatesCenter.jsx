@@ -73,6 +73,8 @@ import { useBackHandler } from "@/hooks/useBackHandler";
 import { rowNewCount } from "@/hooks/useUpdateCheck";
 import { novelFacts, offered, rowPlan } from "@/lib/novel";
 import UnitPicker from "./novels/UnitPicker";
+import PassCheck from "./PassCheck";
+import { blockedSites, rowCheckPage } from "@/lib/checks";
 
 // Volume ticks share the panel's `deselections` Map under a second key per
 // series. NUL can't occur in a path, so it can't collide with a folderPath.
@@ -311,7 +313,10 @@ function SeriesRow({
       </>
     );
   } else if (isError) {
-    const message = row.error === "aborted" ? "cancelled" : (row.errorMessage || row.error || "check failed");
+    // recheck: the user passed the site's check, and the row is read again (aio_core/updates.py).
+    const message = row.recheck
+      ? "check passed, looking for new chapters…"
+      : row.error === "aborted" ? "cancelled" : (row.errorMessage || row.error || "check failed");
     subline = (
       <>
         <span>{siteLabel(row.site)}</span>
@@ -419,7 +424,8 @@ function SeriesRow({
           {isUpToDate && (
             <Check className="w-3.5 h-3.5 text-emerald-400" />
           )}
-          {isError && (
+          {isError && row.recheck && <Loader2 className="w-3.5 h-3.5 animate-spin text-zinc-400" />}
+          {isError && !row.recheck && (
             <AlertCircle
               className="w-3.5 h-3.5 text-red-400"
               title={row.errorMessage || row.error}
@@ -466,6 +472,12 @@ function SeriesRow({
         </div>
       </div>
 
+      {rowCheckPage(row) && (
+        <div className="relative px-4 pb-2 pl-[58px] space-y-1">
+          {row.volumesError && <p className="text-[11px] text-zinc-400">Volumes: {row.volumesError}</p>}
+          <PassCheck pages={[rowCheckPage(row)]} />
+        </div>
+      )}
       {isOpen && crossError && <p className="relative px-4 pb-2 pl-[58px] text-[11px] text-red-400">{crossError}</p>}
       {isOpen && novel && (
         <div className="relative px-4 pb-3 pl-[58px] space-y-2">
@@ -925,6 +937,8 @@ export default function UpdatesCenter({
     return { found, active, uptodate, errors };
   }, [seriesStates]);
 
+  const blocked = useMemo(() => blockedSites(seriesStates.values()), [seriesStates]);
+
   const totalFound = groups.found.length;
   const isScanning = scanState === "running";
   const isDone = scanState === "done";
@@ -990,7 +1004,7 @@ export default function UpdatesCenter({
             ? "CHECK FAILED"
             : cancelledClean
             ? "CANCELLED"
-            : unproven.length > 0
+            : unproven.length > 0 || groups.errors.length > 0 // not known of those
             ? "NOTHING NEW"
             : "ALL CLEAR"}
         </span>
@@ -1139,6 +1153,19 @@ export default function UpdatesCenter({
                 <span className="ml-auto tabular-nums">{s.count}</span>
               </button>
             ))}
+          </div>
+        )}
+        {/* One button for all of them; each blocked row has its own too (user decision 2026-12-23). */}
+        {blocked.length > 0 && (
+          <div className="mx-4 mt-3 max-h-40 shrink-0 overflow-y-auto rounded-md border border-info/25 bg-info/10 px-3 py-2 text-[11px] text-info-fg">
+            <p className="font-semibold">Sites that want a browser check</p>
+            {blocked.map((s) => (
+              <p key={s.host} className="flex gap-2">
+                <span className="truncate">{s.host}</span>
+                <span className="ml-auto shrink-0 tabular-nums">{s.count} series</span>
+              </p>
+            ))}
+            <PassCheck className="mt-1.5" pages={blocked.map((s) => s.page)} />
           </div>
         )}
         <div className="flex-1 overflow-y-auto">
