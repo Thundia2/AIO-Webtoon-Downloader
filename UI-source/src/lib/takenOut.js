@@ -11,11 +11,15 @@
 export const takenOutEntry = (kind, hit, query) =>
   ({ kind, site: hit.site, url: hit.url, title: hit.title, query, work: hit.work || "" });
 
+// Two spellings of one query, near enough to the engine's comparison (comic_key, name_key): the page has
+// to be the same one anyway.
+const queryKey = (q) => String(q ?? "").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "") || String(q ?? "");
+
 // `removed`: the engine kept it out of its row because of an entry, maybe one of another search.
 export function isTakenOut(entries, kind, hit, query) {
   return (Array.isArray(entries) ? entries : []).some((e) =>
     e?.kind === kind && e.site === hit.site && e.url === hit.url &&
-    (!!hit.removed || (!!hit.work && e.work === hit.work) || e.query === query));
+    (!!hit.removed || (!!hit.work && e.work === hit.work) || queryKey(e.query) === queryKey(query)));
 }
 
 // The comic search's candidates with what was just taken out in rows of its own at the end, as the next

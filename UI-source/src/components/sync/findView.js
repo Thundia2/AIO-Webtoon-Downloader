@@ -6,8 +6,9 @@
 // Rows come from the batch runner (electron/sync/find-sources.js, persisted
 // per target; the hook keeps them in findRows[targetId] by folder):
 //   {folder, query, include, state, candidates[≤5], pickUrl, multiSource,
-//    pinnedUrl, skip, error, searchedAt}
-//   candidate {title, canonicalTitle, year, best, sources[every site]}
+//    pinnedUrl, skip, error, searchedAt, nameSources?}
+//   candidate {title, canonicalTitle, year, best, sources[every site],
+//              work?, unclear?, onlyMatch?}
 //   source {site, url, title, cover, rating, chapters, qualityBasis,
 //           qualityReason, edition, titleMatch}
 // (the runner's header owns the field meanings).
@@ -27,6 +28,10 @@
 // when the user has said which series it is (a pickUrl or a pin) or the
 // search was sure on its own (matchReady). A guessed series downloads a
 // whole wrong manga into the folder, so a doubtful row costs one click.
+// With the look-up of other names the title database can be sure too
+// (onlyMatch), when at least two sites carry the series (user choice
+// 2026-12-23; on 76 recorded searches 61 right and 1 wrong, against 32 and 0
+// by the titles alone; tools/_measure_sync_ready.py).
 //
 // LINKED is asked from the config, not remembered (U4-11): a folder the
 // target already holds an alias for (sync/service.js OPS["add-alias"]) was
@@ -45,6 +50,7 @@
 // ============================================================
 
 import { buildPrefetchedAlts } from "../../lib/prefetchedAlts.js";
+import { isTakenOut } from "../../lib/takenOut.js";
 import { measuredRating, measuredTitle, qualityStatus } from "../../lib/qualityDisplay.js";
 
 /**
@@ -91,9 +97,11 @@ export function rowQueueArgs(row) {
   const c = rowCandidate(row);
   const s = rowSource(row);
   if (!c || !s) return {};
-  const args = { multiSource: row.multiSource };
-  if (row.multiSource) {
-    const alts = buildPrefetchedAlts(c.sources, s, c.canonicalTitle, c.year);
+  // Which of two series an unclear match is nobody knows: a download that looks for other sites
+  // itself would find those of either (SearchTab.jsx, grep candidate.unclear).
+  const args = { multiSource: row.multiSource && !c.unclear };
+  if (args.multiSource) {
+    const alts = buildPrefetchedAlts(c.sources, s, c.canonicalTitle, c.year, c.work);
     if (alts) args.prefetchedAlts = alts;
   }
   return args;
@@ -105,8 +113,10 @@ export function rowQueueArgs(row) {
 // read: the runner gets only the search JSON. Keep in sync by grep.
 const READY_TITLE_MATCH = 0.85;
 const READY_LEAD = 0.1;
+const READY_SITES = 2; // that carry a match which the title database is sure of
 
-/** A match's title score: its best site's (the search ranks matches by it). null when unknown. */
+/** A match's title score: its best site's. The search ranks matches by it, but not with the
+ * look-up of other names. null when unknown. */
 export function matchTitleScore(c) {
   let best = null;
   for (const s of (c && c.sources) || []) if (s && typeof s.titleMatch === "number" && (best == null || s.titleMatch > best)) best = s.titleMatch;
@@ -114,17 +124,22 @@ export function matchTitleScore(c) {
 }
 
 /**
- * The search was sure on its own: match 0 scores >= READY_TITLE_MATCH and
- * leads match 1 by >= READY_LEAD (or has no rival). A row searched before
+ * The search was sure on its own: the title database knows the name as this
+ * one series and READY_SITES carry it, or match 0 scores >= READY_TITLE_MATCH
+ * and leads every other match by >= READY_LEAD (or has no rival). A row searched before
  * titleMatch was recorded is never ready (unknown is not sure).
  */
 export function matchReady(row) {
   const list = (row && row.candidates) || [];
+  if (!list[0] || list[0].unclear) return false;
+  if (list[0].onlyMatch && (list[0].sources || []).length >= READY_SITES) return true;
   const top = matchTitleScore(list[0]);
   if (top == null || top < READY_TITLE_MATCH) return false;
-  const next = list.length > 1 ? matchTitleScore(list[1]) : null;
   // 1e-9: 0.95 - 0.85 is 0.0999… in floating point.
-  return next == null || top - next >= READY_LEAD - 1e-9;
+  return list.slice(1).every((c) => {
+    const s = matchTitleScore(c);
+    return s == null || top - s >= READY_LEAD - 1e-9;
+  });
 }
 
 /**
@@ -200,15 +215,28 @@ export function aliasFor(target, folder) {
   return list.find((a) => a && a.deviceFolder === folder) || null;
 }
 
+/** A stored row's matches without what the user has taken out of its series in the Search tab since
+ * ("Not this series"); a site the user picked in the sheet stays. */
+function _withoutTakenOut(row, takenOut) {
+  const out = (c, s) => s.url !== row.pickUrl && isTakenOut(takenOut, "comic", { site: s.site, url: s.url, work: c.work }, row.query);
+  return (row.candidates || []).flatMap((c) => {
+    const sources = (c.sources || []).filter((s) => s && !out(c, s));
+    if (sources.length === (c.sources || []).length) return [c];
+    return sources.length ? [{ ...c, sources, best: sources[0] }] : [];
+  });
+}
+
 /**
  * One view row per current device-only folder, in the ledger's order.
+ * takenOut: settings.notThisSeries.
  * state: unsearched | queued | searching | done | error | cancelled (runner
  * states, plus `unsearched` for a folder without a row).
  */
-export function findRows(items, rowsByFolder, target) {
+export function findRows(items, rowsByFolder, target, takenOut) {
   const rows = rowsByFolder || {};
   return (items || []).map((d) => {
-    const r = rows[d.name] || null;
+    const stored = rows[d.name] || null;
+    const r = stored && { ...stored, candidates: _withoutTakenOut(stored, takenOut) };
     const alias = aliasFor(target, d.name);
     const url = rowUrl(r);
     const skip = !!(r && r.skip);
@@ -227,6 +255,7 @@ export function findRows(items, rowsByFolder, target) {
       multiSource: r && typeof r.multiSource === "boolean" ? r.multiSource : null,
       pinnedUrl: (r && r.pinnedUrl) || null,
       error: (r && r.error) || null,
+      nameSources: (r && r.nameSources) || null,
       skip,
       url,
       linked: alias ? alias.url || alias.identityKey || alias.pcFolder || "" : null,
@@ -238,9 +267,20 @@ export function findRows(items, rowsByFolder, target) {
   });
 }
 
-/** Folders a Search press would run: not skipped, not linked, not already found. */
+/** Folders a Search press would run: not skipped, not linked, not already found. After a repeated search
+ * that failed, not those the user has named among the kept results (find-sources.js _runs). */
 export function searchable(rows) {
-  return (rows || []).filter((r) => !r.skip && r.linked == null && r.state !== "done");
+  return (rows || []).filter((r) => !r.skip && r.linked == null && r.state !== "done" && !(r.state === "error" && r.confirmed));
+}
+
+/** Folders the "Search again" button runs: found or not, but the user has not said which series it is. */
+export function searchableAgain(rows) {
+  return (rows || []).filter((r) => !r.skip && r.linked == null && r.state === "done" && !r.confirmed);
+}
+
+/** The title databases that knew a name of the shown rows, for the credit. */
+export function nameSourcesOf(rows) {
+  return [...new Set((rows || []).flatMap((r) => r.nameSources || []))].sort();
 }
 
 // The two helpers below take a candidate (they read its best site) or a
@@ -315,7 +355,7 @@ export function findStatusLine(find, targetId, rows) {
     if (find.waiting) return WAITING_COPY[find.waiting] || "Waiting";
     return `Searching ${Math.min(find.done + 1, find.total)} of ${find.total}…`;
   }
-  const found = list.filter((r) => r.state === "done" && r.candidates.length).length;
+  const found = list.filter((r) => (r.state === "done" || r.state === "error") && r.candidates.length).length;
   const searched = list.filter((r) => r.state === "done" || r.state === "error").length;
   if (!searched) return null;
   return `${found} of ${list.length} found a source.`;

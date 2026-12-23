@@ -156,12 +156,15 @@ def tab_argv_options(stored: dict, shown: dict) -> dict:
 def sync_options(stored: dict) -> dict:
     """Device Sync's find-sources options: the saved Search-tab options
     (seeded-only unless turned off), the global settings, the network cap.
-    Was sync/find-sources.js _searchOptions."""
+    Was sync/find-sources.js _searchOptions, which knew no title look-up."""
     so_raw = stored.get("searchOpts")
     # searchKind: a comic on the device must not be linked to a novel.
     so = {k: v for k, v in jsval.spread(so_raw).items() if k != "searchKind"} if jsval.truthy(so_raw) else {}
     current = jsval.get(so_raw, "searchParallelism") if jsval.truthy(so_raw) else jsval.UNDEFINED
-    return {**so, "seededOnly": so.get("seededOnly") is not False,
+    names = names_options(stored)
+    if names:  # in the background, over many folders: a name is asked for at most once a day (works/resolve.py sweep)
+        names = {**names, "namesMaxAgeHours": max(24, names["namesMaxAgeHours"]), "namesSweep": True}
+    return {**so, **names, "seededOnly": so.get("seededOnly") is not False,
             "collapseSplits": stored.get("collapseSplits") is True, **_disabled(stored),
             "searchParallelism": capped_parallelism(current, stored.get("networkLimit"))}
 
@@ -193,6 +196,8 @@ def build_search_args(query: str, opts: dict) -> list:
             args.append("--no-blog-search")
     if g("namesLookup") is True:
         args += ["--names-lookup", "--names-max-age-hours", jsval.string(g("namesMaxAgeHours"))]
+        if g("namesSweep") is True:
+            args.append("--names-sweep")
     if isinstance(g("notThisSeries"), str):
         args += ["--not-this-series", g("notThisSeries")]
     if jsval.truthy(g("seededOnly")):
@@ -552,7 +557,8 @@ class Search:
         if not isinstance(op_id, str) or not op_id:
             raise ValueError("opId must be a non-empty string")
         query = _query(p)
-        opts = sync_options(self._stored())
+        stored = self._stored()
+        opts = sync_options(stored)
 
         def done(reply: dict) -> None:
             status, result, error = read_result(reply)
@@ -563,7 +569,7 @@ class Search:
             self._notify("search.found", {"opId": op_id, **body})
 
         self.engine.submit(Op(op_id=self.engine.new_id("find"), lane="sync-search", kind="search",
-                              owner=SYNC_OWNER, argv=build_search_args(query, opts), on_done=done))
+                              owner=SYNC_OWNER, argv=build_search_args(query, {**opts, **write_not_this_series(stored)}), on_done=done))
         return {"accepted": True}
 
     def _cancel_find(self, p: dict) -> dict:

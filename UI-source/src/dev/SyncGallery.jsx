@@ -158,11 +158,32 @@ const TAB_CASES = [
     },
     initial: { find: true, findOpen: ["Chainsaw Man", "Kagurabachi_", "Tis Time for Torture Princess"] },
   },
+  {
+    id: "tab-find-names",
+    title: "Tab: find sources, with the look-up of other names",
+    note: "One folder the title database is sure of (Ready, though no title resembles its name), one whose name two series have (Check match, no fallbacks), one whose repeated search failed (old results and the error). The credit is at the end.",
+    spec: {
+      tab: "planned",
+      findRows: (rows) => {
+        const src = (site, title, titleMatch, extra) => ({ site, url: `https://${site}.test/x`, title, cover: null, rating: 0.8, chapters: 40, qualityBasis: "matched", titleMatch, ...extra });
+        const match = (title, sources, extra) => ({ title, canonicalTitle: title, year: null, best: sources[0], sources, ...extra });
+        const known = match("The Lamp Eater", [src("mangakatana", "The Lamp Eater", 0, { admitted: "database" }), src("mangapill", "Eater of Lamps", 0, { admitted: "database" })], { work: "mangabaka:1", onlyMatch: true });
+        const unclear = match("The Lamp Eater", [src("mangahub", "The Lamp Eater", 1)], { unclear: true });
+        const states = [
+          { candidates: [known, match("Lamps", [src("dynasty", "Lamps", 0.85)])], nameSources: ["mangabaka"] },
+          { candidates: [unclear], nameSources: ["mangabaka"] },
+          { candidates: [match("Old result", [src("mangapill", "Old result", 0.9)])], state: "error", error: "no connection" },
+        ];
+        return rows.map((r, i) => ({ ...r, state: "done", error: null, pickUrl: null, pinnedUrl: null, skip: false, multiSource: true, ...states[i % 3] }));
+      },
+    },
+    initial: { find: true },
+  },
 ];
 
 function TabCase({ c }) {
   const sync = useDeviceSync({ source: makeSyncSource(c.spec) });
-  return <SyncTab sync={sync} contained initial={c.initial} libraryEntries={TAB_LIBRARY} onOpenSettings={() => {}} onQueueDownload={() => Promise.resolve()} onFindSource={() => {}} searchSettings={{ seededOnly: true, collapseSplits: false, multiSource: true }} />;
+  return <SyncTab sync={sync} contained initial={c.initial} libraryEntries={TAB_LIBRARY} onOpenSettings={() => {}} onQueueDownload={() => Promise.resolve()} onFindSource={() => {}} searchSettings={{ seededOnly: true, collapseSplits: false, multiSource: true, namesLookup: c.id === "tab-find-names" }} />;
 }
 
 // Library surfaces (U4): the recorded library-status over the recorded

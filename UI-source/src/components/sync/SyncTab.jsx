@@ -111,7 +111,7 @@ function useNow(active) {
  *   onFindSource({targetId, targetName, folder, query}) = single find (U4-6);
  *   onQueueDownload(url, args) = App's queueDownload; the download defaults
  *   go under `args` when the download starts ("defaultsPlus" recipe,
- *   lib/queueRecipe.js); searchSettings = the saved {seededOnly, collapseSplits} the
+ *   lib/queueRecipe.js); searchSettings = the saved search settings (FindSourcesSheet.jsx) the
  *   find-sources sheet names (and links to via onOpenSettings("search")).
  */
 export default function SyncTab({ sync, onOpenSettings, libraryEntries, loadLibrary, view: viewProp, onView, contained, initial, onFindSource, onQueueDownload, searchSettings }) {

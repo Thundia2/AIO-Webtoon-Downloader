@@ -48,7 +48,7 @@ class Resolution:
     query: str
     kind: str
     works: Tuple[Work, ...] = ()       # at most two, the likelier first; empty = search as if nobody had asked
-    same_named: Tuple[Work, ...] = ()  # every work of the kind with the typed name, `works` included
+    same_named: Tuple[Work, ...] = ()  # every work of the kind with the typed name (with `via`: related to it), `works` included
     via: Optional[Work] = None         # the work of the other kind whose relation led here
     # One per source asked: {"source", "status": "ok" | "cached" | "limited" | "failed" | "late", "detail"?}
     notes: List[dict] = field(default_factory=list, hash=False)

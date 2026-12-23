@@ -2604,7 +2604,8 @@ export default function SettingsTab({ settings, settingsLoaded = true, onSave, o
             <p className="text-[10px] text-muted-foreground mt-0.5">
               Sends what you type to MangaBaka, and to AniList when MangaBaka does not know it. Sites are then also asked for the
               series' other names, and each series is one row. A download with Multi-source looks for its other sources the same
-              way. Without an answer in 3 seconds the search goes on without it.
+              way. Without an answer in 3 seconds the search goes on without it. Device Sync looks up the folder names it
+              searches for too, each at most once a day, and may wait a few minutes for its turn.
             </p>
           </div>
         </div>

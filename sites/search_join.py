@@ -134,3 +134,13 @@ def rows(join: Join, scored: Sequence[Tuple[float, SearchHit]], floor: float, ho
     for r in out.values():
         r.members.sort(key=lambda m: (-m[0], m[1].site, m[1].url))
     return sorted(out.values(), key=order)
+
+
+def only_match(join: Join, found: Sequence[Row]) -> bool:
+    """Whether the first row is the typed series beyond doubt: the database has the typed name for one
+    comic only (not merely for a novel that led to one), its row is the first, and no other row holds a
+    source of just that title. Device Sync may download it into a folder unasked
+    (UI-source/src/components/sync/findView.js matchReady, which also wants two sites)."""
+    typed = comic_key(join.found.query)
+    return bool(found) and found[0].work is not None and join.found.via is None and len(join.found.same_named) == 1 and not any(
+        typed == comic_key(h.title or "") for r in found[1:] for _m, h in r.members)

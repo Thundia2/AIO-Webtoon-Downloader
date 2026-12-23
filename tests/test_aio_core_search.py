@@ -511,6 +511,18 @@ def test_sync_find_waits_for_a_sweep_and_cancels(rig):
     assert ev.of("search.found")[0] == {"opId": "f2", "ok": False, "cancelled": True, "error": "Search cancelled"}
 
 
+def test_sync_find_leaves_out_what_was_taken_out_of_its_series(rig, tmp_path, monkeypatch):
+    host, _, svc, _, stored = rig
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    entries = [{"kind": "comic", "site": "a", "url": "https://a/x", "query": "q", "work": ""}]
+    stored.update(namesLookup=True, notThisSeries=entries)
+    call(svc, "core.search.find", opId="f3", query="q")
+    argv = host.wait_exec(1)["argv"]
+    assert "--names-sweep" in argv
+    with open(argv[argv.index("--not-this-series") + 1], encoding="utf-8") as f:
+        assert json.load(f) == entries
+
+
 def test_sync_argv_is_find_sources_rule(rig):
     _, _, _, _, stored = rig
     assert S.build_search_args("Sync Q", S.sync_options(stored)) == [

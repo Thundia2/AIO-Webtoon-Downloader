@@ -454,10 +454,11 @@ class SeriesCandidate:
     work: str = ""         # that series: works/model.py Work.ref
     unclear: bool = False  # two series have this name and nothing says which it is: one source, no fallback of another row
     removed: bool = False  # the user took this one source out of its series ("Not this series")
+    only_match: bool = False  # the first row, when the look-up leaves no doubt that it is meant (search_join.only_match)
 
     def to_json(self) -> Dict:
         return {
-            **{k: v for k in ("work", "unclear", "removed") if (v := getattr(self, k))},
+            **{k: v for k in ("work", "unclear", "removed", "only_match") if (v := getattr(self, k))},
             "canonical_title": self.canonical_title,
             "canonical_year": self.canonical_year,
             "sources": [
@@ -2552,16 +2553,19 @@ def search_all(
         if join is None:
             candidates, hit_by_url = _by_title(mine)
         else:
-            from .search_join import rows
+            from .search_join import only_match, rows
             candidates, hit_by_url = [], {}
             start = home or (seed_hits[0] if seed_hits else None)
             if start is not None and any(site == start.site and same_page(url, start.url) for site, url in out):
                 start = None
-            for row in rows(join, [(_best_title_match(query, h, seed_title_variants), h) for h in mine], min_match, start):
+            found = rows(join, [(_best_title_match(query, h, seed_title_variants), h) for h in mine], min_match, start)
+            for row in found:
                 c = _candidate_of(row.members[0][1].title, row.members, row.by_name)
                 c.work, c.unclear = "" if row.work is None else join.found.works[row.work].ref, row.unclear
                 candidates.append(c)
                 hit_by_url.update((h.url, h) for _m, h in row.members)
+            if candidates:
+                candidates[0].only_match = only_match(join, found)
         # Always shown, whatever its title: else it could never be put back.
         for h in gone.values():
             c = _candidate_of(h.title, [(_best_title_match(query, h, seed_title_variants), h)])

@@ -54,17 +54,18 @@
 // ============================================================
 
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowRight, Check, ChevronDown, Download, Link2, Loader2, Pin, Search, Settings2, X } from "lucide-react";
+import { ArrowRight, Check, ChevronDown, Download, Link2, Loader2, Pin, RotateCcw, Search, Settings2, X } from "lucide-react";
 import { Badge, Button, Checkbox, Input } from "@/components/ui/primitives";
 import { Sheet } from "@/components/ui/overlay";
 import { cn } from "@/lib/utils";
 import { coverageModel } from "@/lib/chapterCoverage";
 import { MainCount } from "@/components/ChapterCoverage";
+import { NameSources } from "@/components/NamesCredit";
 import { Cover } from "./Ledger";
 import CoverageStrip from "./CoverageStrip";
 import CoverageSheet from "./CoverageSheet";
 import { configRefusalCopy } from "./copy";
-import { aliasFor, candidateScore, findQueueArgs, findRows, findStatusLine, otherMatches, ratingText, ratingTitle, rowCandidate, rowCoverage, rowQueueArgs, rowSites, rowSource, searchable, siteCoverageState, unmeasured } from "./findView";
+import { aliasFor, candidateScore, findQueueArgs, findRows, findStatusLine, otherMatches, ratingText, ratingTitle, rowCandidate, rowCoverage, rowQueueArgs, rowSites, rowSource, searchable, searchableAgain, nameSourcesOf, siteCoverageState, unmeasured } from "./findView";
 
 const XS = "h-7 px-2 text-xs gap-1 [&_svg]:h-3.5 [&_svg]:w-3.5";
 
@@ -115,13 +116,13 @@ function MatchBadge({ row }) {
     );
   if (row.ready)
     return (
-      <Badge variant="token-success" title="The search matched this title clearly ahead of any other">
+      <Badge variant="token-success" title="The title matches clearly better than any other, or the title database knows the name as this series alone and at least two sites have it">
         <Check aria-hidden="true" />
         Ready
       </Badge>
     );
   return (
-    <Badge variant="token-warning" title="The title match is weak or close to another match. Open the sources and confirm it, or pick another.">
+    <Badge variant="token-warning" title="The title match is weak, or another series could be meant. Open the sources and confirm it, or pick another.">
       Check match
     </Badge>
   );
@@ -212,9 +213,9 @@ function Picker({ row, open, panelId, onToggle }) {
       </button>
       {/* Queued WITH results = a row searched before file version 2 (only 5
           sites per match were kept then; find-sources.js _migrateRow re-queues it). */}
-      {row.state === "queued" && <span className="text-[11.5px] text-muted-foreground">Searched by an older version. Search again to see every site.</span>}
+      {row.state === "queued" && <span className="text-[11.5px] text-muted-foreground">From an earlier search. Search again to see every site.</span>}
       {/* A re-search keeps the old results on screen until the new ones land. */}
-      {row.state === "searching" && <RowState row={row} />}
+      {(row.state === "searching" || row.state === "error") && <RowState row={row} />}
     </div>
   );
 }
@@ -252,7 +253,7 @@ function SitesPanel({ row, busy, panelId, othersOpen, onOthersToggle, onPatch, o
       )}
       <div role="radiogroup" aria-label={`Download site for ${row.folder}`}>
         {sites.map(({ source, picked, fallback }) => (
-          <label key={source.url} className={cn("flex min-w-0 cursor-pointer items-center gap-2 rounded px-2 py-1 text-xs hover:bg-accent", picked && "bg-primary/[.06]")} title={source.url}>
+          <label key={source.url} className={cn("flex min-w-0 cursor-pointer items-center gap-2 rounded px-2 py-1 text-xs hover:bg-accent", picked && "bg-primary/[.06]")} title={[source.title, source.url].filter(Boolean).join("\n")}>
             <input type="radio" name={panelId} className="accent-primary" checked={picked} disabled={busy} onChange={() => onPatch({ pickUrl: source.url })} />
             <span className={cn(COL_SITE, "truncate font-mono")}>{source.site}</span>
             {model ? (
@@ -447,7 +448,8 @@ function searchLine(s) {
   // multiSource: the toggle new searches run with; each found row queues with
   // the value ITS search ran with (findView.rowQueueArgs).
   const fallback = o.multiSource === true ? "fallback sites on" : "fallback sites off";
-  return `Your search settings: ${sites} · ${collapse} · ${fallback}`;
+  const names = o.namesLookup === true ? "other names looked up" : "other names not looked up";
+  return `Your search settings: ${sites} · ${collapse} · ${fallback} · ${names}`;
 }
 
 /**
@@ -455,8 +457,8 @@ function searchLine(s) {
  * @param {boolean} p.open
  * @param {object} p.target      the config target (name, profile, aliases)
  * @param {Array} p.items        summary.deviceOnly (with `query`, U4-1)
- * @param {{seededOnly?:boolean, collapseSplits?:boolean, multiSource?:boolean}} [p.searchSettings]  the SAVED
- *   search settings, shown only: the core searches with the saved ones itself
+ * @param {{seededOnly?:boolean, collapseSplits?:boolean, multiSource?:boolean, namesLookup?:boolean, notThisSeries?:object[]}} [p.searchSettings]  the SAVED
+ *   search settings, shown only (notThisSeries also filters the stored results): the core searches with the saved ones itself
  *   (aio_core/search.py sync_options), with no per-run override
  * @param {() => void} [p.onOpenSearchSettings]  App: Settings → Search
  * @param {(url:string, args:object) => any} p.onQueueDownload  App: dl.queueDownload (download defaults applied at start, lib/queueRecipe.js)
@@ -521,7 +523,7 @@ export default function FindSourcesSheet({ open, onClose, target, tn, items, wid
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, tid, names]);
 
-  const rows = useMemo(() => findRows(items, sync.findRows && sync.findRows[tid], target), [items, sync.findRows, tid, target]);
+  const rows = useMemo(() => findRows(items, sync.findRows && sync.findRows[tid], target, searchSettings?.notThisSeries), [items, sync.findRows, tid, target, searchSettings?.notThisSeries]);
   // DEV gallery: open the coverage sheet once, as soon as that row has its
   // map (the fixture source delivers the target, then the rows, after mount;
   // CoverageSheet closes itself on a row without one).
@@ -538,6 +540,7 @@ export default function FindSourcesSheet({ open, onClose, target, tn, items, wid
   const running = !!find;
   const runningHere = running && find.targetId === tid;
   const toSearch = searchable(rows);
+  const again = searchableAgain(rows);
   const queueable = rows.filter((r) => r.queueable);
   const nCheck = rows.filter((r) => r.needsCheck).length;
   const status = findStatusLine(find, tid, rows);
@@ -549,9 +552,9 @@ export default function FindSourcesSheet({ open, onClose, target, tn, items, wid
     setBusyRows(false);
     if (r && r.ok === false) setResults((x) => ({ ...x, [row.folder]: { ok: false, text: r.message || "That change wasn't saved." } }));
   };
-  const startSearch = async () => {
+  const startSearch = async (list, repeat) => {
     setRefusal(null);
-    const r = await sync.actions.findSourcesStart({ targetId: tid, folders: toSearch.map((x) => x.folder) });
+    const r = await sync.actions.findSourcesStart({ targetId: tid, folders: list.map((x) => x.folder), ...(repeat ? { again: true } : {}) });
     if (r && r.ok === false) setRefusal(r);
   };
 
@@ -609,8 +612,9 @@ export default function FindSourcesSheet({ open, onClose, target, tn, items, wid
           </>
         }
       >
-        <div className="flex items-center gap-3 border-b px-4 py-2.5">
-          <span className="min-w-0 flex-1 text-[11.5px] leading-snug text-muted-foreground">
+        <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1.5 border-b px-4 py-2.5">
+          {/* A line of its own beside three buttons. */}
+          <span className={cn("min-w-0 text-[11.5px] leading-snug text-muted-foreground", again.length > 0 && !runningHere ? "basis-full" : "flex-1")}>
             {searchLine(searchSettings)}
           </span>
           {onOpenSearchSettings && (
@@ -625,10 +629,25 @@ export default function FindSourcesSheet({ open, onClose, target, tn, items, wid
               Stop searching
             </Button>
           ) : (
-            <Button size="sm" variant="outline" className={XS} disabled={!toSearch.length || running || busy} onClick={startSearch} title={running ? "Another target's search is running" : undefined}>
-              <Search aria-hidden="true" />
-              {toSearch.length ? `Search ${toSearch.length} folder${toSearch.length === 1 ? "" : "s"}` : "Search"}
-            </Button>
+            <>
+              {again.length > 0 && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className={XS}
+                  disabled={running || busy}
+                  onClick={() => startSearch(again, true)}
+                  title="Searches the folders whose series you have not picked once more, with your current search settings. The old results stay until the new ones are here."
+                >
+                  <RotateCcw aria-hidden="true" />
+                  Search {again.length} again
+                </Button>
+              )}
+              <Button size="sm" variant="outline" className={XS} disabled={!toSearch.length || running || busy} onClick={() => startSearch(toSearch)} title={running ? "Another target's search is running" : undefined}>
+                <Search aria-hidden="true" />
+                {toSearch.length ? `Search ${toSearch.length} folder${toSearch.length === 1 ? "" : "s"}` : "Search"}
+              </Button>
+            </>
           )}
         </div>
         {refusal && <div className="border-b px-4 py-2 text-xs text-destructive">{refusal.message || "The search didn't start."}</div>}
@@ -648,6 +667,11 @@ export default function FindSourcesSheet({ open, onClose, target, tn, items, wid
               onCoverage={() => setCoverage({ tid, folder: row.folder })}
             />
           ))
+        )}
+        {nameSourcesOf(rows).length > 0 && (
+          <div className="px-4 py-2.5">
+            <NameSources sources={nameSourcesOf(rows)} />
+          </div>
         )}
       </Sheet>
       <CoverageSheet

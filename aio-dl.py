@@ -9628,6 +9628,14 @@ def main():
              "every time.",
     )
     p.add_argument(
+        "--names-sweep",
+        action="store_true",
+        help="With --names-lookup, for one of many searches in the background: "
+             "wait for a turn at the database instead of searching without it, "
+             "and do not ask again within a day about what failed. For the "
+             "app's Device Sync.",
+    )
+    p.add_argument(
         "--not-this-series",
         metavar="FILE",
         help="JSON list of search results to keep out of a series' row: "

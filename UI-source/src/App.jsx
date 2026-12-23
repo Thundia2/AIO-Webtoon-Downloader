@@ -451,7 +451,7 @@ export default function App() {
               onQueueDownload={(url, args) =>
                 dl.queueDownload(url, { recipe: { kind: "defaultsPlus", input: { jobArgs: args || {} } } })
               }
-              searchSettings={{ seededOnly: dl.settings?.searchOpts?.seededOnly, collapseSplits: dl.settings?.collapseSplits, multiSource: dl.settings?.searchOpts?.multiSource }}
+              searchSettings={{ seededOnly: dl.settings?.searchOpts?.seededOnly, collapseSplits: dl.settings?.collapseSplits, multiSource: dl.settings?.searchOpts?.multiSource, namesLookup: dl.settings?.namesLookup, notThisSeries: dl.settings?.notThisSeries }}
             />
           )}
           {activeTab === "settings" && (

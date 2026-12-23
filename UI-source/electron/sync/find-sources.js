@@ -31,7 +31,7 @@
 //
 // SEARCH OPTIONS are the core's (aio_core/search.py sync_options: the saved
 // searchOpts, seeded-only unless turned off, collapseSplits === true,
-// disabledSites, the Resource Limits network cap); the searcher answers with
+// disabledSites, the look-up of other names, the Resource Limits network cap); the searcher answers with
 // the multi-source flag the search ran with.
 //
 // LIFECYCLE: cancel() / cancelAndWait() tree-kill the search (the searcher
@@ -39,10 +39,10 @@
 // for shutdownNow().
 //
 // Row: {folder, query, include, state, candidates[≤5], pickUrl, multiSource,
-//       pinnedUrl, skip, error, searchedAt}
+//       pinnedUrl, skip, error, searchedAt, nameSources?}
 //   state: queued | searching | done | error | cancelled
 //   candidate: {title, canonicalTitle, year, best, sources:[source, all sites],
-//               chapterMap?}
+//               chapterMap?, work?, unclear?, onlyMatch?}
 //     one candidate = one SERIES; its sources = the sites carrying it, in the
 //     search's rank order (best = sources[0]). title is for display (falls
 //     back to the top site's title); canonicalTitle is the search's own
@@ -57,8 +57,16 @@
 //     plan sync-temp/plans/find-sources-coverage.md: no compact summary, so
 //     one shape feeds both tabs). It holds one entry per chapter per site,
 //     so it is most of a row's bytes; it is read, never edited, here.
+//   work, unclear, onlyMatch: only with the look-up of other names (settings
+//     namesLookup): the series in the title database; two series have this
+//     name; the look-up leaves no doubt that this one is meant
+//     (sites/search_join.py only_match). Matches are then NOT in the order of
+//     their title scores.
+//   nameSources: the title databases that knew the name (["mangabaka"]): the
+//     sheet credits them, a condition of MangaBaka's licence.
 //   source: {site, url, title, cover, rating, chapters, qualityBasis,
-//            qualityReason, edition, titleMatch}
+//            qualityReason, edition, titleMatch, admitted?}
+//     admitted "database": another name of the series found it, not the query.
 //     rating = the measured image-quality score, else the site's seed prior;
 //     the renderer shows it as a number only when qualityBasis says it was
 //     measured (src/lib/qualityDisplay.js measuredRating), otherwise a
@@ -113,6 +121,7 @@ function _source(s) {
     // fallback funnel (src/lib/prefetchedAlts.js) keeps only the primary's edition
     edition: s.edition || null,
     titleMatch: _num(s.title_match),
+    ...(s.admitted ? { admitted: s.admitted } : {}),
   };
 }
 
@@ -122,14 +131,44 @@ function _chapterMap(json) {
   return m && typeof m === "object" && !Array.isArray(m) && Array.isArray(m.chapters) ? m : null;
 }
 
+/** The best title match of a payload candidate's sites; -1 without one. */
+function _titleScore(c) {
+  return Math.max(-1, ...((c && c.sources) || []).map((s) => (_num(s.title_match) != null ? s.title_match : -1)));
+}
+
+/** The user named the series: a pick among results that are there, or a pin. */
+function _named(row) {
+  return !!row.pinnedUrl || (!!row.pickUrl && row.candidates.length > 0);
+}
+
+/**
+ * Whether a run searches this row. Asked at start() and again when its turn
+ * comes: the sheet takes picks, pins and skips while a run goes. Finished rows
+ * (done, or an error over kept results) only while the user has not named the
+ * series: a new result without the picked site would drop the pick.
+ * Mirror for the buttons' counts: findView.searchable / searchableAgain.
+ */
+function _runs(row, again) {
+  if (!row.include || row.skip) return false;
+  if (row.state === "done") return again && !_named(row);
+  return row.state !== "error" || !_named(row);
+}
+
 /**
  * --search-json payload → at most TOP_CANDIDATES compact series matches, each
  * with all its sites; candidate 0 also carries the payload's chapter map.
+ * What the user took out of its series in the Search tab ("Not this series")
+ * is no match of a folder: left out.
  */
 function compactCandidates(json) {
-  const list = json && Array.isArray(json.candidates) ? json.candidates : [];
+  const list = (json && Array.isArray(json.candidates) ? json.candidates : []).filter((c) => !c.removed);
   const map = _chapterMap(json);
-  return list.slice(0, TOP_CANDIDATES).map((c, i) => {
+  const kept = list.slice(0, TOP_CANDIDATES);
+  // With the look-up of other names the order is not that of the title scores, and the closest rival of
+  // match 0 can be further down: findView.matchReady has to see it.
+  const rival = list.slice(TOP_CANDIDATES).reduce((a, c) => (_titleScore(c) > _titleScore(a) ? c : a), null);
+  if (rival && kept.slice(1).every((c) => _titleScore(c) < _titleScore(rival))) kept[kept.length - 1] = rival;
+  return kept.map((c, i) => {
     const sources = (Array.isArray(c.sources) ? c.sources : []).map(_source);
     return {
       title: c.canonical_title || (sources[0] && sources[0].title) || null,
@@ -137,9 +176,18 @@ function compactCandidates(json) {
       year: _num(c.canonical_year),
       best: sources[0] || null,
       sources,
+      ...(c.work ? { work: c.work } : {}),
+      ...(c.unclear ? { unclear: true } : {}),
+      ...(c.only_match ? { onlyMatch: true } : {}),
       ...(i === 0 && map ? { chapterMap: map } : {}),
     };
   });
+}
+
+/** The payload's comic_names.sources (aio_search_cli.py _names_payload), or null. */
+function _nameSources(json) {
+  const s = json && json.comic_names && json.comic_names.sources;
+  return Array.isArray(s) && s.length ? s.map(String) : null;
 }
 
 /** True when some candidate of `candidates` lists `url` as a site. */
@@ -151,8 +199,8 @@ function _listsUrl(candidates, url) {
  * A stored row → the current shape. Version-1 rows: index `pick` → pickUrl
  * (pick 0 / none = the default, null), and `done` → `queued` (their site
  * lists were cut at 5 and nothing else re-runs a finished row whose query is
- * unchanged). A run killed mid-search left the row `searching`: back to
- * `queued` in every version.
+ * unchanged). A run killed mid-search can have left the row `searching`: back
+ * to `queued`, or to `done` when it held results.
  */
 function _migrateRow(row, version) {
   const out = { ...row };
@@ -164,7 +212,8 @@ function _migrateRow(row, version) {
   delete out.pick;
   if (!("pickUrl" in out)) out.pickUrl = null;
   if (typeof out.multiSource !== "boolean") out.multiSource = null;
-  if (out.state === "searching") out.state = "queued";
+  // Killed in a repeated search: its earlier results stand, and with them a pick (_runs).
+  if (out.state === "searching") out.state = version >= 2 && (out.candidates || []).length ? "done" : "queued";
   return out;
 }
 
@@ -277,16 +326,17 @@ class FindSources {
   /**
    * Reconcile the rows with `folders` (all of the target's device-only
    * folders), then run every included, unskipped row that isn't done,
-   * limited to `only` when given. Resolves once the run has started; the
+   * limited to `only` when given. `again`: the done ones among `only` too,
+   * unless the user named the series (a pick or a pin). Resolves once the run has started; the
    * service doesn't await the run (find events carry the progress).
-   * @param {{targetId:string, folders:string[], only?:string[]}} a
+   * @param {{targetId:string, folders:string[], only?:string[], again?:boolean}} a
    * @returns {Promise<{ok:true, started:boolean}|{ok:false, code:string, message:string}>}
    */
-  async start({ targetId, folders, only }) {
+  async start({ targetId, folders, only, again }) {
     if (this.run) return { ok: false, code: "busy", message: "a find-sources run is already going" };
     const m = await this._reconcile(targetId, folders);
     const pick = Array.isArray(only) ? new Set(only) : null;
-    const todo = [...m.values()].filter((r) => (!pick || pick.has(r.folder)) && r.include && !r.skip && r.state !== "done");
+    const todo = [...m.values()].filter((r) => (!pick || pick.has(r.folder)) && _runs(r, !!again && !!pick));
     if (!todo.length) {
       this.emit({ targetId, state: "done", done: 0, total: 0 });
       return { ok: true, started: false };
@@ -305,26 +355,41 @@ class FindSources {
         if (run.cancelled) break;
         await this._waitUnblocked(run);
         if (run.cancelled) break;
+        const rows = this.rows.get(run.targetId);
+        if (!rows || rows.get(row.folder) !== row || !_runs(row, true)) {
+          run.total -= 1; // named, skipped or gone since the run began
+          continue;
+        }
+        const before = { state: row.state, error: row.error };
+        let stopped = false;
         row.state = "searching";
         row.error = null;
         this.emit({ targetId: run.targetId, state: "running", done: run.done, total: run.total, row: { ...row } });
         try {
           const { result: json, multiSource } = await this.searcher.find(row.query);
-          row.candidates = compactCandidates(json);
+          const found = compactCandidates(json);
+          // An outage of the sites answers "nothing" too, not an error. (Only what the user took out of
+          // its series is an answer: nothing is left then.)
+          if (!(json && json.candidates && json.candidates.length) && row.candidates.length) throw new Error("nothing was found this time; the earlier results are kept");
+          row.candidates = found;
           row.multiSource = multiSource === true;
+          row.nameSources = _nameSources(json);
           row.state = "done";
           if (row.pickUrl && !_listsUrl(row.candidates, row.pickUrl)) row.pickUrl = null;
         } catch (e) {
           if (e && e.cancelled) {
-            row.state = "queued";
+            stopped = true;
+            Object.assign(row, before); // earlier results still stand, and with them a pick (_runs)
             run.cancelled = true;
           } else {
             row.state = "error";
             row.error = String((e && e.message) || e).slice(0, 500);
           }
         }
-        row.searchedAt = row.state === "queued" ? row.searchedAt : this.now();
-        if (row.state !== "queued") run.done += 1;
+        if (!stopped) {
+          row.searchedAt = this.now();
+          run.done += 1;
+        }
         await this._save(run.targetId).catch(() => {});
         this.emit({ targetId: run.targetId, state: "running", done: run.done, total: run.total, row: { ...row } });
       }
@@ -380,6 +445,7 @@ class FindSources {
         row.candidates = [];
         row.pickUrl = null;
         row.multiSource = null;
+        row.nameSources = null;
         row.error = null;
       }
     }

@@ -297,6 +297,30 @@ def test_the_series_of_a_download_is_the_row_that_is_rated(run, monkeypatch):
     assert [c.to_json() for c in plain] == [c.to_json() for c in run("The Lamp Eater", *handlers, names=Names(), home=home)]
 
 
+@pytest.mark.parametrize("works, same, more, sure", [
+    ((LAMP,), None, [], True),
+    ((LAMP,), (LAMP, AGAIN), [], False),                         # a second series has the name
+    ((LAMP, AGAIN), None, [], False),
+    ((LAMP,), None, ["The Lamp Eater: Ashes"], True),            # a sequel is no rival
+    ((SEQUEL,), None, [], False),                                # nothing found is of that series
+])
+def test_when_the_first_row_is_beyond_doubt(run, works, same, more, sure):
+    sites = [Site(f"curated{n}", {"The Lamp Eater": [hit(f"curated{n}", "The Lamp Eater"), *(hit(f"curated{n}", t) for t in more)]}) for n in (1, 2)]
+    got = run("The Lamp Eater", *sites, names=Names(*works, same=same))
+    assert [c.to_json().get("only_match", False) for c in got] == [sure] + [False] * (len(got) - 1)
+    assert not any("only_match" in c.to_json() for c in run("The Lamp Eater", *sites))
+
+
+def test_a_row_of_the_same_title_is_a_doubt():
+    join = J.join_of(found(LAMP, query="Lichtfresser"))
+    series, other = J.Row(("series", 0), [(0.0, hit("a", "The Lamp Eater"))]), J.Row(("title", "x"), [(1.0, hit("b", "Lichtfresser"))])
+    assert J.only_match(join, [series]) and not J.only_match(join, [series, other]) and not J.only_match(join, [other, series])
+    assert not J.only_match(join, [])
+    novel = Work("db", "9", "novel", ("Lichtfresser",))
+    led = Resolution("Lichtfresser", COMIC, (LAMP,), (LAMP,), novel)
+    assert not J.only_match(J.join_of(led), [series]), "the name is a novel's; which comic is meant was only inferred"
+
+
 # -- where a download comes from --------------------------------------------------------------
 
 def src(site, by_name=False):
@@ -429,6 +453,19 @@ def test_the_look_up_of_both_kinds_is_one(monkeypatch, tmp_path, capsys):
     assert out["comic_names"] == {"works": [{"id": "fixture:c", "title": "X", "year": None, "url": "https://db/c"}], "via": None, "sources": ["fixture"]}
 
 
+@pytest.mark.parametrize("sweep, waited", [(True, True), (False, False)])
+def test_a_sweep_has_its_answer_before_the_sites_are_asked(monkeypatch, sweep, waited):
+    asked = []
+    ask = types.SimpleNamespace(result=lambda: asked.append(1) or found())
+    monkeypatch.setattr(cli, "_names_of", lambda args: types.SimpleNamespace(ask=lambda q, kind: ask))
+    monkeypatch.setattr(cli, "search_all", lambda *a, **k: seen.append(bool(asked)) or [])
+    monkeypatch.setattr(cli, "ImageQualityCache", lambda **k: None)
+    monkeypatch.setattr(cli, "ProbeFailureCache", lambda **k: None)
+    seen = []
+    cli.run_search_mode(types.SimpleNamespace(search="x", search_json=True, names_lookup=True, names_sweep=sweep), None)
+    assert seen == [waited]
+
+
 def test_a_download_gets_the_setting_only_where_it_looks_for_other_sources(tmp_path, monkeypatch):
     from aio_core import argv, recipe
     stored = {"namesLookup": True, "namesMaxAgeHours": 6, "defaults": {}}
@@ -437,6 +474,21 @@ def test_a_download_gets_the_setting_only_where_it_looks_for_other_sources(tmp_p
     assert "--names-lookup" not in argv.build_cli_args(args)
     out = argv.build_cli_args({**args, "multiSource": True, "notThisSeries": "f.json"})
     assert out[out.index("--names-lookup"):] == ["--names-lookup", "--names-max-age-hours", "6", "--not-this-series", "f.json"]
+
+
+def test_device_sync_asks_as_a_sweep_and_at_most_once_a_day(tmp_path, monkeypatch):
+    from aio_core import search as S
+    assert "--names-lookup" not in S.build_search_args("x", S.sync_options({}))
+    for hours, kept in ((0, "24"), (6, "24"), (72, "72")):
+        out = S.build_search_args("x", S.sync_options({"namesLookup": True, "namesMaxAgeHours": hours}))
+        assert out[out.index("--names-lookup"):][:4] == ["--names-lookup", "--names-max-age-hours", kept, "--names-sweep"]
+    assert "--names-sweep" not in S.build_search_args("x", S.tab_options({"namesLookup": True}, {}))
+    from works import resolve
+    made = []
+    monkeypatch.setattr(resolve.Resolver, "__init__", lambda self, *a, **k: made.append((k["sweep"], k["max_age_h"])))
+    cli._names_of(types.SimpleNamespace(names_lookup=True, names_max_age_hours=24.0, names_sweep=True))
+    cli._names_of(types.SimpleNamespace(names_lookup=True, names_max_age_hours=0))
+    assert made == [(True, 24.0), (False, 0)]
 
 
 # -- the sites and the screen -------------------------------------------------------------------
@@ -482,3 +534,4 @@ def test_a_source_leaves_its_row_on_the_screen_at_once():
     got = js("T.comicRows(a[0], (s) => T.isTakenOut(a[1], 'comic', s, 'lamp'))", [row, gone], [entry])
     assert [([s["site"] for s in r["sources"]], bool(r.get("removed"))) for r in got] == [(["a"], False), (["a"], True), (["b"], True)]
     assert js("T.comicRows(undefined, () => true)") == []
+    assert js("['Lamp: Eater!', 'LAMP EATER', 'lamp', '', '?'].map((q) => T.isTakenOut([{kind: 'comic', site: 'b', url: 'b', query: 'lamp eater'}], 'comic', a[0], q))", b) == [True, True, False, False, False]

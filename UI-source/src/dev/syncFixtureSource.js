@@ -261,9 +261,9 @@ function makeFindChannels(snap, emit, edit) {
       rowEv(row);
       return later(60, { ok: true, row: clone(row) });
     },
-    syncFindSourcesStart: ({ folders }) => {
+    syncFindSourcesStart: ({ folders, again }) => {
       const want = Array.isArray(folders) ? new Set(folders) : null;
-      const todo = [...rows.values()].filter((r) => (!want || want.has(r.folder)) && !r.skip && r.state !== "done");
+      const todo = [...rows.values()].filter((r) => (!want || want.has(r.folder)) && !r.skip && (r.state !== "done" || (again && !r.pickUrl && !r.pinnedUrl)));
       const recorded = new Map(T.find.rows.map((r) => [r.folder, r]));
       todo.forEach((r, i) => {
         setTimeout(() => {

@@ -932,7 +932,8 @@ def _names_of(args: Any) -> Any:
     from works.resolve import Resolver
 
     hours = getattr(args, "names_max_age_hours", None)
-    return Resolver({COMIC: comic_key, NOVEL: name_key}, max_age_h=24.0 if hours is None else max(0.0, hours))
+    return Resolver({COMIC: comic_key, NOVEL: name_key}, max_age_h=24.0 if hours is None else max(0.0, hours),
+                    sweep=bool(getattr(args, "names_sweep", False)))
 
 
 def _names_payload(found: Any, key: str) -> dict:
@@ -1210,6 +1211,10 @@ def run_search_mode(
     # the UI can recommend disabling chronically slow/down sites.
     diag: dict = {}
     comic_names = names.ask(query, "comic") if names else None
+    if comic_names and getattr(args, "names_sweep", False):
+        # A sweep may wait minutes for its turn: before the sites are asked, or the time in which
+        # they can be asked under the other names (_FANOUT_DEADLINE_S) would be over.
+        comic_names.result()
     candidates = search_all(
         query,
         factory,
