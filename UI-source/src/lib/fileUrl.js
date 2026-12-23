@@ -9,7 +9,7 @@
 // name stays part of the path (encodeURI left both alone and the URL was cut
 // there). ':' is put back so a Windows drive letter reads as before.
 // Used by: LibraryTab.jsx (covers), sync/Ledger.jsx (device covers),
-// SearchTab.jsx (isLocalFileUrl), SearchSourceCard.jsx (coverUrl).
+// SearchTab.jsx (isLocalFileUrl), hooks/useCover.js (coverUrl).
 
 const DESKTOP_PREFIX = "localfile:///";
 

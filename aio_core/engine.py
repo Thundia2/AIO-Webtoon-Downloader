@@ -8,7 +8,8 @@ The core DECIDES which may run (EngineModel, pure); the host EXECUTES them
 (`host.engine.exec` / `host.engine.cancel`: a process
 per op, killed as a tree, the same env as downloads; served on desktop by
 UI-source/electron/core/engine-host.js, on Android by hosts/proc_engine.py). The
-host streams filtered stderr lines back as `core.engine.lines` before it
+host streams filtered stderr lines back as `core.engine.lines` (and the records a
+search prints as `core.engine.record`) before it
 replies, and kills every op when the core disconnects: ops are cheap to redo,
 so nothing is adopted after a core restart (plan §15.1).
 
@@ -21,10 +22,12 @@ none of them saw the others. Lanes:
   interactive   4                          0         FIFO (single check, caps, metadata)
   search-tab    1                          0         newest wins per owner
   login         1                          0         FIFO
+  checks        3                          0         FIFO (the "Pass the check" window, checks.py)
   sweep         checkAllConcurrency (≤8)   1         site-aware (main.js claimNext, ported);
                                                      one novel list per site at a time
   sync-search   1                          2         only while no sweep is active and no
-                                                     Search-tab search exists (find-sources'
+                                                     Search-tab search is without its
+                                                     results yet (find-sources'
                                                      isBlocked rule, grep it in electron/sync/)
 
 Exclusive holds: `profile:<site>` for list ops on sites whose handler drives a
@@ -36,8 +39,12 @@ so a worker never claims a job it would then sit waiting on.
 `capacity` bounds ALL running ops together, whatever their lanes allow (None =
 unbounded, desktop; Android sets 2, a memory budget: plan §17.2). Downloads are
 not ops and take none of it: the queue has its own bound (queue.py `capacity`),
-so a search never waits for a download or the other way round. Nothing is
-pre-empted: with two sweep jobs running, a tap waits for the first of them.
+so a search never waits for a download or the other way round. Nothing at work
+is pre-empted: with two sweep jobs running, a tap waits for the first of them.
+Only an IDLE op gives its place away (set_idle: a search whose results are shown
+and that only listens for a check a person may pass, for up to 10 min), and only
+to something the user started (_YIELD_TO: never a sweep), and never while the
+check window is open: that is what it listens for.
 
 Waiting is visible: an op that cannot start at submit because every place is
 taken (`waiting_for` = "engine") gets `on_wait("engine")` once, on the actor
@@ -66,9 +73,10 @@ from typing import Any, Callable, Optional
 # Was main.js _SERIAL_BROWSER_SITES before P3.
 SERIAL_PROFILE_SITES = frozenset({"mangafire", "comix"})
 
-LANES = ("interactive", "search-tab", "login", "sweep", "sync-search")
-_PRIORITY = {"interactive": 0, "search-tab": 0, "login": 0, "sweep": 1, "sync-search": 2}
-_DEFAULT_LIMITS = {"interactive": 4, "search-tab": 1, "login": 1, "sweep": 4, "sync-search": 1}
+LANES = ("interactive", "search-tab", "login", "checks", "sweep", "sync-search")
+_PRIORITY = {"interactive": 0, "search-tab": 0, "login": 0, "checks": 0, "sweep": 1, "sync-search": 2}
+_DEFAULT_LIMITS = {"interactive": 4, "search-tab": 1, "login": 1, "checks": 3, "sweep": 4, "sync-search": 1}
+_YIELD_TO = ("interactive", "search-tab", "login")
 
 # The host's reply when an op never ran (cancelled while queued) or the host
 # could not be reached. Same keys as a real reply, so consumers read one shape.
@@ -89,7 +97,7 @@ def profile_holds(kind: str, site: Optional[str]) -> tuple[str, ...]:
 class Op:
     op_id: str
     lane: str
-    kind: str  # list | search | caps | login | metadata
+    kind: str  # list | search | caps | login | checks | metadata
     owner: str  # who may cancel it as a group (search-tab, sync, sweep, ...)
     argv: list
     script: str = "engine"  # engine = aio-dl.py; metadata = metadata_cli.py
@@ -100,6 +108,9 @@ class Op:
     novel: bool = False  # reads a novel's list (_pick)
     holds: tuple = ()
     on_lines: Optional[Callable[[list], None]] = None
+    # One record the op printed (core.engine.record). A search that has given one has
+    # its results on screen and only goes on passing checks (`delivered`).
+    on_record: Optional[Callable[[dict], None]] = None
     on_done: Optional[Callable[[dict], None]] = None
     # Called on the actor thread when the op is granted (before the host call):
     # the sweep's "checking" row. Never called for an op cancelled while queued.
@@ -110,6 +121,8 @@ class Op:
     seq: int = 0
     state: str = "queued"  # queued | running
     cancel_requested: bool = False
+    delivered: bool = False
+    idle: bool = False  # module header, "Only an IDLE op"
 
     def __post_init__(self) -> None:
         # Derived here, not at submit, so no path can build an op without its holds.
@@ -167,6 +180,22 @@ class EngineModel:
             return []
         return [("done", op, reply)] + self.pump()
 
+    def delivered(self, op_id: str) -> list:
+        """The op gave its first record: what waited for the search may start."""
+        op = self.running.get(op_id)
+        if op is None or op.delivered:
+            return []
+        op.delivered = True
+        return self.pump()
+
+    def set_idle(self, op_id: str, idle: bool) -> Optional[list]:
+        """None when nothing changed."""
+        op = self.running.get(op_id)
+        if op is None or op.idle == idle:
+            return None
+        op.idle = idle
+        return self.pump()
+
     def set_limit(self, lane: str, n: int) -> list:
         self.limits[lane] = max(1, int(n))
         return self.pump()
@@ -216,7 +245,7 @@ class EngineModel:
     def _sync_admitted(self) -> bool:
         if self.flags.get("sweep_active"):
             return False
-        return not any(o.lane == "search-tab" for o in list(self.queued) + list(self.running.values()))
+        return not any(o.lane == "search-tab" and not o.delivered for o in list(self.queued) + list(self.running.values()))
 
     def _grantable(self, op: Op, held: set) -> bool:
         if any(h in held for h in op.holds):
@@ -257,7 +286,7 @@ class EngineModel:
             progress = False
             for lane in sorted(LANES, key=lambda l: (_PRIORITY[l], LANES.index(l))):
                 if self.capacity is not None and len(self.running) >= self.capacity:
-                    return effects
+                    return effects + self._make_room()
                 if len(self._lane_running(lane)) >= self.limits.get(lane, _DEFAULT_LIMITS[lane]):
                     continue
                 op = self._pick(lane, self._held())
@@ -270,6 +299,20 @@ class EngineModel:
                 progress = True
                 break  # re-evaluate from the highest priority after every grant
         return effects
+
+
+    def _make_room(self) -> list:
+        """The engine is full: end an idle op if something the user started waits for a
+        place and none is being freed already."""
+        live = list(self.running.values())
+        if any(o.cancel_requested for o in live) or any(o.lane == "checks" for o in [*live, *self.queued]):
+            return []
+        idle = next((o for o in live if o.idle), None)
+        held = self._held()
+        wanted = idle is not None and any(
+            len(self._lane_running(lane)) < self.limits[lane] and self._pick(lane, held) is not None
+            for lane in _YIELD_TO)
+        return self._cancel(idle) if wanted else []
 
 
 class Engine:
@@ -312,8 +355,15 @@ class Engine:
     def set_flag(self, name: str, value: bool) -> None:
         self._post(lambda: self._apply(self.model.set_flag(name, value)))
 
+    def set_idle(self, op_id: str, idle: bool) -> None:
+        def job() -> None:
+            effects = self.model.set_idle(op_id, idle)
+            if effects is not None:
+                self._apply(effects, changed=True)
+        self._post(job)
+
     def on_state(self, cb: Callable[[], None]) -> None:
-        """cb() on the actor thread after every change of what runs (Android keeps its
+        """cb() on the actor thread after every change of what runs or idles (Android keeps its
         foreground service up by it: transport_inproc.py _engine_state)."""
         self._on_state.append(cb)
 
@@ -321,6 +371,12 @@ class Engine:
         """core.engine.lines (inline from the reader thread)."""
         op_id, lines = p.get("opId"), p.get("lines") or []
         self._post(lambda: self._deliver_lines(op_id, lines))
+
+    def record(self, p: dict) -> None:
+        """core.engine.record (inline from the reader thread, like lines)."""
+        op_id, record = p.get("opId"), p.get("record")
+        if isinstance(record, dict):
+            self._post(lambda: self._deliver_record(op_id, record))
 
     def call(self, fn: Callable[[], Any]) -> Future:
         """Run fn on the actor thread (reads of the model from other threads)."""
@@ -356,8 +412,15 @@ class Engine:
         if op is not None and op.on_lines:
             op.on_lines(lines)
 
-    def _apply(self, effects: list) -> None:
-        changed = False
+    def _deliver_record(self, op_id: Any, record: dict) -> None:
+        op = self.model.running.get(op_id)
+        if op is None:
+            return
+        if op.on_record:
+            op.on_record(record)
+        self._apply(self.model.delivered(op_id))
+
+    def _apply(self, effects: list, changed: bool = False) -> None:
         for eff in effects:
             if eff[0] == "exec":
                 if eff[1].on_start:

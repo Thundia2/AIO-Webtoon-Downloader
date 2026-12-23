@@ -440,12 +440,17 @@ def test_the_whole_way(tmp_path, monkeypatch):
     monkeypatch.setenv("AIO_NAMES_SOURCES", f"fixture:{f}")
     a = Asked("a", by={"Ga no Ou": [hit("a", "Ga no Ou", 3, form=LIGHT)]})
     monkeypatch.setattr(cli, "novel_sources", lambda: [(types.SimpleNamespace(name="a"), a)])
+
+    def search(query):
+        n = cli._NovelSearch(query, args, lambda h: None, None, 5, None)
+        n.run()
+        return n.payload()
     args = types.SimpleNamespace(disable_sites=None, blog_search=False, names_lookup=True, names_max_age_hours=24.0)
-    got = cli._search_novels("Moth King", args, lambda h: None, None, 5)
+    got = search("Moth King")
     assert [(h["title"], h["work"], h["fit"]) for h in got["novels"]] == [("Ga no Ou", "fixture:n", 5)]
     assert got["names"] == {"works": [{"id": "fixture:n", "title": "Ga no Ou", "year": 2010, "url": "w"}],
                             "via": {"id": "fixture:c", "title": "Moth King", "year": None, "url": ""}, "sources": ["fixture"]}
-    assert set(cli._search_novels("Elm", args, lambda h: None, None, 5)) == {"novels", "novel_errors"}
+    assert set(search("Elm")) == {"novels", "novel_errors"}
     args.names_lookup = False
     a.names.clear()
-    assert cli._search_novels("Moth King", args, lambda h: None, None, 5)["novels"] == [] and a.names == []
+    assert search("Moth King")["novels"] == [] and a.names == []

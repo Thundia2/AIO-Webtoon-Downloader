@@ -210,7 +210,7 @@ class ProfileBridge internal constructor(
         do {
             if (earned()) return@withLock PageState.Passed
             state = probeState() ?: state
-            val settled = state == PageState.Passed || state == PageState.Down || state == PageState.Blocked
+            val settled = state != PageState.Loading && state != PageState.Check
             if (settled) break
             Thread.sleep(WATCH_POLL_MS)
         } while (System.currentTimeMillis() < deadline)
@@ -268,6 +268,9 @@ class ProfileBridge internal constructor(
         onMain { ensureWebView().settings.userAgentString ?: "" }
     }
 
+    /** The page on screen, after redirects; "" when there is none. */
+    internal fun address(): String = lock.withLock { onMain { ensureWebView().url ?: "" } }
+
     /**
      * Cookies for [url] as the raw `a=b; c=d` header string.
      *
@@ -281,9 +284,9 @@ class ProfileBridge internal constructor(
 
     /**
      * Show [url] to the user until whatever is guarding it lets them through,
-     * then return `{"cookies": "<header string>", "userAgent": "…"}`.
+     * then return `{"cookies": "<header string>", "userAgent": "…", "url": "<the page that answered>"}`.
      *
-     * This is the one place Android beats the desktop. Zendriver has to drive a
+     * This is the one place Android beats the desktop. Patchright has to drive a
      * headless browser at a challenge designed to reject exactly that; here a
      * human taps a checkbox in a real Chromium with a real UA.
      */
@@ -307,6 +310,7 @@ class ProfileBridge internal constructor(
         return JSONObject()
             .put("cookies", solved.cookies)
             .put("userAgent", solved.userAgent)
+            .put("url", solved.url)
             .toString()
     }
 

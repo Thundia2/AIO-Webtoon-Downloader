@@ -25,7 +25,7 @@ import UnitPicker, { AskHint } from "./UnitPicker";
 import { useNovelListing } from "./useNovelListing";
 
 export default function NovelDialog({ url, title, settings, onClose, onQueue, onStartNow, onComic }) {
-  const { status, listing, error, code, accepted, load } = useNovelListing();
+  const { status, listing, error, code, checkPage, accepted, load } = useNovelListing();
   const [edition, setEdition] = useState(null); // asked for; null = the engine's pick
   const [chosenFiles, setFiles] = useState(null); // null = not touched
   const [off, setOff] = useState(() => new Set()); // unticked, of what is offered
@@ -134,6 +134,7 @@ export default function NovelDialog({ url, title, settings, onClose, onQueue, on
           <ListError
             error={error}
             code={code}
+            checkPage={checkPage}
             accepted={accepted}
             onRetry={() => load(url, { edition })}
             onAccept={() => load(url, { edition, accept: true })}

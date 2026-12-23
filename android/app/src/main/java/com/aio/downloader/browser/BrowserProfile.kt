@@ -26,10 +26,10 @@ interface BrowserProfile {
 
     /**
      * Past [url]'s check without asking anybody (QuietPass.kt). [rejected]: the
-     * cf_clearance just refused, or "". JSON `{outcome, cookies, userAgent}`.
+     * cf_clearance just refused, or "". JSON `{outcome, cookies, userAgent, url}`.
      */
     fun passQuietly(url: String, rejected: String): String
 
-    /** Asks the person. JSON `{cookies, userAgent}`. */
+    /** Asks the person. JSON `{cookies, userAgent, url}`. */
     fun solveChallenge(url: String, timeoutMs: Int): String
 }

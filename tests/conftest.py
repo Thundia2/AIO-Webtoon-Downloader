@@ -32,6 +32,17 @@ os.environ["AIO_MANGAFIRE_NO_SIGNER"] = "1"
 
 # No test may ask a title database (works/), not even one that runs the engine as a process.
 os.environ["AIO_NAMES_SOURCES"] = "none"
+# Same rule for the check-pass browser (sites/cf_pass.py), and a pass store of the
+# tests' own: the real one is the user's, read by every session the tests build
+# (sites/http_session.py loads it at session birth). Set before any `sites`
+# import, because http_session reads the store's folder for its User-Agent at
+# import. tests/test_cf_pass.py removes the no-browser switch where it fakes the
+# browser.
+import tempfile as _tempfile
+
+_CF_PASS_DIR = _tempfile.mkdtemp(prefix="aio-test-cf-pass-")
+os.environ["AIO_CF_PASS_STORE"] = os.path.join(_CF_PASS_DIR, "cf-passes.json")
+os.environ["AIO_CF_PASS_NO_BROWSER"] = "1"
 
 
 @pytest.fixture(autouse=True)
@@ -76,6 +87,25 @@ def _no_title_database(tmp_path_factory):
         patch.setattr(http, "send", closed)
         patch.setattr(store, "cache_root", lambda: root)
         yield
+
+
+@pytest.fixture(autouse=True)
+def _no_check_pass_leak():
+    """Every test starts with an empty pass store and cf_pass's per-process state
+    reset: quiet passes off (aio-dl.py main() turns them on for the rest of the
+    process, like the interactive grant above), no failure memo."""
+    from sites import cf_pass
+
+    def _clear():
+        cf_pass.reset_for_tests()
+        try:
+            os.remove(cf_pass.store_path())
+        except OSError:
+            pass
+
+    _clear()
+    yield
+    _clear()
 
 
 @pytest.fixture(autouse=True)

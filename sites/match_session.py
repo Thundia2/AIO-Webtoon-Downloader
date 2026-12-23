@@ -358,6 +358,7 @@ class MatchSession:
         self._tasks.put((cand_rank, kind, ordinal, self._seq, payload))
 
     def _worker(self) -> None:
+        from .cf_pass import no_quiet_pass
         from .crawlee_utils import interactive_solving
         while True:
             try:
@@ -390,7 +391,7 @@ class MatchSession:
                 # Never open a browser for a series the user has not picked;
                 # entered per task because worker threads start with an empty
                 # context (memory contextvar-worker-thread-trap).
-                with interactive_solving(False):
+                with interactive_solving(False), no_quiet_pass():
                     result = self._run_list(src) if kind == 0 else self._run_window(*payload)
             except Exception as exc:  # a task must never kill its worker
                 result = ("error", repr(exc))

@@ -281,6 +281,10 @@ def test_checks_equal_the_old_js(fixture):
         got = new_check(tmp, c, tapes)
         label = f"{os.path.basename(c['folderPath'])} {c['settings']}"
         assert got["argvs"] == w["argvs"], label
+        if label.startswith("Empty "):
+            # Not as the old code, which called a closed site's series up to date.
+            assert got["result"]["error"] == "nothing_listed" and w["result"]["total"] == 0
+            continue
         assert got["result"] == w["result"], label
 
 
@@ -623,7 +627,7 @@ def test_force_supersedes_and_drops_the_old_runs_late_events(sweep_lib):
     old_ops = list(eng.running)
     # The fake cancel finishes the old ops at once; their results carry runId 1.
     r = call(upd, "core.updates.startSweep", {"opts": {"force": True}})
-    assert r["runId"] == 2 and eng.cancelled_owners == ["sweep"]
+    assert r["runId"] == 2 and [o for o in eng.cancelled_owners if o != "recheck"] == ["sweep"]
     ev.wait(lambda e: any(p["runId"] == 2 and p["kind"] == "queued" for p in e.progress()))
     assert not any(p["runId"] == 1 and p["kind"] == "done" for p in ev.progress())  # dropped by runId
     ev.wait(lambda e: sum(1 for p in e.progress() if p["runId"] == 2 and p["kind"] == "running") == 5)
@@ -842,7 +846,73 @@ def one_row(sweep_lib, stdout, code):
 def test_a_listing_stopped_by_a_check_is_an_error_row(sweep_lib):
     row = one_row(sweep_lib, "T (hid=x)\n" + BLOCKED, 1)
     assert (row["state"], row["error"]) == ("error", "needs_check")
-    assert "x.org" in row["errorMessage"] and "Cloudflare" in row["errorMessage"]
+    assert "x.org" in row["errorMessage"] and "cannot get past" in row["errorMessage"] and "checkPage" not in row
+
+
+@pytest.mark.parametrize("kind,says", [("rate_limited", "x.org is rate limited by the site"),
+                                       ("refused", "x.org refused access")])
+def test_a_listing_stopped_by_a_refusal_says_which(sweep_lib, kind, says):
+    row = one_row(sweep_lib, json.dumps({"error": kind, "host": "x.org"}), 1)
+    assert (row["state"], row["error"]) == ("error", kind) and row["errorMessage"].startswith(says)
+
+
+def test_a_run_that_timed_out_on_a_rate_limit_says_so():
+    """The pauses of sites/hardening.py outlast the app's 60 s, so the run says it
+    beforehand (aio-dl.py _say_rate_limit), and takes it back once the site answers."""
+    said = '{"pending": "rate_limited", "host": "x.org"}'
+    row = U.listing_needs_check({"stdout": said, "timedOut": True})
+    assert row["error"] == "rate_limited" and "x.org" in row["message"]
+    assert U.listing_needs_check({"stdout": said + '\n{"pending": null, "host": null}', "timedOut": True}) is None
+    assert U.listing_needs_check({"stdout": said, "exitCode": 1}) is None  # it ended for a reason of its own
+    assert U.listing_needs_check({"stdout": said + "\n" + listing([1]), "exitCode": 0}) is None
+
+
+def test_a_site_that_lists_nothing_any_more_is_not_up_to_date(tmp_path):
+    """RizzFables, 2026-12-23: a farewell page with status 200 for every address."""
+    folder = os.path.join(str(tmp_path), "S")
+    ledger(folder, {"url": "https://x/s", "chapters_downloaded": ["1", "2"]})
+    prep = U.prepare(folder)
+
+    def got(**listed):
+        return U.diff(prep, {"chapters": [], **listed}, None, None, file_based=False)
+
+    assert got()["error"] == "nothing_listed"
+    assert got(locked_chapters=["3"])["ok"]  # a licensed MangaDex series lists only those
+    ledger(folder, {"url": "https://x/s", "chapters_downloaded": []})
+    prep = U.prepare(folder)
+    assert got()["ok"]  # nothing was ever there to miss
+
+
+def test_chapters_in_a_combined_file_count_as_chapters_too(tmp_path):
+    """Its range is read against the site's list, and an empty one gives none."""
+    folder = os.path.join(str(tmp_path), "S")
+    for had in (["1", "2"], []):
+        ledger(folder, {"url": "https://x/s", "chapters_downloaded": had})
+        with open(os.path.join(folder, "S Ch 1-50.pdf"), "wb"):
+            pass
+        got = U.diff(U.prepare(folder), {"chapters": []}, None, None, file_based=True)
+        assert got.get("error") == "nothing_listed", had
+
+
+def test_a_series_with_volumes_too_does_not_hide_that_its_chapters_are_gone(tmp_path):
+    folder = os.path.join(str(tmp_path), "S")
+    ledger(folder, {"url": "https://x/s", "title": "S", "chapters_downloaded": ["1", "2"]})
+    with open(os.path.join(folder, "S Vol.01.cbz"), "wb"):
+        pass
+    prep = U.prepare(folder)
+    assert prep["wantChapters"] and prep["wantVolumes"]
+
+    def row(volumes, error=None):
+        return U.result_row({}, U.diff(prep, {"chapters": []}, volumes, error, file_based=False))
+
+    assert row(None, "Couldn't list volumes")["error"] == "nothing_listed"
+    only_volumes = row(["1"])
+    assert only_volumes["error"] == "nothing_listed" and "only volumes" in only_volumes["errorMessage"]
+    found = row(["1", "2"])
+    assert (found["state"], found["newVolumes"]) == ("found", ["2"])
+    crossed = U.patch_row_ignored(found, ["2"], True, "volume")
+    assert crossed["error"] == "nothing_listed" and U.resolve_row(found)["error"] == "nothing_listed"
+    assert U.patch_row_ignored(crossed, ["2"], False, "volume") == found
 
 
 def test_a_site_that_fails_past_its_check_gives_its_own_reason(sweep_lib):
@@ -852,9 +922,149 @@ def test_a_site_that_fails_past_its_check_gives_its_own_reason(sweep_lib):
 
 
 def test_a_list_cut_by_a_check_is_not_up_to_date_but_still_shows_what_is_new(sweep_lib):
-    def cut(chapters):
-        return json.dumps({**json.loads(listing(chapters).strip().split("\n")[-1]), "check_pending": "x.org"})
+    def cut(chapters, **kind):
+        return json.dumps({**json.loads(listing(chapters).strip().split("\n")[-1]), "check_pending": "x.org", **kind})
 
     assert one_row(sweep_lib, cut([1, 2]), 0)["state"] == "found"
     assert one_row(sweep_lib, cut([1]), 0)["error"] == "needs_check"
+    assert one_row(sweep_lib, cut([1], check_kind="rate_limited"), 0)["error"] == "rate_limited"
     assert one_row(sweep_lib, listing([1]), 0)["state"] == "uptodate"
+
+
+# -- the user passed a site's check (aio_core/checks.py): its blocked rows are read again ----
+
+
+PAGE = "https://www.x.org/search"
+PASSABLE = json.dumps({"error": "needs_check", "host": "x.org", "page": PAGE})
+
+
+def end(eng, op, stdout, code=0):
+    eng.running.pop(op.op_id)
+    op.on_done({"exitCode": code, "signal": None, "timedOut": False, "cancelled": False, "spawnError": None,
+                "stdout": stdout, "stderrTail": "x"})
+    eng._pump()
+
+
+def row_of(upd, folder):
+    return next(r for r in call(upd, "core.updates.state")["rows"] if r["folderPath"] == folder)
+
+
+@pytest.fixture
+def blocked(sweep_lib):
+    """A finished sweep of A and B, both behind x.org's check."""
+    data, entries = sweep_lib
+    entries[0]["seriesMeta"]["cover"] = "https://x/c.jpg"
+    upd, eng, ev = make_updates(data, entries[:2])
+    call(upd, "core.updates.startSweep", {"opts": {}})
+    ev.wait(lambda e: len(eng.running) == 2)
+    for op in list(eng.running.values()):
+        end(eng, op, PASSABLE, 1)
+    ev.wait(lambda e: "done" in kinds(e))
+    yield upd, eng, ev, [e["folderPath"] for e in entries[:2]], data
+    upd.stop()
+
+
+def test_a_check_the_user_can_pass_is_said_so_and_carries_its_page(blocked):
+    upd, _eng, _ev, (a, _b), _ = blocked
+    row = row_of(upd, a)
+    assert row["checkPage"] == PAGE and "Pass the check" in row["errorMessage"]
+
+
+def test_a_passed_check_reads_its_rows_again_outside_the_counters(blocked):
+    upd, eng, ev, (a, b), _ = blocked
+    before = call(upd, "core.updates.state")
+    upd.check_passed("other.org")
+    upd.check_passed("x.org")
+    ev.wait(lambda e: len(eng.running) == 2)
+    ev.wait(lambda e: [p.get("row", {}).get("recheck") for p in e.progress()].count("running") == 2)
+    row = row_of(upd, a)
+    assert (row["state"], row["error"], row["recheck"], row["checkPage"]) == ("error", "needs_check", "running", PAGE)
+    assert {o.owner for o in eng.running.values()} == {"recheck"}
+    first, second = list(eng.running.values())
+    upd.check_passed("x.org")  # passed once more meanwhile: no second run beside these
+    call(upd, "core.updates.state")
+    assert eng.submitted == 4
+    end(eng, first, listing(["1", "2"]))
+    end(eng, second, PASSABLE, 1)
+    ev.wait(lambda e: eng.submitted == 5 and len(eng.running) == 1)  # this one was asked before that pass
+    end(eng, next(iter(eng.running.values())), PASSABLE, 1)
+    ev.wait(lambda e: kinds(e).count("completed") == 5)
+    a_row, b_row = row_of(upd, a), row_of(upd, b)
+    assert a_row["state"] == "found" and a_row["newChapters"] == ["2"] and "recheck" not in a_row and "error" not in a_row
+    assert a_row["cover"] == "https://x/c.jpg" and a_row["title"] == "A"
+    assert b_row["error"] == "needs_check" and "recheck" not in b_row
+    after = call(upd, "core.updates.state")
+    assert {k: v for k, v in after.items() if k != "rows"} == {k: v for k, v in before.items() if k != "rows"}
+    assert eng.submitted == 5
+
+
+def test_a_row_dismissed_during_its_re_check_stays_dismissed(blocked):
+    upd, eng, ev, (a, _b), _ = blocked
+    upd.check_passed("x.org")
+    ev.wait(lambda e: len(eng.running) == 2)
+    upd.post(lambda: upd.record.patch([a], lambda row: {"folderPath": a, "title": "A", "state": "uptodate"}))
+    end(eng, next(iter(eng.running.values())), listing(["1", "2"]))
+    assert row_of(upd, a)["state"] == "uptodate"
+
+
+def test_a_cancelled_or_interrupted_re_check_leaves_the_row_as_it_was(blocked):
+    upd, eng, ev, (a, b), data = blocked
+    was = row_of(upd, a)
+    upd.check_passed("x.org")
+    ev.wait(lambda e: [p.get("row", {}).get("recheck") for p in e.progress()].count("running") == 2)
+    upd._write()
+    again, _eng, _ev = make_updates(data, [])  # the core restarted: same app session
+    assert row_of(again, a) == was and call(again, "core.updates.state")["state"] == "done"
+    again.stop()
+    eng.cancel_owner("recheck")
+    ev.wait(lambda e: not eng.running)
+    assert row_of(upd, a) == was and "recheck" not in row_of(upd, b)
+
+
+def test_a_new_sweep_ends_the_re_checks(blocked):
+    upd, eng, ev, _folders, _ = blocked
+    upd.check_passed("x.org")
+    ev.wait(lambda e: len(eng.running) == 2)
+    run_id = call(upd, "core.updates.startSweep", {"opts": {"force": True}})["runId"]
+    assert "recheck" in eng.cancelled_owners
+    ev.wait(lambda e: any(p["kind"] == "running" and p["runId"] == run_id for p in e.progress()))
+    assert not [p for p in ev.progress() if p["runId"] == run_id and p.get("row", {}).get("recheck")]
+
+
+def test_a_blocked_answer_from_before_the_pass_is_asked_again(sweep_lib):
+    data, entries = sweep_lib
+    upd, eng, ev = make_updates(data, entries[:1])
+    call(upd, "core.updates.startSweep", {"opts": {}})
+    ev.wait(lambda e: "running" in kinds(e))
+    upd.check_passed("x.org")
+    call(upd, "core.updates.state")
+    end(eng, next(iter(eng.running.values())), PASSABLE, 1)
+    ev.wait(lambda e: any(p.get("row", {}).get("recheck") == "running" for p in e.progress()))
+    end(eng, next(iter(eng.running.values())), PASSABLE, 1)  # still blocked: that is its answer
+    ev.wait(lambda e: kinds(e).count("completed") == 2)
+    assert not eng.running and eng.submitted == 2 and "recheck" not in row_of(upd, entries[0]["folderPath"])
+    upd.stop()
+
+
+def test_a_check_passed_during_a_re_check_that_it_blocks_counts(blocked):
+    """A series on two hosts: the second one's check is passed while the first's re-check runs."""
+    upd, eng, ev, (a, _b), _ = blocked
+    upd.check_passed("x.org")
+    ev.wait(lambda e: len(eng.running) == 2)
+    ev.wait(lambda e: [p.get("row", {}).get("recheck") for p in e.progress()].count("running") == 2)
+    time.sleep(0.05)
+    upd.check_passed("y.org")
+    call(upd, "core.updates.state")
+    end(eng, next(iter(eng.running.values())), PASSABLE.replace("x.org", "y.org"), 1)
+    ev.wait(lambda e: eng.submitted == 5)
+
+
+def test_the_volumes_half_carries_its_check_too():
+    said = {"stdout": PASSABLE, "exitCode": 1}
+    blocked = U.listing_needs_check(said, "volumes")
+    assert "its volumes could not be read. Pass the check" in blocked["message"]
+    row = U.result_row({}, {"newChapters": [], "trackedKinds": ["chapter", "volume"],
+                            "volumesError": blocked["message"], "volumesCheckPage": blocked["checkPage"]})
+    assert row["state"] == "uptodate" and U.check_page(row) == PAGE
+    found = {**row, "state": "found", "newChapters": ["3"]}
+    assert U.check_page(U.resolve_row(found)) is None

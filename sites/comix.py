@@ -24,14 +24,16 @@ from .base import (
 )
 from . import browser_identity as _bid
 
-# Optional zendriver-backed Cloudflare fallback. comix.to added CF
+# Optional Cloudflare fallback through the shared solver (get_cf_session:
+# sites/cf_pass.py on desktop, the WebView on Android; it was zendriver until
+# 2026-12). comix.to added CF
 # protection in upstream's 2026-05 release; direct-HTTP API calls (the
 # v1/v2 manga + chapter-list endpoints we hit through the regular
 # `scraper` session, NOT the Patchright-routed token capture or
 # chapter-detail steal) can drop 403/503 challenge pages. `_cf_aware_request`
-# wraps those calls and falls back through a one-shot zendriver session on
-# confirmed CF challenges. Soft-import so non-zendriver installs still load
-# the module — the wrapper degrades to a straight passthrough.
+# wraps those calls and falls back through a one-shot solver session on
+# confirmed CF challenges. Soft-import so the module still loads without it —
+# the wrapper degrades to a straight passthrough.
 # Cross-file: sites/crawlee_utils.py:get_cf_session / is_cf_challenge.
 try:
     from .crawlee_utils import get_cf_session, is_cf_challenge
@@ -209,7 +211,7 @@ class ComixChapterCapture(NamedTuple):
 # comix.to runs TWO independent bot layers and they need different handling:
 #
 #   1. Cloudflare — /cdn-cgi/challenge-platform/…, handled by is_cf_challenge +
-#      the zendriver cookie capture in sites/crawlee_utils.py. Machine-solvable.
+#      the shared solver's cookie capture (sites/crawlee_utils.py get_cf_session). Machine-solvable.
 #   2. comix's OWN WAF — a 302 to /@waf/challenge?return=<original-path> serving
 #      an INTERACTIVE CAPTCHA ("Verify you're human — drag to rotate the circle
 #      until the picture lines up"). A human has to drag it. Verified 2026-08-02:
@@ -327,7 +329,7 @@ def _cached_stable_user_agent() -> str:
 
     Module-level twin of _ComixBrowserSession._resolve_stable_user_agent, for
     callers that have no session (configure_session runs long before any browser
-    launch). Deliberately does NOT consult the zendriver CF cache that the
+    launch). Deliberately does NOT consult the shared solver's CF cache that the
     session method prefers: this feeds the plain-HTTP identity, which should
     match the Patchright browser the rest of the handler uses.
     """
@@ -774,6 +776,7 @@ class ComixSiteHandler(BaseSiteHandler):
     # full duration in a late wave. Grep SEARCH_COST_HINT in sites/base.py
     # (contract) + search_orchestrator.py (the sort).
     SEARCH_COST_HINT = "slow"
+    OWN_BROWSER = True
 
     # Patchright's sync API requires that every call run on the same thread
     # that started the browser, AND that thread must own an asyncio loop.
@@ -791,7 +794,7 @@ class ComixSiteHandler(BaseSiteHandler):
         # object.__init__ (no-args). We override only to attach the per-instance
         # lazy CF session + the chapter-image memo cache below.
         super().__init__()
-        # Lazy-init zendriver CF session. Built on first 403/503 in
+        # Lazy-init solver CF session. Built on first 403/503 in
         # _cf_aware_request when is_cf_challenge confirms the body is a CF
         # interstitial, then reused for subsequent direct-HTTP calls within
         # the same handler instance. Patchright-routed calls (token capture,
@@ -830,14 +833,13 @@ class ComixSiteHandler(BaseSiteHandler):
         })
 
     def _get_cf_session(self):
-        """Lazy-build a zendriver-backed requests.Session pre-loaded with
-        valid CF cookies for comix.to. Returns the cached session on
-        subsequent calls; returns None when crawlee_utils isn't importable
-        OR the zendriver solve fails (caller treats None as "no fallback
-        available" and surfaces the original 403/503).
+        """Lazy-build a requests.Session pre-loaded with valid CF cookies for
+        comix.to. Returns the cached session on subsequent calls; returns None
+        when crawlee_utils isn't importable OR the solve fails (caller treats
+        None as "no fallback available" and surfaces the original 403/503).
 
-        Cross-file: sites/crawlee_utils.py:get_cf_session handles the
-        zendriver lifecycle + per-domain cookie cache (_CF_COOKIE_TTL).
+        Cross-file: sites/crawlee_utils.py:get_cf_session handles the solver
+        (sites/cf_pass.py on desktop) + the per-domain cookie cache.
         """
         if self._cf_session is None and _CF_AVAILABLE:
             try:
@@ -847,7 +849,7 @@ class ComixSiteHandler(BaseSiteHandler):
                     "Origin": "https://comix.to",
                 })
             except Exception as e:
-                # Failure modes: zendriver missing, Chrome not installed,
+                # Failure modes: no browser installed,
                 # CF solve timeout, network blip. Log to stderr (via the
                 # _stderr_print shim at module top so we don't corrupt
                 # --search JSON on stdout) and fall through — the caller
@@ -856,7 +858,7 @@ class ComixSiteHandler(BaseSiteHandler):
         return self._cf_session
 
     def _cf_aware_request(self, url: str, scraper, make_request):
-        """Wraps make_request with a one-shot zendriver CF fallback.
+        """Wraps make_request with a one-shot solver CF fallback.
 
         Behavior: makes the normal request; on a 403/503 that
         is_cf_challenge confirms IS a CF interstitial (not a legitimate
@@ -997,7 +999,7 @@ class ComixSiteHandler(BaseSiteHandler):
         Best-effort and non-fatal: this is a convenience for later plain-HTTP
         fetches in the same run, NOT the WAF bypass it used to pretend to be.
         Same idiom as crawlee_utils.sync_cf_cookies, sourced from our own
-        persistent context rather than the zendriver cache.
+        persistent context rather than the shared solver's cache.
         """
         try:
             cookies = _COMIX_BROWSER_BRIDGE.context_cookies() or []
@@ -1833,7 +1835,7 @@ class _ComixBrowserSession:
         # creation time AND call add_cookies later. browser.new_page() gives
         # an anonymous default context with neither lever exposed — and CF
         # binds cf_clearance to (UA, IP, TLS fp), so a UA mismatch between
-        # the zendriver-captured cookie and the Patchright request would
+        # the solver-captured cookie and the Patchright request would
         # make injection useless.
         self._context = None
         self._page = None
@@ -1972,7 +1974,7 @@ class _ComixBrowserSession:
             # Pin the UA: the channel alone leaves `HeadlessChrome` in the UA
             # STRING (only the client hints move), so both levers are required —
             # see the table at _COMIX_BROWSER_CHANNEL. _resolve_stable_user_agent
-            # prefers a zendriver CF solve's UA when one exists, because
+            # prefers a shared-solver CF solve's UA when one exists, because
             # cf_clearance is issued against that UA and _sync_cf_cookies injects
             # that cookie into this very context.
             ctx_kwargs: Dict[str, Any] = {}
@@ -2114,7 +2116,7 @@ class _ComixBrowserSession:
                 flush=True,
             )
 
-        # Inject any cookies already captured by a prior zendriver solve.
+        # Inject any cookies already captured by a prior shared-solver solve.
         # Public methods also re-call _sync_cf_cookies in case the cache
         # gets a fresher generation between the bridge launching and the
         # actual navigation.
@@ -2212,7 +2214,7 @@ class _ComixBrowserSession:
     def _resolve_stable_user_agent(self) -> Optional[str]:
         """UA to pin on the persistent context, or None if not known yet.
 
-        Priority: a zendriver CF solve's UA (that cookie is bound to it) >
+        Priority: a shared-solver CF solve's UA (that cookie is bound to it) >
         the cached stable UA for this profile > None, which makes _start probe
         the launched browser and relaunch once with the stabilized value.
         """
@@ -2250,7 +2252,7 @@ class _ComixBrowserSession:
             pass
 
     def _cached_cf_user_agent(self) -> Optional[str]:
-        """Return the User-Agent string from any cached zendriver CF solve
+        """Return the User-Agent string from any cached shared-solver CF solve
         for comix.to, or None if no solve has run yet. Using THAT exact UA
         in the Patchright context is what keeps the cf_clearance cookie
         valid on Patchright-issued requests — CF rejects cookie+UA
@@ -2272,13 +2274,13 @@ class _ComixBrowserSession:
     def _sync_cf_cookies(self) -> None:
         """Copy the latest crawlee CF cookies into this bridge's Patchright
         context so the headless DOM scrape inherits the cf_clearance
-        that zendriver captured visibly. Idempotent — tracks last-synced
+        that the shared solver captured. Idempotent — tracks last-synced
         timestamp and no-ops when the cache is empty or hasn't changed
         since the last sync.
 
         Caveat: even with matching UA + cookies, CF can still re-challenge
         because the TLS fingerprint of Patchright's bundled Chromium may
-        differ from the headed Chrome that zendriver used. If it does,
+        differ from the browser the shared solver used. If it does,
         the page-1 selector wait still times out and the comix.py
         diagnostic block surfaces it — at which point this strategy is
         exhausted and the user should rerun with --multi-source.
@@ -2317,7 +2319,7 @@ class _ComixBrowserSession:
             self._last_cf_cookie_ts = ts
             print(
                 f"[*] Comix: injected {len(pw_cookies)} CF cookie(s) "
-                f"captured by zendriver into the Patchright context",
+                f"captured by the shared solver into the Patchright context",
                 flush=True,
             )
         except Exception as exc:
@@ -5152,6 +5154,15 @@ class _ComixBrowserBridge:
 
 
 _COMIX_BROWSER_BRIDGE = _ComixBrowserBridge()
+
+
+def release_browser() -> None:
+    """Close the browser, if this process has one, without ending the worker: the
+    next call opens it again. Does not wait. For a search that stays alive after
+    its result (aio_search_cli.py _release_browsers), whose browser would hold the
+    profile a download needs."""
+    if _COMIX_WORKER_STARTED:
+        _COMIX_REQUEST_QUEUE.put((_futures.Future(), "close", (), {}))
 
 
 def _shutdown_comix_bridge():

@@ -17,7 +17,7 @@ import org.json.JSONObject
 
 object Contract {
     /** Sent in core.hello; the core refuses a host generated from another contract. */
-    const val CONTRACT_HASH = "b535d4f7e06f4254"
+    const val CONTRACT_HASH = "fc372e0bfb2fb01c"
     const val PROTOCOL = 1
 
     const val ASSET_HOST = "appassets.androidplatform.net"
@@ -53,6 +53,7 @@ object Contract {
         "aio:op-done",
         "aio:resync",
         "app-update-status",
+        "checks-progress",
         "download-complete",
         "download-log",
         "download-progress",
@@ -66,6 +67,9 @@ object Contract {
 
     /** Core methods the page may reach through "aio:core"; anything else is refused. */
     val RENDERER_CORE_METHODS: Set<String> = setOf(
+        "core.checks.cancel",
+        "core.checks.pass",
+        "core.checks.state",
         "core.downloads.view",
         "core.history.list",
         "core.library.delete",
@@ -103,6 +107,7 @@ object Contract {
 
     /** Core event → page channel (params forwarded unchanged); unlisted events stay host-side. */
     val CORE_EVENT_CHANNELS: Map<String, String> = mapOf(
+        "checks.progress" to "checks-progress",
         "downloads.changed" to "downloads-changed",
         "library.thumb" to "library-thumb-ready",
         "ops.done" to "aio:op-done",
@@ -138,13 +143,16 @@ object Contract {
     )
 
     /**
-     * Remote cover hosts that refuse an image without their site's Referer: host suffix
-     * (subdomains only) → Referer. UiPage fetches those covers itself (desktop: main.js).
+     * Remote cover hosts that refuse the page's own image request: host suffix
+     * (subdomains only) → headers to send instead. UiPage fetches those covers itself (desktop: main.js).
      */
-    val COVER_REFERERS: Map<String, String> = mapOf(
-        "pstatic.net" to "https://www.webtoons.com/",
-        "webtoons.com" to "https://www.webtoons.com/",
-        "atsu.moe" to "https://atsu.moe/",
+    val COVER_HEADERS: Map<String, Map<String, String>> = mapOf(
+        "pstatic.net" to mapOf("Referer" to "https://www.webtoons.com/"),
+        "webtoons.com" to mapOf("Referer" to "https://www.webtoons.com/"),
+        "atsu.moe" to mapOf("Referer" to "https://atsu.moe/", "Sec-Fetch-Site" to "same-site"),
+        "2xstorage.com" to mapOf("Referer" to "https://www.mangabats.com/"),
+        "readdetectiveconan.com" to mapOf("Referer" to "https://mangapill.com/"),
+        "mangadex.org" to mapOf("User-Agent" to "AIO-Webtoon-Downloader/1.0"),
     )
 }
 

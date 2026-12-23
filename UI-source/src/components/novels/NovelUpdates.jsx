@@ -26,7 +26,7 @@ import { useNovelListing } from "./useNovelListing";
 export default function NovelUpdates({ entry, settings, onStartDownload, onSwitchTab, onSetChaptersIgnored, onDecide }) {
   const meta = entry.seriesMeta || {};
   const block = meta.novel || {};
-  const { status, listing, error, code, accepted, load, markIgnored } = useNovelListing();
+  const { status, listing, error, code, checkPage, accepted, load, markIgnored } = useNovelListing();
   const [off, setOff] = useState(() => new Set()); // unticked, of what is offered
   const [on, setOn] = useState(() => new Set()); // ticked, of what is only asked for by name (lib/novel.js askable)
   const [busy, setBusy] = useState(false);
@@ -128,7 +128,7 @@ export default function NovelUpdates({ entry, settings, onStartDownload, onSwitc
       {missing > 0 && <Warn>{count(missing, rows)} could not be downloaded last time. Check for updates to get {missing === 1 ? "it" : "them"}.</Warn>}
       {away.length > 0 && <p className="text-xs text-muted-foreground">At the last download the site had {away.join(" and ")}.</p>}
       {saveError && <p className="text-xs text-destructive">{saveError}</p>}
-      {error && <ListError error={error} code={code} accepted={accepted} onRetry={() => check()} onAccept={() => check(true)} />}
+      {error && <ListError error={error} code={code} checkPage={checkPage} accepted={accepted} onRetry={() => check()} onAccept={() => check(true)} />}
       {status === "comic" && <p className="text-xs text-destructive">The link of this novel does not lead to a novel any more.</p>}
 
       {listing && (

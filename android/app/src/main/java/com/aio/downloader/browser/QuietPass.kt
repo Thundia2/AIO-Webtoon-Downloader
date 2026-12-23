@@ -52,17 +52,18 @@ internal object QuietPass {
     private const val RETRY_AFTER_MS = 2 * 60_000L
 
     /**
-     * JSON `{outcome, cookies, userAgent}`. outcome: "passed", "check" (it
-     * stays up; a person is needed) or "blocked" (a refusal, nothing to pass).
+     * JSON `{outcome, cookies, userAgent, url}`. url: the page that answered, "" for [url]. outcome: "passed", "check" (it
+     * stays up; a person is needed), "blocked" or "rate_limited" (nothing to pass).
      *
      * [rejected]: the cf_clearance the caller was just refused with, "" for none.
-     * Throws when the site could not be loaded, or no page was free in time.
+     * "busy": no page was free in time, which says nothing about the site.
+     * Throws when the site could not be loaded.
      */
     fun get(app: Context, url: String, rejected: String): String {
         val host = hostOf(url)
         val deadline = now() + TOTAL_MS
         val lock = locks.getOrPut(host) { ReentrantLock() }
-        if (!lock.tryLock(TOTAL_MS, TimeUnit.MILLISECONDS)) throw busy(host)
+        if (!lock.tryLock(TOTAL_MS, TimeUnit.MILLISECONDS)) return answer("busy")
         try {
             // Asked under the lock: whoever held it may just have got the pass.
             val saved = cookies(url)
@@ -72,7 +73,7 @@ internal object QuietPass {
             }
             stayedUp[host]?.let { if (now() - it < RETRY_AFTER_MS) return answer("check") }
             val spare = deadline - MIN_CLEAR_MS - now()
-            if (!slots.tryAcquire(spare.coerceAtLeast(0), TimeUnit.MILLISECONDS)) throw busy(host)
+            if (!slots.tryAcquire(spare.coerceAtLeast(0), TimeUnit.MILLISECONDS)) return answer("busy")
             try {
                 return load(app, url, host, (deadline - now()).coerceIn(MIN_CLEAR_MS, CLEAR_MS))
             } finally {
@@ -104,9 +105,11 @@ internal object QuietPass {
                     stayedUp.remove(host)
                     // On disk now: a process death before Chromium's own write would lose it.
                     runCatching { CookieManager.getInstance().flush() }
-                    answer("passed", cookies(url), page.userAgent())
+                    val at = answeredAt(url, page.address())
+                    answer("passed", cookies(at), page.userAgent(), at)
                 }
                 PageState.Blocked -> answer("blocked")
+                PageState.RateLimited -> answer("rate_limited")
                 PageState.Check -> {
                     stayedUp[host] = now()
                     answer("check")
@@ -120,10 +123,8 @@ internal object QuietPass {
 
     private fun cookies(url: String) = runCatching { CookieManager.getInstance().getCookie(url) ?: "" }.getOrDefault("")
 
-    private fun answer(outcome: String, cookies: String = "", userAgent: String = "") =
-        JSONObject().put("outcome", outcome).put("cookies", cookies).put("userAgent", userAgent).toString()
-
-    private fun busy(host: String) = RuntimeException("other sites' checks are still being cleared; $host had to wait too long")
+    private fun answer(outcome: String, cookies: String = "", userAgent: String = "", url: String = "") =
+        JSONObject().put("outcome", outcome).put("cookies", cookies).put("userAgent", userAgent).put("url", url).toString()
 
     private fun now() = System.currentTimeMillis()
 }

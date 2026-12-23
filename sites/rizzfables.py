@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import requests
+from requests.adapters import HTTPAdapter
 
 from .mangathemesia import MangaThemesiaSiteHandler
 
@@ -16,25 +16,21 @@ class RizzFablesSiteHandler(MangaThemesiaSiteHandler):
             domains=("rizzfables.com", "www.rizzfables.com"),
             use_playwright=False,
         )
-        self._plain_session = requests.Session()
 
     def configure_session(self, scraper, args) -> None:
-        """
-        Cloudsraper cannot establish TLS with rizzfables.com. We keep a private
-        requests.Session, copy any cookies, and monkey-patch the scraper object
-        so that every downstream call uses the plain requests session instead.
-        """
-        session = self._plain_session
-        session.headers.update({"Referer": f"{self.base_url}/"})
-        session.cookies.update(scraper.cookies)
-        session.verify = True
+        """cloudscraper's own TLS adapter cannot reach rizzfables.com, so this
+        site's URLs get a plain requests adapter, mounted on the SAME session.
 
-        scraper.headers = session.headers
-        scraper.cookies = session.cookies
-        scraper.get = session.get
-        scraper.post = session.post
-        scraper.request = session.request
-        scraper.verify = session.verify
+        The session object itself must stay: its hooks record checks
+        (sites/cf_state.py) and pass them (sites/cf_pass.py), and its cookies
+        carry saved passes. This handler used to swap in a private
+        requests.Session's get/post/request, which dropped all three.
+        """
+        plain = HTTPAdapter()
+        for domain in self.domains:
+            scraper.mount(f"https://{domain}", plain)
+        scraper.headers.update({"Referer": f"{self.base_url}/"})
+        scraper.verify = True
 
 
 __all__ = ["RizzFablesSiteHandler"]

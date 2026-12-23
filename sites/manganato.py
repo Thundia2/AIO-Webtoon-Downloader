@@ -6,6 +6,7 @@ from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
+from . import cf_pass
 from .base import BaseSiteHandler, SearchHit, SiteComicContext
 
 
@@ -42,6 +43,7 @@ class ManganatoSiteHandler(BaseSiteHandler):
     domains = _MANGANATO_DOMAINS
 
     _BASE_URL = "https://www.manganato.gg"
+    _API_PAGE = 50  # rows per chapter-list request, as the site's own script asks
 
     # ------------------------------------------------------------------ helpers
 
@@ -112,6 +114,43 @@ class ManganatoSiteHandler(BaseSiteHandler):
                     }
                 )
         return results
+
+    def _api_chapter_rows(self, soup: BeautifulSoup, page_url: str, scraper, make_request) -> Optional[List[Dict]]:
+        """Every chapter from the JSON list the current site template loads, or None on
+        a page without one (older templates carry the rows in the HTML).
+
+        `#chapter-list-container` names the address (data-api-url, `__SLUG__`) and the
+        chapter page's form (data-chapter-url-template). Same paging as the site's own
+        js/comic.js: 50 at a time until `has_more` is false. Raises rather than return a
+        short list: update checks and the library would keep it as the whole series."""
+        box = soup.select_one("#chapter-list-container[data-api-url]")
+        if box is None:
+            return None
+        slug = box.get("data-comic-slug") or self._slug_from_url(page_url)
+        api = self._absolute(page_url, box["data-api-url"]).replace("__SLUG__", slug)
+        template = box.get("data-chapter-url-template") or f"/manga/{slug}/__CHAPTER__"
+        rows: List[Dict] = []
+        while True:
+            response = make_request(f"{api}?limit={self._API_PAGE}&offset={len(rows)}", scraper)
+            try:
+                data = response.json()["data"]
+                page, paging = data["chapters"], data["pagination"]
+                more, total = bool(paging["has_more"]), int(paging["total"])
+            except (ValueError, KeyError, TypeError) as exc:
+                raise RuntimeError("manganato's chapter list did not answer as expected.") from exc
+            for ch in page:
+                name, num = str(ch.get("chapter_name") or ch["chapter_slug"]), ch.get("chapter_num")
+                rows.append({
+                    "title": name,
+                    "number": self._chapter_number(name) if num is None else f"{float(num):.10g}",
+                    "url": self._absolute(page_url, template.replace("__MANGA__", slug).replace("__CHAPTER__", ch["chapter_slug"])),
+                    "uploaded": ch.get("updated_at"),
+                })
+            if not more or not page:
+                break
+        if len(rows) < total:
+            raise RuntimeError(f"manganato's chapter list ended early ({len(rows)} of {total}).")
+        return rows
 
     def _chapter_number(self, title: str) -> str:
         for token in title.replace("#", " ").split():
@@ -205,10 +244,12 @@ class ManganatoSiteHandler(BaseSiteHandler):
             response = make_request(context.comic.get("url"), scraper)
             soup = self._make_soup(response.text)
         source_url = context.comic.get("url") or self._BASE_URL
-        chapter_rows = self._collect_chapter_rows(soup, source_url)
+        chapter_rows = self._api_chapter_rows(soup, source_url, scraper, make_request)
+        if chapter_rows is None:
+            chapter_rows = self._collect_chapter_rows(soup, source_url)
         chapters: List[Dict] = []
         for row in chapter_rows:
-            number = self._chapter_number(row["title"])
+            number = row.get("number") or self._chapter_number(row["title"])
             chapters.append(
                 {
                     "hid": row["url"],
@@ -290,7 +331,9 @@ class ManganatoSiteHandler(BaseSiteHandler):
             return []
         slug = self._query_to_slug(clean)
         last_error: Optional[Exception] = None
-        for base in self._SEARCH_DOMAINS:
+        # The mirrors carry the same catalog but each has its own check: ask one the app
+        # holds a pass for first, or every search waits on the others' checks before it.
+        for base in sorted(self._SEARCH_DOMAINS, key=lambda b: cf_pass.stored(b) is None):
             url = f"{base}/search/story/{slug}"
             try:
                 response = make_request(url, scraper)

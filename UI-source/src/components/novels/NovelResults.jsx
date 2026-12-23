@@ -28,8 +28,8 @@ export default function NovelResults({ novels, names, query, linked, takenOut, o
   };
   const labels = useMemo(() => Object.fromEntries(novels.map((h) => [h.site, h.label || h.site])), [novels]);
   const work = names?.works?.[0];
+  // Kept when the same search sends its novels again; another search unmounts this.
   const [open, setOpen] = useState(false);
-  useEffect(() => setOpen(false), [novels]); // another search
   const id = useId();
   return (
     <section className="space-y-4 animate-slide-up" aria-label="Novels">
@@ -94,7 +94,7 @@ function Rows({ rows, labels, onOpen, onTakeOut, onPutBack }) {
                   <NovelCard
                     hit={h}
                     suggested={!!h.suggested && r.hits.length > 1}
-                    fallbackCover={r.hits.find((x) => x !== h && x.cover)?.cover}
+                    otherCovers={r.hits.filter((x) => x !== h).map((x) => x.cover)}
                     text={textNote(h.textcheck, (s) => labels[s] || s)}
                     lane={r.mixed ? LANES[h.lane] : undefined}
                     onOpen={onOpen}

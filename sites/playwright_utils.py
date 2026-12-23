@@ -14,7 +14,7 @@ def _past_check(backend, url: str) -> None:
     """Leave `backend`'s live page past a Cloudflare check, or raise: by itself
     first, then (a download only) with the person's help. A check must never be
     returned as the page."""
-    from . import cf_state
+    from . import cf_pass, cf_state
     from .crawlee_utils import ask_person_to_pass, looks_like_cf_interstitial
 
     def challenged() -> bool:
@@ -33,12 +33,13 @@ def _past_check(backend, url: str) -> None:
 
     if clears(0):
         return
-    cf_state.note_check(url)
+    cf_state.note_check(url, by_browser=True)
     if not clears(_CHECK_CLEAR_S):
-        ask_person_to_pass(url)
+        got = ask_person_to_pass(url)
         backend.goto(url, wait_until="domcontentloaded", timeout_ms=60000)
         if not clears(5.0):
             raise RuntimeError("the Cloudflare check came back after it was passed")
+        cf_pass.keep(cf_pass.embedder_pass(url, got))
     cf_state.note_passed(url)
 
 
@@ -105,7 +106,7 @@ def fetch_html_playwright(url: str, wait_selector: str = None, wait_time: int = 
             from .crawlee_utils import looks_like_cf_interstitial
 
             if looks_like_cf_interstitial(content):
-                cf_state.note_check(url)
+                cf_state.note_check(url, by_browser=True)
             else:
                 cf_state.note_passed(url)
             return content

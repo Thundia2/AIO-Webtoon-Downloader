@@ -4,23 +4,20 @@
 // which a novel does not have. Here stand the engine's reasons for and against the entry
 // (why, lacks) and what its text probe found.
 //
-// `suggested`: show the badge; NovelResults decides. `fallbackCover`: another entry's.
+// `suggested`: show the badge; NovelResults decides. `otherCovers`: the other entries' (useCover).
 // `text`: lib/novel.js textNote's words. `lane`: name the version. `onTakeOut` / `onPutBack`:
 // "Not this series" and its undoing, absent where it means nothing.
 // ============================================================
 
-import React, { useEffect, useState } from "react";
+import React from "react";
 import { AlertTriangle, BookOpen, Check, Download, Minus, Undo2, X } from "lucide-react";
 import { Badge, Button } from "@/components/ui/primitives";
-import { coverUrl } from "@/lib/fileUrl";
+import { useCover } from "@/hooks/useCover";
 import { cn } from "@/lib/utils";
 import { count, hitNotes, probeNote, rowsOf } from "@/lib/novel";
 
-export default function NovelCard({ hit, suggested, fallbackCover, text, lane, onOpen, onTakeOut, onPutBack }) {
-  const covers = [hit.cover, fallbackCover].filter(Boolean);
-  const [broken, setBroken] = useState(0); // how many of them did not load
-  useEffect(() => setBroken(0), [hit.cover, fallbackCover]);
-  const cover = covers[broken];
+export default function NovelCard({ hit, suggested, otherCovers, text, lane, onOpen, onTakeOut, onPutBack }) {
+  const cover = useCover(hit.cover, otherCovers);
   const { why, lacks } = hitNotes(hit);
   const probe = probeNote(hit.probe);
   const site = hit.label || hit.site;
@@ -36,8 +33,8 @@ export default function NovelCard({ hit, suggested, fallbackCover, text, lane, o
         className="relative flex aspect-[3/4] shrink-0 items-center justify-center overflow-hidden bg-muted"
         title={[hit.title, ...(hit.alt_titles || [])].join("\n")}
       >
-        {cover ? (
-          <img src={coverUrl(cover)} alt="" loading="lazy" onError={() => setBroken((n) => n + 1)} className="h-full w-full object-cover" />
+        {cover.src ? (
+          <img {...cover} alt="" loading="lazy" className="h-full w-full object-cover" />
         ) : (
           <BookOpen className="h-10 w-10 text-muted-foreground/40" />
         )}

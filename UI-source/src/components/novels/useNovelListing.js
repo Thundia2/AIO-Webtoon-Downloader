@@ -6,14 +6,15 @@
 // the newest load() of this component. The last listing stays while another loads (a
 // change of translation keeps the list of translations on screen). The running read is
 // ended when the component goes away.
-// `code` is the engine's error code (novels/run.py Stop). `accepted`: the user said a
+// `code` is the engine's error code (novels/run.py Stop), `checkPage` the browser check
+// the user can pass to get the list (ListError). `accepted`: the user said a
 // list that lost over half its chapters is right; it must go into the recipe too
 // (accept_list), or the download refuses the same list again.
 // ============================================================
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-const IDLE = { status: "idle", listing: null, error: null, code: null, accepted: false };
+const IDLE = { status: "idle", listing: null, error: null, code: null, checkPage: null, accepted: false };
 
 export function useNovelListing() {
   const [state, setState] = useState(IDLE);
@@ -23,7 +24,7 @@ export function useNovelListing() {
   const load = useCallback(async (url, { folderPath, edition, accept = false } = {}) => {
     const mine = ++turn.current;
     reading.current = true;
-    setState((s) => ({ ...s, status: "loading", error: null, code: null, accepted: accept }));
+    setState((s) => ({ ...s, status: "loading", error: null, code: null, checkPage: null, accepted: accept }));
     let r;
     try {
       r = await window.electronAPI.previewNovel(url, folderPath || null, edition ?? null, accept);
@@ -32,7 +33,7 @@ export function useNovelListing() {
     }
     if (mine !== turn.current) return;
     reading.current = false;
-    if (!r?.ok) setState((s) => ({ ...s, status: "error", error: r?.message || "The chapter list could not be read.", code: r?.error || null }));
+    if (!r?.ok) setState((s) => ({ ...s, status: "error", error: r?.message || "The chapter list could not be read.", code: r?.error || null, checkPage: r?.checkPage || null }));
     else if (!r.novel) setState({ ...IDLE, status: "comic" });
     else setState({ ...IDLE, status: "ready", listing: r.listing, accepted: accept });
   }, []);

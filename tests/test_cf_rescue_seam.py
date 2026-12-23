@@ -2,8 +2,8 @@
 deciding they cannot get past an interstitial.
 
 WHY THIS IS WORTH TESTING OFFLINE: the defect these tests pin was invisible in
-every way a defect can be. `if ZENDRIVER_AVAILABLE and is_cf_challenge(...)`
-short-circuits on a platform without zendriver, so the detector was never even
+every way a defect can be. `if ZENDRIVER_AVAILABLE and is_cf_challenge(...)` (an import flag of the
+old desktop solver) short-circuited on a platform without it, so the detector was never even
 called; the whole block sat inside `except Exception: pass`, so nothing was
 logged; and the user-visible symptom was "No chapters selected" — a message
 about their chapter filter. It survived a whole milestone, across 244 of 303
@@ -11,10 +11,10 @@ handlers, and no test could have caught it because no test asserted on the
 GATE. These do.
 
 The two axes that matter, and both are asserted for every handler here:
-  * an embedder backend installed + ZENDRIVER_AVAILABLE False  → must divert
+  * an embedder backend installed + no desktop solver  → must divert
     (the Android case, and the one that was broken)
-  * no embedder backend + ZENDRIVER_AVAILABLE True             → must take the
-    existing desktop path, untouched (the no-regression proof)
+  * no embedder backend + the desktop solver (sites/cf_pass.py) → must take the
+    desktop path, untouched (the no-regression proof)
 
 Cross-file: sites/crawlee_utils.py (cf_solver_available / rescue_cf_html /
 warn_cf_*), sites/madara.py:_fetch_html, sites/manhwaread.py,
@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 
 from sites import browser_backend as bb
+from sites import cf_pass
 from sites import cf_state
 from sites import crawlee_utils
 from sites.madara import MadaraSiteHandler
@@ -243,18 +244,18 @@ def site(monkeypatch):
 
 @pytest.fixture
 def android(monkeypatch):
-    """Android: a challenge-capable backend installed, zendriver absent."""
+    """Android: a challenge-capable backend installed, no desktop solver."""
     backend = FakeChallengeBackend()
     bb.set_backend_factory(lambda profile: backend)
-    monkeypatch.setattr(crawlee_utils, "ZENDRIVER_AVAILABLE", False)
+    monkeypatch.setattr(cf_pass, "solver_available", lambda: False)
     return backend
 
 
 @pytest.fixture
 def desktop(monkeypatch):
-    """Desktop: no embedder backend, zendriver present."""
+    """Desktop: no embedder backend, the desktop solver (cf_pass) present."""
     bb.set_backend_factory(None)
-    monkeypatch.setattr(crawlee_utils, "ZENDRIVER_AVAILABLE", True)
+    monkeypatch.setattr(cf_pass, "solver_available", lambda: True)
 
 
 @pytest.fixture
@@ -279,12 +280,12 @@ def solver_calls(monkeypatch):
 # --------------------------------------------------------------------------
 
 
-def test_gate_true_for_embedder_backend_without_zendriver(android):
+def test_gate_true_for_embedder_backend_without_desktop_solver(android):
     assert crawlee_utils.cf_solver_available() is True
     assert crawlee_utils.cf_solver_available(embedder_only=True) is True
 
 
-def test_gate_true_for_zendriver_without_backend(desktop):
+def test_gate_true_for_desktop_solver_without_backend(desktop):
     assert crawlee_utils.cf_solver_available() is True
     # ...but the narrow question is False: weebcentral must still prefer impit
     # over a solver that opens a visible Chrome window.
@@ -293,13 +294,13 @@ def test_gate_true_for_zendriver_without_backend(desktop):
 
 def test_gate_false_when_nothing_can_solve(monkeypatch):
     bb.set_backend_factory(None)
-    monkeypatch.setattr(crawlee_utils, "ZENDRIVER_AVAILABLE", False)
+    monkeypatch.setattr(cf_pass, "solver_available", lambda: False)
     assert crawlee_utils.cf_solver_available() is False
 
 
 def test_gate_rejects_a_backend_that_cannot_solve(monkeypatch):
     bb.set_backend_factory(lambda profile: NonSolvingBackend(profile))
-    monkeypatch.setattr(crawlee_utils, "ZENDRIVER_AVAILABLE", False)
+    monkeypatch.setattr(cf_pass, "solver_available", lambda: False)
     assert crawlee_utils.cf_solver_available() is False
     assert crawlee_utils.cf_solver_available(embedder_only=True) is False
 
@@ -311,7 +312,7 @@ def test_gate_survives_a_backend_that_raises(monkeypatch):
             raise RuntimeError("bridge died")
 
     bb.set_backend_factory(lambda profile: Exploding())
-    monkeypatch.setattr(crawlee_utils, "ZENDRIVER_AVAILABLE", False)
+    monkeypatch.setattr(cf_pass, "solver_available", lambda: False)
     assert crawlee_utils.cf_solver_available() is False
 
 
@@ -328,7 +329,7 @@ def test_detector_fires_on_the_shipped_challenge_body():
 
 
 def test_get_cf_session_routes_to_the_embedder_backend(android):
-    """The rung underneath every handler fix: with zendriver absent,
+    """The rung underneath every handler fix: with no desktop solver,
     get_cf_session must reach backend.solve_challenge and build a session that
     carries what came back. This already worked — it is asserted here because
     the handler fixes are worthless if it ever stops.
@@ -409,7 +410,7 @@ def test_madara_diverts_on_android(android, solver_calls):
 
 
 def test_madara_desktop_path_is_unchanged(desktop, solver_calls):
-    """The no-regression proof: no embedder factory, zendriver present — the
+    """The no-regression proof: no embedder factory, the desktop solver present — the
     rescue must still fire, through exactly the same call."""
     handler = _madara()
     mk = RecordingMakeRequest(FakeResponse(403, CHALLENGE_HTML))
@@ -432,7 +433,7 @@ def test_madara_leaves_a_clean_200_alone(android, solver_calls):
 
 def test_madara_without_any_solver_keeps_the_body_and_says_why(monkeypatch, capsys):
     bb.set_backend_factory(None)
-    monkeypatch.setattr(crawlee_utils, "ZENDRIVER_AVAILABLE", False)
+    monkeypatch.setattr(cf_pass, "solver_available", lambda: False)
     handler = _madara()
     mk = RecordingMakeRequest(FakeResponse(403, CHALLENGE_HTML))
 
@@ -693,7 +694,7 @@ def test_impit_tier_is_never_gated(monkeypatch):
     """The gate must not be a capability regression: a background search on
     desktop still rescues itself headlessly, exactly as it did before."""
     bb.set_backend_factory(None)
-    monkeypatch.setattr(crawlee_utils, "ZENDRIVER_AVAILABLE", True)
+    monkeypatch.setattr(cf_pass, "solver_available", lambda: True)
     monkeypatch.setattr(crawlee_utils, "IMPIT_AVAILABLE", True)
     monkeypatch.setattr(
         crawlee_utils, "fetch_html_impit", lambda url, **kw: "<html>impit ok</html>"
@@ -814,7 +815,7 @@ def test_weebcentral_delegates_tier_order_instead_of_reimplementing_it(
 
 def test_weebcentral_raises_with_its_own_prefix_when_the_rescue_fails(monkeypatch):
     bb.set_backend_factory(None)
-    monkeypatch.setattr(crawlee_utils, "ZENDRIVER_AVAILABLE", False)
+    monkeypatch.setattr(cf_pass, "solver_available", lambda: False)
     monkeypatch.setattr(crawlee_utils, "IMPIT_AVAILABLE", False)
     # Stubbed so the no-solver path cannot reach the network from a unit test.
     monkeypatch.setattr(
@@ -1055,14 +1056,33 @@ def test_a_pass_only_the_browser_can_use_does_not_open_the_window(android, site)
     assert android.solved == []
 
 
-def test_a_blocked_connection_is_not_called_a_check(android, site):
+@pytest.mark.parametrize("status,page,kind", [
+    (403, "<title>Attention Required!</title>Sorry, you have been blocked. Cloudflare Ray ID: 1", "refused"),
+    (403, "Forbidden", "refused"),  # the block shows only in the browser
+    (429, "This website has been temporarily rate limited. Cloudflare Ray ID: 1", "rate_limited"),
+])
+def test_a_blocked_connection_is_not_called_a_check(android, site, status, page, kind):
+    """A page that says so itself starts no browser: none gets past it (2026-12-23:
+    5 of 5 blocked sites refused a real one too)."""
+    import requests
+
     android.quiet = ["blocked"]
-    site.refusal = (403, "<title>Attention Required!</title>Sorry, you have been blocked. Cloudflare Ray ID: 1")
+    site.refusal = (status, page)
     with crawlee_utils.interactive_solving(True):
-        with pytest.raises(RuntimeError, match="has blocked this connection"):
+        with pytest.raises((RuntimeError, requests.HTTPError)):
             crawlee_utils.rescue_cf_html(URL)
     assert android.solved == []
     assert cf_state.pending_check(URL) is None
+    assert cf_state.unread(None, URL) == ("example.org", kind, "")
+    assert len(android.rejected) == (1 if page == "Forbidden" else 0), "a browser was started for nothing"
+
+
+def test_a_rate_limit_only_the_hidden_page_met_is_one(android, site):
+    """A strike for the site if it read as a block. Cross-file: QuietPass.kt."""
+    android.quiet = ["rate_limited"]
+    with pytest.raises(crawlee_utils.Refused, match="rate limiting"):
+        crawlee_utils.rescue_cf_html(URL)
+    assert cf_state.unread(None, URL).kind == "rate_limited" and android.solved == []
 
 
 def test_a_bare_403_whose_page_shows_a_check_is_recorded(android, site):
@@ -1089,8 +1109,8 @@ def test_a_dead_server_behind_the_check_is_recorded_with_its_own_reason(android,
     with pytest.raises(requests.HTTPError):
         crawlee_utils.rescue_cf_html(URL)
     assert cf_state.pending_check(URL) is None, "a dead server is not a check"
-    host, why = cf_state.unread(object(), URL)
-    assert host == "example.org" and "522" in why
+    host, kind, why = cf_state.unread(object(), URL)
+    assert (host, kind) == ("example.org", "failed") and "522" in why
 
 
 @pytest.mark.parametrize("failure", ["timeout", 429, 503])

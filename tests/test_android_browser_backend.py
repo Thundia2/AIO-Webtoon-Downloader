@@ -284,7 +284,7 @@ def test_solve_challenge_accepts_a_prebuilt_cookie_list(backend, bridge):
 def test_solve_challenge_survives_a_malformed_payload(backend, bridge):
     bridge.solve_result = "<html>not json</html>"
     got = backend.solve_challenge("https://x.org/")
-    assert got == {"outcome": "", "cookies": [], "user_agent": ""}
+    assert got == {"outcome": "", "cookies": [], "user_agent": "", "url": "https://x.org/"}
 
 
 def test_pass_quietly_crosses_with_the_refused_clearance(backend, bridge):

@@ -762,13 +762,22 @@ class MadaraSiteHandler(BaseSiteHandler):
             from .crawlee_utils import rescue_cf_html
 
             return rescue_cf_html(url, base_url=self.base_url, scraper=scraper)
-        response = make_request(url, scraper)
+        try:
+            response = make_request(url, scraper)
+        except Exception as exc:
+            from .crawlee_utils import second_try_after
+
+            html = second_try_after(exc, url)
+            if html is None:
+                raise
+            return html
         html = response.text
         try:
             from .crawlee_utils import (
                 cf_solver_available,
                 is_cf_challenge,
                 rescue_cf_html,
+                second_try,
                 warn_cf_no_solver,
                 warn_cf_rescue,
             )
@@ -783,6 +792,8 @@ class MadaraSiteHandler(BaseSiteHandler):
                         warn_cf_rescue(url, f"rescue failed: {exc}")
                 else:
                     warn_cf_no_solver(url)
+            else:
+                html = second_try(url, response.status_code, html) or html
         except Exception:
             pass
         return html

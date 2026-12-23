@@ -29,10 +29,13 @@ const host = new EngineHost({
 const m = host.hostMethods();
 
 // The evaluator; tests/test_aio_core_proc_engine.py _judge_op is its twin.
-function judge(sc, reply, lines) {
+function judge(sc, reply, lines, records) {
   const bad = [];
   for (const [k, v] of Object.entries(sc.reply)) if (reply[k] !== v) bad.push(`reply.${k}=${JSON.stringify(reply[k])}`);
   for (const s of sc.stdoutIncludes || []) if (!reply.stdout.includes(s)) bad.push(`stdout lacks ${s}`);
+  for (const s of sc.stdoutExcludes || []) if (reply.stdout.includes(s)) bad.push(`stdout has ${s}`);
+  const waiting = JSON.stringify(records.map((r) => r.waiting.map((w) => w.site)));
+  if (waiting !== JSON.stringify(sc.recordsWaiting || [])) bad.push(`records: ${waiting}`);
   for (const s of sc.stderrTailIncludes || []) if (!reply.stderrTail.includes(s)) bad.push(`stderrTail lacks ${s}`);
   let at = 0;
   for (const want of sc.linesInclude || []) {
@@ -56,7 +59,8 @@ function judge(sc, reply, lines) {
     if (sc.cancelAfterMs) setTimeout(() => m["host.engine.cancel"]({ opId }), sc.cancelAfterMs);
     const reply = await pending;
     const lines = notes.filter(([meth, p]) => meth === "core.engine.lines" && p.opId === opId).flatMap(([, p]) => p.lines);
-    const bad = judge(sc, reply, lines);
+    const records = notes.filter(([meth, p]) => meth === "core.engine.record" && p.opId === opId).map(([, p]) => p.record);
+    const bad = judge(sc, reply, lines, records);
     check(`[table] ${sc.name}`, bad.length === 0, bad.length ? { bad, reply: { ...reply, stdout: reply.stdout.slice(0, 300) }, lines } : undefined);
   }
   const ok = checks.every((c) => c.ok);

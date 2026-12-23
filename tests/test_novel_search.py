@@ -238,9 +238,9 @@ def test_what_is_not_read_for_a_sample(clock):
         assert look("t", volumes)[0]["probe"] is None and not any(x.startswith("text") for x in volumes.asked)
     rows_of_volumes = book("a", [page()], volume="Volume 1")
     assert look("t", rows_of_volumes)[0]["probe"]["sampled"] == 0 and rows_of_volumes.asked == ["series T", "units"]
-    many = Site("a", *(hit("a", "T", n) for n in range(1, 9)), books={"T": [page()]})
+    many = Site("a", *(Hit("a", f"u{n}", "T", count=n) for n in range(1, 9)), books={f"u{n}": [page()] for n in range(1, 9)})
     look("t", many)
-    assert many.asked.count("series T") == S.PROBE_PER_SITE
+    assert len([x for x in many.asked if x.startswith("series")]) == S.PROBE_PER_SITE
 
 
 @pytest.mark.parametrize("raised, texts", [
@@ -289,10 +289,30 @@ def test_a_search_for_comics_reads_no_novel(aio, monkeypatch, capsys):  # noqa: 
 
     def no(*a, **k):
         raise AssertionError("novels were searched")
-    monkeypatch.setattr(S, "search", no)
-    monkeypatch.setattr(aio_search_cli, "_search_novels", no)
+    monkeypatch.setattr(S, "Search", no)
+    monkeypatch.setattr(aio_search_cli, "_NovelSearch", no)
     monkeypatch.setattr(aio_search_cli, "search_all", lambda *a, **k: [])
     monkeypatch.setattr(sys, "argv", ["aio-dl.py", "--search", "x", "--search-json"])
     aio.main()
     data = json.loads(capsys.readouterr().out)
     assert data["candidates"] == [] and "novels" not in data
+
+
+def test_a_pasted_link_behind_a_check_carries_its_page(monkeypatch):
+    import aio_search_cli as cli
+    from novels.sources import Check
+
+    link = "https://walled.test/novel/x"
+
+    class Walled:
+        name = "walled"
+
+        def fetch_comic_context(self, *a):
+            raise Check("walled.test")
+    monkeypatch.setattr(cli, "canonical", lambda u: u)
+    monkeypatch.setattr(cli, "get_handler_for_url", lambda u: Walled())
+    monkeypatch.setattr(cli, "_scraper_factory_for", lambda a: lambda h: None)
+    monkeypatch.setattr(cli.cf_state, "pending_hosts", lambda h: ["walled.test"])
+    monkeypatch.setattr(cli._cf_pass, "page_for_person", lambda hosts: link)
+    entry, = cli._novel_link(link, None, 5)["novel_errors"]
+    assert (entry["kind"], entry["page"]) == ("check", link)

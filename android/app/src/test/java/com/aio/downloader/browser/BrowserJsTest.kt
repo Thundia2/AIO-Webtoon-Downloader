@@ -38,6 +38,7 @@ class BrowserJsTest {
     @Test
     fun `a block page is not a check`() {
         assertTrue(looksLikeBlock("Sorry, you have been blocked\nYou are unable to access x.org\nCloudflare Ray ID: a69"))
+        assertTrue(looksLikeBlock("Error 1027\nThis website has been temporarily rate limited\nCloudflare Ray ID: a69"))
         assertFalse(looksLikeBlock("Just a moment...\nCloudflare Ray ID: a69"))
         assertFalse(looksLikeBlock("Chapter 12: You have been blocked"))
     }
@@ -54,6 +55,7 @@ class BrowserJsTest {
         assertEquals(PageState.Passed, state("Series", "Chapter 1"))
         // Both name a Ray ID, as a check does.
         assertEquals(PageState.Blocked, state("x", "Sorry, you have been blocked\nCloudflare Ray ID: a69", http = 403))
+        assertEquals(PageState.RateLimited, state("x", "You are being rate limited\nCloudflare Ray ID: a69", http = 429))
         assertEquals(PageState.Down, state("x | 525", "SSL handshake failed\nCloudflare Ray ID: a69", http = 525))
     }
 
@@ -230,5 +232,13 @@ class BrowserJsTest {
         // surprise.
         assertEquals("about", hostOf("about:blank"))
         assertEquals("", hostOf(""))
+    }
+
+    @Test
+    fun `a pass belongs to the address that answered`() {
+        assertEquals("https://new.org/a", answeredAt("https://old.org/a", "https://new.org/a"))
+        for (nothing in listOf(null, "", "about:blank", "chrome-error://chromewebdata/")) {
+            assertEquals("https://old.org/a", answeredAt("https://old.org/a", nothing))
+        }
     }
 }

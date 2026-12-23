@@ -39,7 +39,7 @@ import {
 } from "@/components/ui/primitives";
 import { BookOpen, Download, Lock, Sparkles, MonitorPlay, LogIn } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { LANGUAGES } from "@/lib/constants";
+import { LANGUAGES, QUALITY_FLOOR_HELP } from "@/lib/constants";
 import {
   formDefaults,
   applyEdits,
@@ -780,7 +780,7 @@ export default function DownloadTab({
               </div>
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <Label className="text-xs">Alternative quality floor</Label>
+                  <Label className="text-xs">Site quality floor</Label>
                   <Badge variant="secondary" className="font-mono tabular-nums">
                     {form.multiSourceQualityMin.toFixed(2)}
                   </Badge>
@@ -793,8 +793,7 @@ export default function DownloadTab({
                   step={0.05}
                 />
                 <p className="text-[10px] text-muted-foreground mt-1">
-                  Sources below this seed/measured quality won't be used as
-                  fallbacks. Default 0.65 keeps unknown-language Madara extras out.
+                  {QUALITY_FLOOR_HELP}
                 </p>
               </div>
             </div>

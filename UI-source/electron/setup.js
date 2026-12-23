@@ -952,6 +952,31 @@ class PythonSetup {
       );
     }
 
+    // The FULL Chromium (channel="chromium") is a different binary from the
+    // headless shell launched above, and it is the only one that gets past a
+    // site check: sites/cf_pass.py, sites/mangafire_vrf.py and sites/comix.py
+    // launch it (sites/browser_identity.py BROWSER_CHANNEL). A warning, not a
+    // failure: without it only checked sites stop working, not the app.
+    try {
+      await this._runPython(
+        [
+          "-c",
+          "from patchright.sync_api import sync_playwright; " +
+          "p = sync_playwright().start(); " +
+          "b = p.chromium.launch(headless=True, channel='chromium'); " +
+          "b.close(); " +
+          "p.stop(); " +
+          "print('chromium channel launch OK')",
+        ],
+        { PLAYWRIGHT_BROWSERS_PATH: this._playwrightDir }
+      );
+    } catch (err) {
+      this._onLog(
+        "Warning: the full Chromium did not start, so sites behind a browser " +
+        `check will be left out of searches and update checks. Detail: ${err.message}`
+      );
+    }
+
     this._onLog("Chromium browser ready ✓");
   }
 

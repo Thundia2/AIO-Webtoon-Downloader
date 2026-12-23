@@ -259,6 +259,19 @@ def test_a_page_that_is_gone_behind_the_check_is_gone(monkeypatch):
         Net(lambda url: Answer(CF, 403)).page("https://x.test/a")
 
 
+@pytest.mark.parametrize("kind,said", [(cf_state.RATE_LIMITED, "rate_limited"), (cf_state.REFUSED, "blocked")])
+def test_a_refusal_behind_the_check_is_named_instead_of_it(monkeypatch, kind, said):
+    from novels.search import error
+
+    def met(url, **k):
+        cf_state.note(url, kind)
+        raise crawlee_utils.Refused("no", kind)
+    monkeypatch.setattr(crawlee_utils, "rescue_cf_html", met)
+    with pytest.raises(SourceError) as e:
+        Net(lambda url: Answer(CF, 403)).page("https://x.test/a")
+    assert not isinstance(e.value, Check) and error("x", e.value)["kind"] == said
+
+
 def test_a_check_before_a_novels_list_is_reported_as_one(env, monkeypatch):  # noqa: F811
     def no(url, **k):
         raise crawlee_utils.InteractiveSolveBlocked("not here")
@@ -395,7 +408,8 @@ def test_hanging_sites_share_one_deadline():
 
 
 def test_an_error_says_what_can_be_done():
-    kinds = {"slow": [_status(SourceError, 0), _status(SourceError, 429), _status(SourceError, 502), TimeoutError()],
+    kinds = {"slow": [_status(SourceError, 0), _status(SourceError, 502), TimeoutError()],
+             "rate_limited": [_status(SourceError, 429)],
              "check": [_status(Check, 403)], "blocked": [_status(SourceError, 403)],
              "changed": [SourceError("odd"), KeyError("x"), _status(Gone, 404), BadBody("x")]}
     for kind, raised in kinds.items():

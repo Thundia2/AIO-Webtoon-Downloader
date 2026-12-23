@@ -9,7 +9,7 @@ import {
   BookOpen, Settings, Image as ImageIcon, Tags, Search, Library, FolderSync,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { LANGUAGES } from "@/lib/constants";
+import { LANGUAGES, QUALITY_FLOOR_HELP } from "@/lib/constants";
 // Resource Limits (Max network / Max CPU usage) — presets + display helpers.
 // KEEP IN SYNC: the copy that drives downloads and searches is
 // aio_core/argv.py. This mirror is display-only.
@@ -545,6 +545,7 @@ function healthDetailText(h) {
   if (!h) return "";
   if (h.lastStatus === "down") {
     if (h.lastReason === "blocked") return "blocked";
+    if (h.lastReason === "refused") return "refuses access";
     if (h.lastReason === "probe_stuck") return "probe hung";
     if (h.lastReason === "late_fanout") return "timed out";
     return h.lastFanoutS != null ? `error ${h.lastFanoutS.toFixed(1)}s` : "unreachable";
@@ -2436,7 +2437,7 @@ export default function SettingsTab({ settings, settingsLoaded = true, onSave, o
           </div>
           <div>
             <div className="flex items-center justify-between mb-1">
-              <Label className="text-xs">Alternative quality floor</Label>
+              <Label className="text-xs">Site quality floor</Label>
               <Badge variant="secondary" className="font-mono tabular-nums">
                 {(local.defaults.multiSourceQualityMin ?? 0.65).toFixed(2)}
               </Badge>
@@ -2449,8 +2450,7 @@ export default function SettingsTab({ settings, settingsLoaded = true, onSave, o
               step={0.05}
             />
             <p className="text-[10px] text-muted-foreground mt-1">
-              Sources below this seed/measured quality won't be used as
-              fallbacks. Default 0.65 keeps unknown-language Madara extras out.
+              {QUALITY_FLOOR_HELP}
             </p>
           </div>
         </div>
@@ -2683,23 +2683,25 @@ export default function SettingsTab({ settings, settingsLoaded = true, onSave, o
           onCheckedChange={(v) => set("collapseSplits", v)}
         />
       </div>
-      {local.searchOpts?.multiSource && (
-        <div className="col-span-2 animate-slide-up">
-          <div className="flex items-center justify-between mb-1">
-            <Label className="text-xs">Search alternative quality floor</Label>
-            <Badge variant="secondary" className="font-mono tabular-nums">
-              {(local.searchOpts?.multiSourceQualityMin ?? 0.65).toFixed(2)}
-            </Badge>
-          </div>
-          <Slider
-            value={local.searchOpts?.multiSourceQualityMin ?? 0.65}
-            onValueChange={(v) => setSearchOpt("multiSourceQualityMin", v)}
-            min={0.3}
-            max={0.95}
-            step={0.05}
-          />
+      {/* Not tied to Multi-source: the floor also decides which sites a search rates. */}
+      <div className="col-span-2">
+        <div className="flex items-center justify-between mb-1">
+          <Label className="text-xs">Site quality floor for searches</Label>
+          <Badge variant="secondary" className="font-mono tabular-nums">
+            {(local.searchOpts?.multiSourceQualityMin ?? 0.65).toFixed(2)}
+          </Badge>
         </div>
-      )}
+        <Slider
+          value={local.searchOpts?.multiSourceQualityMin ?? 0.65}
+          onValueChange={(v) => setSearchOpt("multiSourceQualityMin", v)}
+          min={0.3}
+          max={0.95}
+          step={0.05}
+        />
+        <p className="text-[10px] text-muted-foreground mt-1">
+          {QUALITY_FLOOR_HELP}
+        </p>
+      </div>
       <div>
         <Label className="text-xs">Per-site timeout (s)</Label>
         <Input

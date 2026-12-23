@@ -32,7 +32,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 
 const hasAPI = () => typeof window !== "undefined" && !!window.electronAPI;
 
-const IDLE = { status: "idle", query: "", opts: {}, results: null, error: null };
+const IDLE = { status: "idle", query: "", opts: {}, results: null, error: null, waiting: [] };
 
 // One core log line → the LogPanel's shape (the time it reached the core).
 const toLogLine = (l) => ({
@@ -57,6 +57,8 @@ const viewOf = (s) =>
         opts: s.opts || {},
         results: s.results ?? null,
         error: s.error ?? null,
+        waiting: s.waiting ?? [],
+        startedAt: s.startedAt ?? null,
       }
     : IDLE;
 
@@ -67,7 +69,10 @@ const viewOf = (s) =>
  */
 export function useSearch({ flushInterval }) {
   // status: 'idle' | 'running' | 'done' | 'error' | 'cancelled'
-  // results: parsed JSON from `aio-dl.py --search --search-json`, or null.
+  // results: parsed JSON from `aio-dl.py --search --search-json`, or null. They can
+  // be replaced by fuller ones while status is "done": `waiting` = the sites the
+  // search is still getting past a check, [{site, label, state}] (aio_core/search.py).
+  // startedAt: ms, to tell whether a check was passed since (lib/checks.js).
   const [searchState, setSearchState] = useState(IDLE);
   // stderr lines of the current search (and, once it ends, of the most recent
   // one), kept apart from download logs so the Search tab only shows search
@@ -136,7 +141,7 @@ export function useSearch({ flushInterval }) {
       case "started":
         currentIdRef.current = ev.searchId;
         settleOthers(ev.searchId);
-        setSearchState({ status: "running", query: ev.query || "", opts: ev.opts || {}, results: null, error: null });
+        setSearchState({ status: "running", query: ev.query || "", opts: ev.opts || {}, results: null, error: null, waiting: [], startedAt: ev.startedAt ?? null });
         // Fresh feed per search: runs are discrete.
         pendingSearchLogsRef.current = [];
         setSearchLogs([]);
@@ -147,9 +152,13 @@ export function useSearch({ flushInterval }) {
         break;
       case "done":
         if (ev.searchId !== currentIdRef.current) return;
-        setSearchState((prev) => ({ ...prev, status: ev.status, results: ev.results ?? null, error: ev.error ?? null }));
+        setSearchState((prev) => ({ ...prev, status: ev.status, results: ev.results ?? null, error: ev.error ?? null, waiting: ev.waiting ?? [] }));
         if (ev.siteHealth) setSearchSiteHealth(ev.siteHealth);
         settle(ev.searchId, ev.status === "done" ? ev.results ?? null : null);
+        break;
+      case "waiting":
+        if (ev.searchId !== currentIdRef.current) return;
+        setSearchState((prev) => ({ ...prev, waiting: ev.waiting ?? [] }));
         break;
       case "logsCleared":
         pendingSearchLogsRef.current = [];
@@ -232,7 +241,7 @@ export function useSearch({ flushInterval }) {
   const runSearch = useCallback(async (query, opts = {}) => {
     if (!hasAPI() || !query?.trim()) return null;
     // Immediate feedback; the core's "started" event follows with the merged opts.
-    setSearchState({ status: "running", query, opts, results: null, error: null });
+    setSearchState({ status: "running", query, opts, results: null, error: null, waiting: [] });
     pendingSearchLogsRef.current = [];
     setSearchLogs([]);
     let searchId;
@@ -253,7 +262,8 @@ export function useSearch({ flushInterval }) {
   }, []);
 
   // ── Public: cancel the in-flight search ──
-  // The current search then ends "cancelled" through its done event.
+  // The current search then ends "cancelled" through its done event, or, with its
+  // results already here, stops passing checks and keeps them.
   const cancelSearch = useCallback(async () => {
     if (!hasAPI()) return;
     await window.electronAPI.cancelSearch();

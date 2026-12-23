@@ -304,14 +304,25 @@
     // disabledSites under opts and applies the Resource Limits network cap. Progress, the
     // result and the per-site health arrive on onSearchProgress.
     startSearch: (query, opts) => core("core.search.start", { query: query, opts: (opts || {}) }),
-    // {ok, wasRunning}; the search then ends "cancelled".
+    // {ok, wasRunning}; the search then ends "cancelled", or keeps its results if they are
+    // there and only stops passing checks.
     cancelSearch: () => core("core.search.cancel", {}),
-    // The search session: {seq, search:{searchId, status, query, opts, results, error,
+    // The search session: {seq, search:{searchId, status, query, opts, results, error, waiting,
     // startedAt, endedAt?, interrupted?}, logs:[{searchId, line, level, ts}], siteHealth}.
     // Survives a renderer reload and a core restart (hooks/useSearch.js adopts it).
     getSearchState: () => core("core.search.state", {}),
     // Empty the session's log feed.
     clearSearchLogs: () => core("core.search.clearLogs", {}),
+    // Open a browser window with a tab per page (Android: the app's check window, one after
+    // another) for the user to pass the sites' browser checks. {ok, opened}. How each ends
+    // arrives on onChecksProgress; the passes are saved for every later search, update check
+    // and download.
+    passChecks: (pages) => core("core.checks.pass", { pages: pages }),
+    // Close the windows these pages are in; no pages: all.
+    cancelChecks: (pages) => core("core.checks.cancel", { pages: pages }),
+    // {epoch, seq, sites:[{host, page, state: waiting | open | passed | failed, why, at}]} of
+    // this core process.
+    getChecksState: () => core("core.checks.state", {}),
     // Runs `aio-dl.py --comix-login`: comix.to opens in the downloader's own browser profile
     // and waits while the user signs in on the real site; nothing is read or stored by us.
     // Resolves {ok, reason}. Waits while a comix check holds the profile.
@@ -409,15 +420,19 @@
     onSyncEvent: on("sync-event"),
     // Search session events, each with seq: started {searchId, query, opts, startedAt} / lines
     // {searchId, lines:[{line, level, ts}]} / done {searchId, status, results, error,
-    // siteHealth} / logsCleared / snapshot {snapshot} (a restored session after a core
-    // restart).
+    // siteHealth, waiting}, again whenever the results grow / waiting {searchId, waiting}: the
+    // sites still being got past a check, [{site, label, state}] / logsCleared / snapshot
+    // {snapshot} (a restored session after a core restart).
     onSearchProgress: on("search-progress"),
+    // getChecksState's answer, whole, after every change (hooks/useChecks.js).
+    onChecksProgress: on("checks-progress"),
     // {folderPath, thumbPath}: a cover the core cached after scanLibrary answered (web cover or
     // PDF page 1).
     onThumbnailReady: on("library-thumb-ready"),
     // Sweep events tagged by kind (queued/running/completed/done; updated = a row patched by a
-    // cross-out or queue/dismiss; snapshot = a restored record), each with runId; `row` is the
-    // fully derived panel row the core builds (stored verbatim by useUpdateCheck.js).
+    // cross-out, queue/dismiss or a re-check after a passed check; snapshot = a restored
+    // record), each with runId; `row` is the fully derived panel row the core builds (stored
+    // verbatim by useUpdateCheck.js).
     onUpdateCheckProgress: on("update-check-progress"),
     onAppUpdateStatus: on("app-update-status"),
     // {state, error}: the core restarted ("restarting"), came back ("ready") or gave up

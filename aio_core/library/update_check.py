@@ -44,7 +44,7 @@ from typing import Any, Callable, Optional
 from item_kinds import is_below_first_chapter
 
 from .. import jsval
-from .chapters import get_chapters_on_device, get_image_chapters_on_device
+from .chapters import extract_chapters_from_files, get_chapters_on_device, get_image_chapters_on_device
 from .ledger_view import (item_label, kind_view, novel_block, parse_raw_volume_dir, parse_volume_number_from_name,
                           tracked_kinds, volume_file_base)
 from .scan import NATURAL, _readdir, series_identity_key
@@ -260,23 +260,48 @@ def parse_listing(stdout: str) -> Any:
     return None
 
 
-def needs_check(host: Any) -> dict:
-    """The check result for a site that showed a Cloudflare check instead of its chapters."""
-    return {"error": "needs_check",
-            "message": f"{jsval.string(host)} is showing a Cloudflare check that did not clear by "
-                       "itself, so its chapters could not be read. A download can ask you to pass it."}
+# sites/cf_state.py's kinds -> the row's message.
+_UNREAD = {
+    "needs_check": "{} is showing a browser check that this app cannot get past, so its {} "
+                   "could not be read.",
+    "rate_limited": "{} is rate limited by the site, so its {} could not be read. Try again later.",
+    "refused": "{} refused access, so its {} could not be read. Another source may have the series.",
+}
+# ... of a check the user can pass (its line has a "page"): the UI puts its button beside it.
+_PASSABLE = "{} is showing a browser check, so its {} could not be read. Pass the check to read them."
+# In a --list-chapters line that is news, not the result (aio-dl.py _say_rate_limit).
+PENDING_KEY = "pending"
 
 
-def listing_needs_check(reply: dict) -> Optional[dict]:
+def unread_row(kind: Any, host: Any, page: Any = None, what: str = "chapters") -> dict:
+    """The check result for a site that answered with something else than its chapters.
+    `page` (sites/cf_pass.py page_for_person) becomes checkPage: what "Pass the check"
+    opens, and what updates.py check_passed finds the row by."""
+    kind = kind if kind in _UNREAD else "needs_check"
+    if kind == "needs_check" and isinstance(page, str) and page:
+        return {"error": kind, "message": _PASSABLE.format(jsval.string(host), what), "checkPage": page}
+    return {"error": kind, "message": _UNREAD[kind].format(jsval.string(host), what)}
+
+
+def check_page(row: Any) -> Optional[str]:
+    """The check that kept a row or a result from being read, in whole or its volumes."""
+    return (row.get("checkPage") or row.get("volumesCheckPage")) if isinstance(row, dict) else None
+
+
+def listing_needs_check(reply: dict, what: str = "chapters") -> Optional[dict]:
     """The check result when the run ended because the site could not be read: its
-    last JSON line is {"error": "needs_check", "host"} or {"error": "unreadable",
-    "host", "reason"}, and it exits 1 (aio-dl.py _exit_if_check_pending). A novel's
-    list ends with {"error": "novel_…", "message"} (aio-dl.py _run_novel)."""
+    last JSON line is {"error": "needs_check" | "rate_limited" | "refused", "host", "page"?} or
+    {"error": "unreadable", "host", "reason"}, and it exits 1 (aio-dl.py
+    _exit_if_check_pending). A novel's list ends with {"error": "novel_…", "message"}
+    (aio-dl.py _run_novel). A run that timed out while waiting for a rate limit to
+    pass has only said {"pending": "rate_limited", "host"}."""
     if reply.get("cancelled"):
         return None
     parsed = parse_listing(reply.get("stdout") or "")
-    if isinstance(parsed, dict) and parsed.get("error") == "needs_check":
-        return needs_check(parsed.get("host"))
+    if isinstance(parsed, dict) and parsed.get("error") in _UNREAD:
+        return unread_row(parsed["error"], parsed.get("host"), parsed.get("page"), what)
+    if reply.get("timedOut") and isinstance(parsed, dict) and parsed.get(PENDING_KEY) in _UNREAD:
+        return unread_row(parsed[PENDING_KEY], parsed.get("host"), what=what)
     if isinstance(parsed, dict) and parsed.get("error") == "unreadable":
         return {"error": "check_failed",
                 "message": f"{jsval.string(parsed.get('host'))} could not be read: {jsval.string(parsed.get('reason'))}"}
@@ -322,6 +347,9 @@ def diff(prepared: dict, result: Any, volume_list: Optional[list], volumes_error
 
     site_chapter_list = [jsval.string(c) for c in _map_list(_get(result, "chapters"))]
 
+    # Were there chapters? Not `downloaded`: from files that leaves out a combined
+    # file ("Ch 1-50") when the site lists none of its chapters.
+    had_chapters = any(len(list(_iter(_get(m["meta"], "chapters_downloaded")))) for m in members)
     downloaded: dict = {}  # a JS Set
     if file_based:
         for m in members:
@@ -333,6 +361,7 @@ def diff(prepared: dict, result: Any, volume_list: Optional[list], volumes_error
                         disk_files.append({"name": name})
             except OSError:
                 pass
+            had_chapters = had_chapters or bool(extract_chapters_from_files(disk_files)["ranges"])
             for c in get_chapters_on_device(disk_files, site_chapter_list):
                 downloaded.setdefault(c, None)
             # --format none series have no archives: read images/Chapter_<n>/.
@@ -392,6 +421,20 @@ def diff(prepared: dict, result: Any, volume_list: Optional[list], volumes_error
         }
         if volumes_error:
             volume_fields["volumesError"] = volumes_error
+
+    # A site that has closed or moved can answer with an ordinary page and no
+    # chapters. Placeholder numbers (locked_chapters) are a list too: a licensed
+    # MangaDex series has only those.
+    no_chapters = not site_chapter_list and not _map_list(_get(result, "locked_chapters"))
+    lost_chapters = prepared["wantChapters"] and no_chapters and bool(downloaded or had_chapters)
+    if no_chapters and not volume_fields.get("volumesTotal") and (
+            lost_chapters or (volume_fields.get("volumesDownloaded") and not volumes_error)):
+        return {"error": "nothing_listed",
+                "message": "The site lists nothing for this series any more. It may have moved or closed."}
+    if lost_chapters:
+        # Its volumes are still listed, and new ones must not go unseen: the row is an
+        # error only when there are none (_settled).
+        volume_fields["chaptersError"] = "The site lists no chapters for this series any more, only volumes."
 
     updated = {k: _get(result, k) for k in ("status", "authors", "cover", "genres")}
     out = {
@@ -511,7 +554,8 @@ def result_row(base: dict, r: Any) -> dict:
         return {**base, "state": "error", "error": "aborted", "errorMessage": "cancelled"}
     if jsval.truthy(result.get("error")):
         return {**base, "state": "error", "error": result["error"],
-                "errorMessage": jsval.or_(result.get("message"), result["error"])}
+                "errorMessage": jsval.or_(result.get("message"), result["error"]),
+                **({"checkPage": result["checkPage"]} if result.get("checkPage") else {})}
     new_ch = result.get("newChapters") or []
     ign_ch = result.get("ignoredChapters") or []
     ignored = {"ignoredChapters": ign_ch} if ign_ch else {}
@@ -528,13 +572,25 @@ def result_row(base: dict, r: Any) -> dict:
         volumes["volumesTotal"] = jsval.nullish_or(result.get("volumesTotal"), 0)
         if jsval.truthy(result.get("volumesError")):
             volumes["volumesError"] = result["volumesError"]
+            if result.get("volumesCheckPage"):
+                volumes["volumesCheckPage"] = result["volumesCheckPage"]
+    if jsval.truthy(result.get("chaptersError")):
+        volumes["chaptersError"] = result["chaptersError"]
     total = {"total": result["total"]} if "total" in result else {}
     if isinstance(result.get("novel"), dict):
         return {**base, "state": _novel_state(result["novel"]), "trackedKinds": kinds, "novel": result["novel"], **total}
     if new_ch or has_new_volumes:
         return {**base, "state": "found", **({"newChapters": new_ch} if new_ch else {}),
                 **ignored, **volumes, **total}
-    return {**base, "state": "uptodate", **ignored, **volumes, **total}
+    return _settled({**base, **ignored, **volumes, **total})
+
+
+def _settled(row: dict) -> dict:
+    """The row of a series with nothing new: "uptodate", or an error when its chapters
+    are listed no more (diff's chaptersError), which stays true whatever is crossed out."""
+    if row.get("chaptersError"):
+        return {**row, "state": "error", "error": "nothing_listed", "errorMessage": row["chaptersError"]}
+    return {**row, "state": "uptodate"}
 
 
 def patch_row_ignored(row: dict, labels: list, ignored: bool, kind: str) -> Optional[dict]:
@@ -544,7 +600,7 @@ def patch_row_ignored(row: dict, labels: list, ignored: bool, kind: str) -> Opti
     and deriving a state from nothing would launder an error into "uptodate").
     Idempotent: moving a label already on the target side changes nothing.
     Was useUpdateCheck.js setRowIgnored before S4."""
-    if not isinstance(row, dict) or row.get("state") not in ("found", "uptodate"):
+    if not isinstance(row, dict) or not (row.get("state") in ("found", "uptodate") or row.get("chaptersError")):
         return None
     new_key, ign_key = ("newVolumes", "ignoredVolumes") if kind == "volume" else ("newChapters", "ignoredChapters")
     moved = set(labels)
@@ -556,14 +612,13 @@ def patch_row_ignored(row: dict, labels: list, ignored: bool, kind: str) -> Opti
     else:
         nxt_new = sort_by_number([*was_new, *[c for c in was_ign if c in moved]])
         nxt_ign = [c for c in was_ign if c not in moved]
-    patched = {k: v for k, v in row.items() if k not in (new_key, ign_key)}
+    patched = {k: v for k, v in row.items() if k not in (new_key, ign_key, "error", "errorMessage")}
     if nxt_new:
         patched[new_key] = nxt_new
     if nxt_ign:
         patched[ign_key] = nxt_ign
     any_new = len(patched.get("newChapters") or []) + len(patched.get("newVolumes") or []) > 0
-    patched["state"] = "found" if any_new else "uptodate"
-    return patched
+    return {**patched, "state": "found"} if any_new else _settled(patched)
 
 
 def resolve_row(row: dict) -> Optional[dict]:
@@ -579,7 +634,7 @@ def resolve_row(row: dict) -> Optional[dict]:
             **novel, "new": 0, "opened": 0, "recheck": 0, "grown": 0, "waiting": 0, "unfinished": False,
             "partial": True,  # a chapter restored here later is not "everything new" (lib/novel.js rowPlan)
             "items": [u for u in novel["items"] if not _offered(u)]}}
-    return {**{k: v for k, v in row.items() if k not in ("newChapters", "newVolumes")}, "state": "uptodate"}
+    return _settled({k: v for k, v in row.items() if k not in ("newChapters", "newVolumes", "volumesCheckPage", "recheck")})
 
 
 # ── one job per series (library.js groupEntriesBySeries) ──

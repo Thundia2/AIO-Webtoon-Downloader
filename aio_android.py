@@ -204,7 +204,7 @@ class _WebViewBackend:
     def supports_challenge_solving(self) -> bool:
         # True, and this is the one place Android beats desktop: the challenge
         # is shown to a human who taps it, in a real Chromium with a real UA,
-        # instead of zendriver driving a headless browser at it.
+        # instead of Patchright driving a headless browser at it.
         return True
 
     @_plain_errors
@@ -219,20 +219,21 @@ class _WebViewBackend:
 
     @staticmethod
     def _pass(raw: Optional[str], url: str) -> Dict[str, Any]:
-        """The bridge's JSON as {outcome, cookies, user_agent}; outcome "" from solveChallenge."""
+        """The bridge's JSON as {outcome, cookies, user_agent, url}; outcome "" from solveChallenge."""
         try:
             data = json.loads(raw) if raw else {}
         except (TypeError, ValueError):
             data = {}
         cookies = data.get("cookies")
         if isinstance(cookies, str):
-            cookies = _parse_cookie_header(cookies, url)
+            cookies = _parse_cookie_header(cookies, str(data.get("url") or url))
         elif not isinstance(cookies, list):
             cookies = []
         return {
             "outcome": str(data.get("outcome") or ""),
             "cookies": cookies,
             "user_agent": str(data.get("userAgent") or data.get("user_agent") or ""),
+            "url": str(data.get("url") or url),  # the page that answered: the site may have moved
         }
 
     # -- lifecycle ----------------------------------------------------------

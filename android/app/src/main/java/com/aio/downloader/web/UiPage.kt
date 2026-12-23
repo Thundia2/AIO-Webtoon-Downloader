@@ -164,13 +164,13 @@ object UiPage {
     }
 
     private class Client(private val loader: WebViewAssetLoader, private val userAgent: String?) : WebViewClient() {
-        // The app's own host → the asset loader; covers that need their site's
-        // Referer → CoverFetch; everything else → the network as sent.
+        // The app's own host → the asset loader; covers whose host needs
+        // other headers → CoverFetch; everything else → the network as sent.
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
             val url = request.url
             if (url.host == Contract.ASSET_HOST) return loader.shouldInterceptRequest(url)
-            val referer = CoverFetch.refererFor(url) ?: return null
-            return CoverFetch.fetch(request, referer, userAgent)
+            val headers = CoverFetch.headersFor(url) ?: return null
+            return CoverFetch.fetch(request, headers, userAgent)
         }
 
         // The page is a single document; any other navigation (a link, a

@@ -1536,9 +1536,9 @@ def make_request(url: str, scraper, headers: Optional[Dict[str, str]] = None):
                 # line per host per process.
                 try:
                     from sites.cf_state import note_check
-                    from sites.crawlee_utils import is_cf_block, is_cf_challenge, warn_cf_rescue
+                    from sites.crawlee_utils import is_cf_challenge, warn_cf_rescue
 
-                    if is_cf_challenge(r.status_code, r.text or "") and not is_cf_block(r.text):
+                    if is_cf_challenge(r.status_code, r.text or ""):
                         note_check(url)
                         warn_cf_rescue(
                             url,
@@ -9638,6 +9638,14 @@ def main():
              "json_output gate.",
     )
     p.add_argument(
+        "--search-stream",
+        action="store_true",
+        help="With --search --search-json: print the results as soon as they are "
+             "ready and again when a site that was behind a browser check has been "
+             "searched after all, one record (\\x1e + JSON) each. For the app's "
+             "Search tab. Without it the one answer waits for those sites.",
+    )
+    p.add_argument(
         "--multi-source",
         action="store_true",
         help="Enable cross-site multi-source mode. Works with --search "
@@ -9652,13 +9660,15 @@ def main():
         "--multi-source-quality-min",
         type=float,
         default=0.65,
-        help="Minimum seed_quality for an UNMEASURED source to be eligible "
+        help="Minimum seed_quality for a site to have its pages sampled and "
+             "rated by a search, and for an UNMEASURED source to be eligible "
              "as a multi-source alternative (a source whose pages the search "
              "measured qualifies at any rating unless unreachable). Default "
              "0.65 excludes unknown-quality sites (default 0.50) which are "
              "mostly foreign-language Madara/MangaThemesia extras. Set lower "
              "(e.g., 0.4) to opt those back in if you want broader fallback "
-             "coverage and don't mind language drift.",
+             "coverage and don't mind language drift; each site let in also "
+             "makes the search sample more pages.",
     )
     p.add_argument(
         "--seeded-only",
@@ -10390,6 +10400,15 @@ def main():
              "with invisible holes. Equivalent to AIO_COMIX_ALLOW_GAPPED=1.",
     )
     p.add_argument(
+        "--pass-checks",
+        nargs="+",
+        metavar="URL",
+        help="Open these pages in one browser window, a tab each, and wait while you "
+             "pass their browser checks, then exit. The passes are saved and used by "
+             "every later run. Prints one record (\x1e + JSON) per page. This is the "
+             "app's \"Pass the check\" button.",
+    )
+    p.add_argument(
         "--comix-login",
         action="store_true",
         help="Open comix.to in the downloader's own browser window and wait "
@@ -10458,6 +10477,19 @@ def main():
     if getattr(args, "comix_allow_gapped_chapters", False):
         os.environ["AIO_COMIX_ALLOW_GAPPED"] = "1"
 
+    if getattr(args, "pass_checks", None):
+        # Standalone: aio_core/checks.py runs it and reads the records.
+        from sites import cf_pass as _checks
+
+        _pages = list(dict.fromkeys(u for u in args.pass_checks if re.match(r"https?://[^/\s]+", u)))
+        if not _pages:
+            sys.exit("--pass-checks needs at least one http(s) address.")
+
+        def _say_pass(page: str, got: Any, why: str) -> None:
+            print("\x1e" + json.dumps({"page": page, "passed": got is not None, "why": why}), flush=True)
+
+        _checks.ask_person(_pages, _say_pass)
+        return
     if getattr(args, "comix_login", False):
         # Standalone action: open the window, wait for the user to sign in, exit.
         # Deliberately its own mode rather than a pre-step on a download — a
@@ -11264,7 +11296,7 @@ def main():
     # --- The ONLY opt-in for interactive Cloudflare solving in the codebase ---
     #
     # Below this line a human is waiting on THIS run, so a challenge may open a
-    # browser window (desktop zendriver) or a phone ChallengeActivity (the
+    # browser window (desktop Patchright) or a phone ChallengeActivity (the
     # Android WebView backend) and block until it is solved. Everything else —
     # cross-site search, the image-quality probe, library update checks (one
     # series or a sweep) — runs at the default of False and gets only the
@@ -11292,11 +11324,22 @@ def main():
 
         allow_interactive_solving_for_this_run()
 
+    # The hidden check pass (a headless browser, nothing on screen) is allowed
+    # for downloads AND --list-chapters, on every thread of this process: an
+    # update check is exactly the job that used to dead-end on a check. A
+    # per-process switch, not the ContextVar above, because image pools are bare
+    # threads. Search runs never reach this line (saved passes only); the
+    # cross-site search inside a --multi-source download opts its workers out
+    # (grep no_quiet_pass). sites/cf_pass.py.
+    from sites import cf_pass as _cf_pass
+
+    _cf_pass.allow_quiet_passes()
+
     def _exit_if_check_pending() -> None:
         """--list-chapters is about to report nothing (a failure, or an empty
-        list): if the site could not be read, behind a Cloudflare check or past
-        one, say that instead, as JSON with exit code 1. An empty list would
-        read as "up to date". `reason` is there for anything but a check.
+        list): if the site could not be read (a check, a rate limit, a refusal, a
+        rescue that failed), say that instead, as JSON with exit code 1. An empty
+        list would read as "up to date".
         Cross-file: sites/cf_state.py; aio_core/library/update_check.py
         listing_needs_check."""
         if not getattr(args, "list_chapters", False):
@@ -11305,14 +11348,37 @@ def main():
 
         unread = cf_state.unread(handler, args.comic_url)
         if unread:
-            host, why = unread
-            result = {"error": "unreadable", "host": host, "reason": why} if why else {
-                "error": cf_state.NEEDS_CHECK, "host": host}
-            print(json.dumps(result))
-            print(f"[!] {host} could not be read: {why}" if why else
-                  f"[!] {host} is behind a Cloudflare check that did not clear by itself.",
-                  file=sys.stderr)
+            host, kind, why = unread
+            said = {"error": "unreadable", "host": host, "reason": why} if kind == cf_state.FAILED \
+                else {"error": kind, "host": host}
+            if kind == cf_state.NEEDS_CHECK and (page := _cf_pass.page_for_person([host])):
+                said["page"] = page  # the app offers its "Pass the check" button
+            print(json.dumps(said))
+            print(f"[!] {host} " + {
+                cf_state.NEEDS_CHECK: "is behind a Cloudflare check that did not clear by itself.",
+                cf_state.RATE_LIMITED: "is rate limited. Try again later.",
+                cf_state.REFUSED: "refuses this connection.",
+            }.get(kind, f"could not be read: {why}"), file=sys.stderr)
             sys.exit(1)
+
+    if getattr(args, "list_chapters", False):
+        # Waiting out a rate limit can take longer than the app waits for the list
+        # (sites/hardening.py's pauses times make_request's), and a run that is ended
+        # says nothing more. So a rate limit is said when it starts, and taken back when
+        # the site answers again. Read only from a run that timed out: update_check.py
+        # listing_needs_check, grep PENDING_KEY.
+        from sites import cf_state as _cfs
+
+        _said: Dict[str, Any] = {"host": None}
+
+        def _say_rate_limit() -> None:
+            unread = _cfs.unread(handler, args.comic_url)
+            host = unread.host if unread and unread.kind == _cfs.RATE_LIMITED else None
+            if host != _said["host"]:
+                _said["host"] = host
+                print(json.dumps({"pending": _cfs.RATE_LIMITED if host else None, "host": host}), flush=True)
+
+        _cfs.on_change = _say_rate_limit
 
     try:
         context: SiteComicContext = handler.fetch_comic_context(
@@ -12003,15 +12069,19 @@ def main():
             "collapse_applied": collapse_splits_enabled,
             "groups": group_rows,
         }
-        # The list came, but the site's last answer was a check: it may be short,
-        # so the update check will not call the series up to date on it.
+        # The list came, but the site's last answer was a check or a rate limit: it
+        # may be short, so the update check will not call the series up to date on it.
+        # Not for a bare refusal: a handler may probe an address that always refuses.
         # Only the host the list came from: another mirror's check cost it nothing.
         from sites import cf_state as _cf_state
 
         _base = getattr(handler, "base_url", None)
-        _check_host = _cf_state.pending_check(_base if isinstance(_base, str) and _base else args.comic_url)
-        if _check_host:
-            result["check_pending"] = _check_host
+        _unread = _cf_state.unread(None, _base if isinstance(_base, str) and _base else args.comic_url)
+        if _unread and _unread.kind in (_cf_state.NEEDS_CHECK, _cf_state.RATE_LIMITED):
+            result["check_pending"] = _unread.host
+            result["check_kind"] = _unread.kind
+            if _unread.kind == _cf_state.NEEDS_CHECK and (_page := _cf_pass.page_for_person([_unread.host])):
+                result["check_page"] = _page
         # --with-volumes: the update check of a series that tracks BOTH kinds
         # lists both in one spawn (one context fetch, one signer boot on
         # MangaFire). A volume-listing failure must not cost the chapter

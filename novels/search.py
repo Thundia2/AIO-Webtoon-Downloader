@@ -15,11 +15,15 @@ light novel and web novel together and labelled (`lane`), and results that came 
 another name are compared with it by their text. When the look-up finds nothing, is late or is
 switched off, nothing here differs from a search without one.
 
-The steps of search(): ask all sites, under one deadline, and again; _arrange (fit, cap per
+A search goes on after its first result: sites get past their browser check later. So Search
+holds everything the sites have said, and each round() shows what one search would have shown
+had all of that been there at once: nothing is patched into rows, and nothing asked twice.
+
+The steps of a round: ask the sites, under one deadline, and again; _arrange (fit, cap per
 site, rows, the order inside a row); _probe (read a few chapters of the best rows and see
 whether their words are all there, and whether they are the same story), in a budget of its own.
 
-Read by aio_search_cli.py (_search_novels, _novel_link). Result rows: components/novels/NovelResults.jsx
+Read by aio_search_cli.py (_NovelSearch, _novel_link). Result rows: components/novels/NovelResults.jsx
 and lib/novel.js (novelRows, probeNote, textNote, hitNotes: story, fit, suggested, why, lacks, probe, _EXTRA) via
 aio_core/search.py, as `novels` (flat, in display order) and `novel_errors` beside the
 comics' `candidates`.
@@ -30,9 +34,10 @@ import re
 import sys
 import threading
 import time
+from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from difflib import SequenceMatcher
-from typing import Any, Collection, Dict, FrozenSet, List, Optional, Tuple
+from typing import Any, Callable, Collection, Dict, FrozenSet, List, Optional, Set, Tuple
 
 from novels import sametext
 from novels.sources import LIGHT, UNKNOWN, VOLUMES, BadBody, Check, Empty, Gone, Locked, Net, Page, Source, best_edition, status_word
@@ -50,8 +55,8 @@ PROBE_STORIES = 2
 PROBE_PER_SITE = 3   # entries, of up to 5 requests each
 PROBE_SECONDS = 12.0
 SLACK = 5         # words: sites differ in what a word is
-NAMES = 3         # other names that a site is asked for; one with its whole list at hand is asked for all
-NAMES_SECONDS = 12.0  # for that, after the last first answer
+NAMES = 3         # other names that a site is asked for in the whole search; one with its whole list at hand is asked for all
+NAMES_SECONDS = 12.0  # for that in one round, after the last first answer
 NAMES_WAIT = 3.0  # that a site waits for the others' first answers: they say which names the sites know
 COMPARE_SECONDS = 2.0  # for comparing texts, after PROBE_SECONDS: about 0.3 s a pair
 _AGAIN = 1000     # the place on its site of a result that came by another name: behind all others
@@ -104,15 +109,16 @@ class Hit:
 
 def error(site: str, e: Exception) -> dict:
     """A site that gave no answer: {"site", "label", "kind", "message"}. The kinds differ
-    in what a person can do (SearchTab.jsx NOVEL_ERRORS): "slow" try again, "check" pass
-    the Cloudflare check, "blocked" nothing, "changed" wait for a new version.
+    in what a person can do (SearchTab.jsx NOVEL_ERRORS): "slow" try again, "rate_limited"
+    try again later, "check" pass the Cloudflare check, "blocked" nothing, "changed" wait
+    for a new version.
     aio_search_cli.py _novel_link adds "unsupported": a site this version knows but cannot
     read yet."""
     status = getattr(e, "status", None)
     if status is None:
         status = getattr(getattr(e, "response", None), "status_code", None)
     kind = ("check" if isinstance(e, Check) else "changed" if status is None else "blocked" if status in (401, 403, 451) else
-            "slow" if status in (0, 408, 429) or status >= 500 else "changed")
+            "rate_limited" if status == 429 else "slow" if status in (0, 408) or status >= 500 else "changed")
     return {"site": site, "label": label(site), "kind": kind, "message": f"{type(e).__name__}: {e}"}
 
 
@@ -124,115 +130,194 @@ def _sent(h: Hit) -> dict:
     return {**d, "label": label(h.site)}
 
 
+class _Turn:
+    """One round, as its threads see it. A thread that outlasts its round keeps this one, whose time is
+    over: it begins nothing more, and what it still brings is in the next round's view."""
+
+    def __init__(self, asking: List["_Asked"]) -> None:
+        self.asking = asking       # the sites that are asked for the query in this round
+        self.end = float("inf")    # for the other names; set once those have answered
+
+
 class _Asked:
-    """One site. Its thread asks it for the query and then for other names, one request at a time."""
+    """One site for the whole search: what it said, and what it may still be asked. One thread at a
+    time asks it, one request at a time. `source` stays the same object: one with its whole list at
+    hand (Source.whole_list) holds it."""
 
     def __init__(self, source: Source, net: Net) -> None:
         self.source, self.net = source, net
-        self.answer: Any = None          # its hits, or what it raised
+        self.answer: Any = None          # to the query: its hits, or what it raised
         self.more: List[Hit] = []        # by other names; replaced, never changed
+        self.tried: Set[str] = set()     # the names it answered (name_key)
+        self.check: Optional[Check] = None  # stands before it, at the query or at a name
+        self.heard = False               # it has answered something since it got its Net
+        self.took = 0.0                  # for the query
         self.first = threading.Event()   # `answer` is there
         self.busy = threading.Lock()     # held during a request: _probe must not meet a late one
         self.thread: Optional[threading.Thread] = None
+        # What _probe read of its novels: url -> (Series, rows that can be read), None for whole volumes;
+        # (url, place in that list) -> Page, None for a chapter that has no text to give.
+        self.lists: Dict[str, Optional[tuple]] = {}
+        self.pages: Dict[Tuple[str, int], Optional[Page]] = {}
 
-    def ask(self, query: str) -> float:
-        began = time.monotonic()
+    def reopen(self, net: Net) -> None:
+        """It got past its check: `net` has the pass. It goes on where the check stopped it."""
+        self.net, self.check, self.heard = net, None, False
+        if not self.hits():
+            self.answer, self.first = None, threading.Event()
+
+    def hits(self) -> bool:
+        return isinstance(self.answer, list)
+
+    def call(self, ask: Callable[[Net], list], on_check: Optional[Callable[[Source], None]]) -> list:
         try:
             with self.busy:
-                self.answer = self.source.search(query, self.net)
-        except Exception as e:  # a changed answer raises whatever it likes
-            self.answer = e
-        self.first.set()
-        return time.monotonic() - began
-
-    def ask_again(self, join: Join, others: List["_Asked"], took: float, until: Dict[str, float], out: set) -> None:
-        """For names of the series until one finds it. `until["end"]` is there once all sites have
-        answered; a name is not begun when the site, as slow as it was, would not answer in time.
-        `out`: the (site, url) that the user took out of the series.
-        Which names come first depends on who has answered by then (NAMES_WAIT), the only thing in
-        a search that does."""
-        def has_it(hits: List[Hit]) -> bool:  # by the rule that builds the rows: a sequel or a fan's work is not it
-            return any(p.named for p in join.place([_item(h) for h in hits if (h.site, h.url) not in out]))
-        if has_it(self.answer):
-            return
-        seen, whole = {h.url for h in self.answer}, self.source.whole_list
-        if not whole:
-            wait = time.monotonic() + NAMES_WAIT
-            for o in others:
-                o.first.wait(max(0.0, wait - time.monotonic()))
-        first = [_item(h) for o in others if o.first.is_set() and isinstance(o.answer, list) for h in o.answer]
-        for name in join.ask_for(first)[:None if whole else NAMES]:
-            if time.monotonic() + (0.0 if whole else took) > until.get("end", float("inf")):
-                return
-            try:
-                with self.busy:
-                    found = [h for h in self.source.again(name, self.net) if h.url not in seen]
-            except Exception:  # its first answer stands
-                return
-            seen |= {h.url for h in found}
-            self.more = self.more + found
-            if not whole and has_it(found):
-                return
+                got = ask(self.net)
+        except Check as e:
+            self.check = e
+            if on_check:  # before `first`: the round may end with it, and the caller has to know by then
+                on_check(self.source)
+            raise
+        self.heard = True
+        return got
 
 
 def _item(h: Hit) -> Item:
     return Item(h.site, h.url, h.title, tuple(h.alt_titles), tuple(h.authors), h.year, h.fan)
 
 
-def search(query: str, sources: List[Tuple[Source, Net]], timeout: float, names: Any = None,
-           removed: Any = None) -> Tuple[List[dict], List[dict]]:
-    """(hits in display order, errors of the sites without an answer), after `timeout`, NAMES_SECONDS
-    and PROBE_SECONDS at the latest, however many sites hang. Never raises for a site.
-    names: a look-up of the query as a novel that was begun just now (works/resolve.py Ask).
-    removed(work): the (site, url) that the user took out of this series, "" for the query's."""
-    asked = [_Asked(source, net) for source, net in sources]
-    until: Dict[str, float] = {}
+class Search:
+    """One search. names: a look-up of the query as a novel that was begun just now (works/resolve.py
+    Ask). removed(work): the (site, url) that the user took out of this series, "" for the query's.
+    on_check: called at once, on that site's thread, for a site that shows a browser check, at the
+    query or at another name; pass it on to round() with a new Net once it is past it."""
 
-    def joined() -> Optional[Join]:
-        found = names.result() if names else None
+    def __init__(self, query: str, sources: List[Tuple[Source, Net]], timeout: float, names: Any = None,
+                 removed: Any = None, on_check: Optional[Callable[[Source], None]] = None) -> None:
+        self.query, self.timeout = query, timeout
+        self._names, self._removed, self._on_check = names, removed, on_check
+        self._asked = [_Asked(source, net) for source, net in sources]
+        self._shown: Set[str] = set()                   # the sites whose hits the last round showed
+        self._said: Set[Tuple[str, str]] = set()        # on stderr
+        self._verdicts: Dict[tuple, str] = {}           # _probe's comparisons
+
+    def round(self, passed: Optional[Dict[str, Net]] = None) -> List[dict]:
+        """The hits in display order, after `timeout`, NAMES_SECONDS and PROBE_SECONDS at the latest,
+        however many sites hang. Never raises for a site. The first round asks every site; a later one
+        asks those that `passed` their check (site -> its new Net), each from where the check stopped it,
+        and takes in what came too late. Not to be called while another runs."""
+        begin = [a for a in self._asked if passed is None or a.source.site in passed]
+        for a in begin if passed else ():
+            a.thread.join(5.0)  # it met the check, so it makes no more requests
+            a.reopen(passed[a.source.site])
+        turn = _Turn([a for a in begin if a.answer is None])
+        for a in begin:
+            a.thread = threading.Thread(target=self._ask, args=(a, turn), daemon=True)
+            a.thread.start()
+        end = time.monotonic() + self.timeout
+        for a in turn.asking:
+            a.first.wait(max(0.0, end - time.monotonic()))
+        turn.end = time.monotonic() + NAMES_SECONDS
+        join = self._joined()
+        for a in begin if join else ():
+            if a.first.is_set():
+                a.thread.join(max(0.0, turn.end - time.monotonic()))
+        view = [a for a in self._asked if a.hits()]
+        self._shown = {a.source.site for a in view}
+        for e in self.errors():
+            if (e["site"], e["kind"]) not in self._said:
+                self._said.add((e["site"], e["kind"]))
+                print(f"[!] {e['site']}: novels could not be searched{' under every name' if e.get('answered') else ''}: {e['message']}", file=sys.stderr)
+        # Copies: _arrange writes into the hits, and the next round starts from what the sites said.
+        hits = _arrange(self.query, [(a.source, deepcopy(a.answer)) for a in view], join,
+                        {a.source.site: deepcopy(a.more) for a in view} if join else None, self._taken_out(join))
+        _probe(hits, self._asked, PROBE_SECONDS, join, self._verdicts)
+        for h in hits if not join else ():
+            h.fan = False
+        return [_sent(h) for h in hits]
+
+    def errors(self) -> List[dict]:
+        """What is missing in the last round's hits, as it stands now: a check that came after the
+        deadline is one to pass, not a slow site. `answered`: its hits are shown, a check stopped it
+        at another name."""
+        out = []
+        for a in self._asked:
+            site, shown = a.source.site, a.source.site in self._shown
+            if a.check:
+                out.append({**error(site, a.check), **({"answered": True} if shown else {})})
+            elif shown:
+                continue
+            elif isinstance(a.answer, Exception) and not isinstance(a.answer, TimeoutError):
+                out.append(error(site, a.answer))
+            else:
+                out.append({**error(site, TimeoutError()), "kind": "slow", "message": f"no answer in {self.timeout:.0f} seconds"})
+        return out
+
+    def refused(self, site: str) -> bool:
+        """It showed its check again before it answered anything: its new pass is worth nothing."""
+        return any(a.check is not None and not a.heard for a in self._asked if a.source.site == site)
+
+    def _joined(self) -> Optional[Join]:
+        found = self._names.result() if self._names else None  # the same for every call
         return Join(found, name_key) if found and found.selected else None
 
-    def taken_out(join: Optional[Join]) -> set:
+    def _taken_out(self, join: Optional[Join]) -> set:
         works = ["", *(_id(w) for w in join.found.works)] if join else [""]
-        return {x for work in works for x in removed(work)} if removed else set()
+        return {x for work in works for x in self._removed(work)} if self._removed else set()
 
-    def run(a: _Asked) -> None:
-        took = a.ask(query)
-        if names and isinstance(a.answer, list) and took < timeout:
-            join = joined()
+    def _ask(self, a: _Asked, turn: _Turn) -> None:
+        """One site's thread: the query, then other names."""
+        if a.answer is None:
+            began = time.monotonic()
+            try:
+                a.answer = a.call(lambda net: a.source.search(self.query, net), self._on_check)
+            except Exception as e:  # a changed answer raises whatever it likes
+                a.answer = e
+            a.took = time.monotonic() - began
+            a.first.set()
+            if a.took >= self.timeout:
+                return
+        if self._names and a.hits():
+            join = self._joined()
             if join:
-                a.ask_again(join, asked, took, until, taken_out(join))
-    for a in asked:
-        a.thread = threading.Thread(target=run, args=(a,), daemon=True)
-        a.thread.start()
-    end = time.monotonic() + timeout
-    for a in asked:
-        a.first.wait(max(0.0, end - time.monotonic()))
-    got = {a.source.site: a.answer for a in asked if a.first.is_set()}
-    until["end"] = time.monotonic() + NAMES_SECONDS
-    join = joined()
-    if join:
-        for a in asked:
-            if a.source.site in got:
-                a.thread.join(max(0.0, until["end"] - time.monotonic()))
-    found: List[Tuple[Source, List[Hit]]] = []
-    errors: List[dict] = []
-    for a in asked:
-        source = a.source
-        answer = got.get(source.site, TimeoutError())
-        if isinstance(answer, TimeoutError):
-            errors.append({**error(source.site, answer), "kind": "slow", "message": f"no answer in {timeout:.0f} seconds"})
-        elif isinstance(answer, Exception):
-            errors.append(error(source.site, answer))
-        else:
-            found.append((source, answer))
-    for e in errors:
-        print(f"[!] {e['site']}: novels could not be searched: {e['message']}", file=sys.stderr)
-    hits = _arrange(query, found, join, {a.source.site: a.more for a in asked} if join else None, taken_out(join))
-    _probe(hits, asked, PROBE_SECONDS, join)
-    for h in hits if not join else ():
-        h.fan = False
-    return [_sent(h) for h in hits], errors
+                self._ask_again(a, turn, join, self._taken_out(join))
+
+    def _ask_again(self, a: _Asked, turn: _Turn, join: Join, out: set) -> None:
+        """For names of the series until one finds it. A name is not begun when the site, as slow as it
+        was, would not answer in time. `out`: the (site, url) that the user took out of the series.
+        Which names come first depends on who has answered by then (NAMES_WAIT), the only thing in
+        a search that does."""
+        def has_it(hits: List[Hit]) -> bool:  # by the rule that builds the rows: a sequel or a fan's work is not it
+            return any(p.named for p in join.place([_item(h) for h in hits if (h.site, h.url) not in out]))
+        if has_it(a.answer + a.more):
+            return
+        seen, whole = {h.url for h in a.answer + a.more}, a.source.whole_list
+        if not whole:
+            wait = time.monotonic() + NAMES_WAIT
+            for o in turn.asking:
+                o.first.wait(max(0.0, wait - time.monotonic()))
+        first = [_item(h) for o in self._asked if o.hits() for h in o.answer]
+        names = [n for n in join.ask_for(first) if name_key(n) not in a.tried]
+        for name in names if whole else names[:NAMES - len(a.tried)]:
+            if time.monotonic() + (0.0 if whole else a.took) > turn.end:
+                return
+            try:
+                got = a.call(lambda net: a.source.again(name, net), self._on_check)
+            except Exception:  # its first answer stands. After a check it goes on with this name (reopen)
+                return
+            a.tried.add(name_key(name))
+            found = [h for h in got if h.url not in seen]
+            seen |= {h.url for h in found}
+            a.more = a.more + found
+            if not whole and has_it(found):
+                return
+
+
+def search(query: str, sources: List[Tuple[Source, Net]], timeout: float, names: Any = None,
+           removed: Any = None) -> Tuple[List[dict], List[dict]]:
+    """A search of one round: (hits in display order, errors of the sites without an answer)."""
+    s = Search(query, sources, timeout, names, removed)
+    return s.round(), s.errors()
 
 
 def _id(work: Any) -> str:
@@ -409,66 +494,66 @@ def _to_compare(hits: List[Hit], rows: List[int], join: Optional[Join]) -> List[
     return out
 
 
-def _probe(hits: List[Hit], asked: List[_Asked], seconds: float, join: Optional[Join] = None) -> None:
+def _places(a: _Asked, url: str, start: bool) -> List[int]:
+    """Which chapters of its list are read: the first, middle and last, or (`start`) those that a
+    comparison needs. [] while the list is not there."""
+    units = (a.lists.get(url) or (None, []))[1]
+    if start:
+        return sametext.first_units([r["label"] for r in units])
+    return sorted({0, len(units) // 2, len(units) - 1}) if units else []
+
+
+def _texts(a: _Asked, url: str) -> List[Tuple[int, str]]:
+    pages = dict(a.pages)  # a late thread may still add to it
+    return [(n, "\n".join(b[2] for b in pages[u, n].blocks if b[0] == "p")) for u, n in sorted(pages) if u == url and pages[u, n]]
+
+
+def _probe(hits: List[Hit], asked: List[_Asked], seconds: float, join: Optional[Join] = None,
+           verdicts: Optional[Dict[tuple, str]] = None) -> None:
     """Fills Hit.probe of the first rows whose title is the one asked for, from the first,
     middle and last open chapter of each entry: words received against words stated. Then
     Hit.textcheck, from the first chapters. Sites are read at once, each one request at a
     time; what is not there after `seconds` is left out. Whole volumes are not read, they are
-    many requests each."""
+    many requests each.
+    What was read stays in _Asked and what was compared in `verdicts`: a later round asks only
+    for what is not there, and says the same of the same entry."""
     full = [h for h in hits if h.fit == 5 and not h.ai and not _whole(h) and not h.removed]
     rows = list(dict.fromkeys(h.story for h in full))[:PROBE_STORIES]
     pairs = _to_compare(hits, rows, join)
     end, threads = _now() + seconds, []
-    pages: Dict[int, List[Page]] = {}  # id(hit) -> what was read of it so far; taken out when it turns out to be volumes
-    starts: Dict[int, Dict[int, str]] = {id(h): {} for pair in pairs for h in pair}  # id(hit) -> place in the list -> text
+    of, sampled = {a.source.site: a for a in asked}, []
+    verdicts = {} if verdicts is None else verdicts
 
-    def read(a: _Asked, probed: List[Hit], compared: List[Hit]) -> None:
-        source, net, lists = a.source, a.net, {}
+    def read(a: _Asked, steps: List[Tuple[str, bool]]) -> None:
+        source, net = a.source, a.net
 
-        def units_of(h: Hit) -> Optional[tuple]:
+        def in_time() -> None:
             if _now() >= end:
                 raise TimeoutError
-            if id(h) not in lists:
-                s = source.series(h.url, net)
-                source.vet(s, None, net)
-                e = best_edition(s.editions)  # what a download takes by itself
-                if _whole(s) or e is None or e.ai:
-                    lists[id(h)] = None
-                else:
-                    if _now() >= end:
-                        raise TimeoutError
-                    lists[id(h)] = s, [r for r in source.units(s, e.id, net) if r["state"] == "open" and not r["volume"]]
-            return lists[id(h)]
-
-        def page(h: Hit, s: Any, units: List[dict], n: int) -> Optional[Page]:
-            if _now() >= end:
-                raise TimeoutError
-            try:
-                got = source.text(s, units[n], net)
-            except (BadBody, Gone, Locked, Empty):
-                return None  # says something about this chapter only
-            got = got if isinstance(got, Page) else Page(got)
-            if id(h) in starts:
-                starts[id(h)][n] = "\n".join(b[2] for b in got.blocks if b[0] == "p")
-            return got
         if not a.busy.acquire(timeout=max(0.0, end - _now())):
             return
         try:
-            for h in probed:
-                found = units_of(h)
-                if found is None:
-                    del pages[id(h)]
-                    continue
-                s, units = found
-                for n in sorted({0, len(units) // 2, len(units) - 1}) if units else ():
-                    got = page(h, s, units, n)
-                    if got:
-                        pages[id(h)].append(got)
-            for h in compared:
-                s, units = units_of(h) or (None, [])
-                for n in sametext.first_units([r["label"] for r in units]):
-                    if n not in starts[id(h)]:
-                        page(h, s, units, n)
+            for url, start in steps:
+                if url not in a.lists:
+                    in_time()
+                    s = source.series(url, net)
+                    source.vet(s, None, net)
+                    e = best_edition(s.editions)  # what a download takes by itself
+                    if _whole(s) or e is None or e.ai:
+                        a.lists[url] = None
+                    else:
+                        in_time()
+                        a.lists[url] = s, [r for r in source.units(s, e.id, net) if r["state"] == "open" and not r["volume"]]
+                for n in _places(a, url, start):
+                    if (url, n) in a.pages:
+                        continue
+                    in_time()
+                    s, units = a.lists[url]
+                    try:
+                        got = source.text(s, units[n], net)
+                    except (BadBody, Gone, Locked, Empty):  # says something about this chapter only
+                        got = None
+                    a.pages[url, n] = got if got is None or isinstance(got, Page) else Page(got)
         except Exception:  # the site does not answer as it should: no further request, and its cards say nothing
             return
         finally:
@@ -476,28 +561,31 @@ def _probe(hits: List[Hit], asked: List[_Asked], seconds: float, join: Optional[
     for a in asked:
         site = a.source.site
         mine = [h for h in full if h.site == site and h.story in rows]
-        compared = list({id(h): h for pair in pairs for h in pair if h.site == site}.values())
         if "count" not in a.source.keeps:
             for h in mine:
                 h.probe = {"sampled": 0, "missing": None, "checkable": False}
             mine = []
         mine = mine[:PROBE_PER_SITE]
-        pages.update((id(h), []) for h in mine)
-        if mine or compared:
-            threads.append(threading.Thread(target=read, args=(a, mine, compared), daemon=True))
+        sampled += mine
+        steps = [(h.url, False) for h in mine] + [(url, True) for url in dict.fromkeys(h.url for pair in pairs for h in pair if h.site == site)]
+        if any(url not in a.lists or any((url, n) not in a.pages for n in _places(a, url, start)) for url, start in steps):
+            threads.append(threading.Thread(target=read, args=(a, steps), daemon=True))
     for t in threads:
         t.start()
     for t in threads:
         t.join(max(0.0, end - _now()))
-    for h in full:
-        got = pages.get(id(h))  # a late thread may still take it out
-        if got is not None:
-            h.probe = _measured(list(got))
+    for h in sampled:
+        a = of[h.site]
+        if a.lists.get(h.url, ()) is not None:  # not whole volumes, as it turned out
+            h.probe = _measured([p for n in _places(a, h.url, False) if (p := a.pages.get((h.url, n)))])
     for h, first in pairs:
-        if _now() >= end + COMPARE_SECONDS:
-            break  # the others stay "unchecked"
-        texts = [[t for _n, t in sorted(dict(starts[id(x)]).items())] for x in (h, first)]
-        h.textcheck["verdict"] = sametext.compare(*texts) or "unchecked"
+        texts = [_texts(of[x.site], x.url) for x in (h, first)]
+        key = (h.site, h.url, first.site, first.url, *(tuple(n for n, _t in x) for x in texts))
+        if key not in verdicts:
+            if _now() >= end + COMPARE_SECONDS:
+                continue  # stays "unchecked"
+            verdicts[key] = sametext.compare(*([t for _n, t in x] for x in texts)) or "unchecked"
+        h.textcheck["verdict"] = verdicts[key]
 
 
 def _measured(pages: List[Page]) -> dict:

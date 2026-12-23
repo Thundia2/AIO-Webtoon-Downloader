@@ -651,7 +651,7 @@ chaquopy {
             //   impit              - headless Cloudflare rescue; downloads ask the
             //                        user instead, searches and checks go without.
             //   pyvips             - WebP save fast path; falls back to PIL.
-            //   patchright / zendriver - desktop browsers. Most sites use the WebView
+            //   patchright - desktop browsers. Most sites use the WebView
             //                        instead; comix and kingofshojo need these and fail.
             //   fastapi / uvicorn      - the REST server (api.py), not shipped here.
             //   pillow-jxl-plugin      - --modernize only, which Android cannot run.

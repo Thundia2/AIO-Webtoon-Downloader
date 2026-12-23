@@ -140,9 +140,10 @@ export function Switch({ checked, onCheckedChange, disabled, className, id }) {
 }
 
 // ── Slider (range input) ──
-export function Slider({ value, onValueChange, min = 0, max = 100, step = 1, className, disabled }) {
+export function Slider({ id, value, onValueChange, min = 0, max = 100, step = 1, className, disabled }) {
   return (
     <input
+      id={id}
       type="range"
       min={min}
       max={max}

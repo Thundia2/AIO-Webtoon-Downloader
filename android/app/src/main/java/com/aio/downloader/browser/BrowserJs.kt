@@ -113,12 +113,19 @@ val CHALLENGE_PHRASES: List<String> = listOf(
 )
 
 /**
- * Cloudflare's "Sorry, you have been blocked" page: a refusal, with nothing to pass.
+ * Cloudflare's "Sorry, you have been blocked" page, or its rate-limit page (errors 1015
+ * and 1027): a refusal, with nothing to pass. Twin: page_kind in sites/cf_state.py.
  * Ask before [looksLikeChallenge], which its "Ray ID" also satisfies.
  */
 fun looksLikeBlock(text: String): Boolean {
     val t = text.lowercase()
-    return "you have been blocked" in t && "cloudflare ray id" in t
+    return "cloudflare ray id" in t && ("you have been blocked" in t || looksLikeRateLimit(text))
+}
+
+/** Of [looksLikeBlock]'s pages, the ones where waiting helps. */
+fun looksLikeRateLimit(text: String): Boolean {
+    val t = text.lowercase()
+    return "cloudflare ray id" in t && ("temporarily rate limited" in t || "you are being rate limited" in t)
 }
 
 /** An HTTP status that means the site is down. 503 is not one: Cloudflare serves checks with it (as with 403 and 429). */
@@ -146,7 +153,7 @@ fun looksLikeChallenge(title: String, text: String, marker: Boolean): Boolean {
 }
 
 /** What a page that may be behind a check shows. Down: past the check, but the site's own server failed. */
-enum class PageState { Loading, Check, Blocked, Down, Passed }
+enum class PageState { Loading, Check, Blocked, RateLimited, Down, Passed }
 
 /**
  * [CHALLENGE_PROBE_JS]'s answer as one verdict. Order matters: Cloudflare's page
@@ -156,6 +163,7 @@ enum class PageState { Loading, Check, Blocked, Down, Passed }
 fun pageState(title: String, text: String, marker: Boolean, loading: Boolean, httpStatus: Int): PageState = when {
     marker -> PageState.Check
     isServerDown(httpStatus) -> PageState.Down
+    looksLikeRateLimit(text) -> PageState.RateLimited
     looksLikeBlock(text) -> PageState.Blocked
     looksLikeChallenge(title, text, marker = false) -> PageState.Check
     loading || (title.isBlank() && text.isBlank()) -> PageState.Loading
@@ -214,3 +222,10 @@ fun hostOf(url: String): String {
     val authority = afterScheme.substringBefore('/').substringBefore('?')
     return authority.substringAfter('@').substringBefore(':').ifEmpty { url }
 }
+
+/**
+ * The page a passed check belongs to: the one [shown] when the site sent [asked]
+ * elsewhere (a site that moved sets its cookies under its new address), else [asked].
+ */
+fun answeredAt(asked: String, shown: String?): String =
+    shown?.takeIf { it.startsWith("https://") || it.startsWith("http://") } ?: asked

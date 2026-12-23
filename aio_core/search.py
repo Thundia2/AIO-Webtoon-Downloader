@@ -10,8 +10,8 @@ What lives here:
   settings + the tab's own opts; sync_options = find-sources' saved-searchOpts
   rule), both capped by Resource Limits (capped_parallelism, was
   resource-limits.js searchParallelismForLevel; tables in argv.py);
-- reading a finished search's output (read_result, searcher.js's close handler,
-  same messages);
+- reading a search's output: records while it runs (--search-stream; _record), or
+  the one answer at its end (read_result, searcher.js's close handler, same messages);
 - the SEARCH SESSION (SearchSession): the Search tab's current search, its log
   feed (ring of LOG_CAP lines) and the rolling per-site health map
   (fold_site_health, was useSearch.js foldSiteHealth). It lives in the core so
@@ -32,8 +32,14 @@ cancel, core loss and quit.
 Events (`search.progress` → renderer channel search-progress), each with a
 session `seq`: started {searchId, query, opts, startedAt} · lines {searchId,
 lines:[{line, level, ts}]} · done {searchId, status, results, error,
-siteHealth} · logsCleared · snapshot {snapshot} (a restored session after a
+siteHealth, waiting} · waiting {searchId, waiting} · logsCleared · snapshot {snapshot} (a restored session after a
 core restart; adopted whatever its seq).
+
+A search is DONE with its first record, and its process may live on: it passes
+the checks of sites that showed one (sites/check_feed.py) and prints the results
+again when they answer. `waiting` = [{site, label, state}], the sites still in
+work. So "is the process alive" is _op_id, never the status: later records, log
+lines and cancel go by it.
 
 Threading: one "search" thread owns the session; engine callbacks post to it.
 
@@ -68,7 +74,7 @@ LOG_CAP = 500
 TAB_OWNER = "search-tab"
 SYNC_OWNER = "sync"
 
-_IDLE = {"searchId": None, "status": "idle", "query": "", "opts": {}, "results": None, "error": None}
+_IDLE = {"searchId": None, "status": "idle", "query": "", "opts": {}, "results": None, "error": None, "waiting": []}
 
 
 def _now_ms() -> int:
@@ -237,19 +243,22 @@ def read_result(reply: dict) -> tuple[str, Any, Optional[str]]:
 # ── per-site health (was useSearch.js foldSiteHealth) ──
 
 # Notices, not verdicts on the site: this machine had no browser for it ("busy"),
-# or it showed a Cloudflare check (sites/cf_state.py NEEDS_CHECK).
-NOTICE_STATUSES = ("busy", "needs_check")
+# it showed a browser check or it is rate limited (sites/cf_state.py). Both pass.
+NOTICE_STATUSES = ("busy", "needs_check", "rate_limited")
+# Verdicts as heavy as "down" (which the UI offers to disable): a site that refuses
+# this connection goes on refusing (user decision 2026-12-23).
+_DOWN_STATUSES = ("down", "refused")
 
 
 def fold_site_health(prev: dict, result: Any, now: int) -> dict:
     """Fold one finished search's per-site health into the rolling map. Pure.
-      result.site_health  → STRIKES (down +2, slow +1, capped 4)
+      result.site_health  → STRIKES (down and refused +2, slow +1, capped 4)
       result.tested_sites → the DECAY roster (tested-and-healthy this run → −1)
     A site in neither list was not measured this run and is left alone. status
     "busy" is THIS machine keeping the site from answering (mangafire's browser
     held by another AIO process, sites/base.py SiteBusyError), "needs_check" a
-    Cloudflare check in the way: never a strike, and Python leaves both out of
-    tested_sites so they do not decay.
+    Cloudflare check in the way, "rate_limited" what it says: never a strike, and
+    Python leaves them out of tested_sites so they do not decay.
     Returns prev itself when the result carries neither list."""
     health = jsval.get(result, "site_health")
     health = health if isinstance(health, list) else []
@@ -266,10 +275,11 @@ def fold_site_health(prev: dict, result: Any, now: int) -> dict:
         k = jsval.string(key)  # an object key in JS
         flagged.add(k)
         prev_strikes = jsval.or_(jsval.get(nxt.get(k), "strikes"), 0)
-        delta = 2 if jsval.get(h, "status") == "down" else 1
+        down = jsval.get(h, "status") in _DOWN_STATUSES
+        delta = 2 if down else 1
         nxt[k] = {
             "strikes": min(jsval.number(prev_strikes) + delta, 4),
-            "lastStatus": jsval.or_(jsval.get(h, "status"), "slow"),
+            "lastStatus": "down" if down else jsval.or_(jsval.get(h, "status"), "slow"),
             "lastReason": jsval.or_(jsval.get(h, "reason"), None),
             "lastFanoutS": jsval.nullish_or(jsval.get(h, "fanout_s"), None),
             "lastProbeS": jsval.nullish_or(jsval.get(h, "probe_s"), None),
@@ -318,7 +328,8 @@ class Search:
         self.site_health: dict = {}
         self.seq = 0  # last event seq; persisted so a restarted core continues it
         self.ids = 0  # last search number; persisted so ids never repeat in an app session
-        self._op_id: Optional[str] = None  # the current Search-tab search's engine op
+        self._op_id: Optional[str] = None  # the current Search-tab search's engine op, while it lives
+        self._health_before: dict = {}  # site_health when it started; every record is folded onto this
 
     def methods(self) -> dict[str, Callable[[dict], Any]]:
         sub = self._ex.submit
@@ -388,12 +399,17 @@ class Search:
         # The engine cancels the older Search-tab op itself (newest wins); its
         # late lines and result are dropped below because the id moved on.
         self.search = {"searchId": search_id, "status": "running", "query": query, "opts": shown,
-                       "results": None, "error": None, "startedAt": started_at}
+                       "results": None, "error": None, "waiting": [], "startedAt": started_at}
+        self._health_before = self.site_health
         self.logs.clear()  # a fresh feed per search
         self._emit("started", {"searchId": search_id, "query": query, "opts": shown, "startedAt": started_at})
         self._persist(True)  # at once: a core that dies now must not repeat this id
         op = Op(op_id=self.engine.new_id("search"), lane="search-tab", kind="search", owner=TAB_OWNER,
-                argv=build_search_args(query, {**tab_argv_options(stored, shown), **_write_not_this_series(stored)}), stream=True)
+                # The flag here, not in build_search_args: Device Sync's searches share that and
+                # want one complete answer.
+                argv=[*build_search_args(query, {**tab_argv_options(stored, shown), **_write_not_this_series(stored)}),
+                      "--search-stream"], stream=True)
+        op.on_record = lambda record: self.post(lambda: self._record(search_id, record))
         op.on_lines = lambda lines: self.post(lambda: self._lines(search_id, lines))
         # Android only (a bounded engine): checks and an earlier search can hold
         # every place; say so instead of a silent feed (engine.py on_wait).
@@ -406,7 +422,7 @@ class Search:
         return {"searchId": search_id}
 
     def _current(self, search_id: str) -> bool:
-        return self.search.get("searchId") == search_id and self.search.get("status") == "running"
+        return self.search.get("searchId") == search_id and self._op_id is not None
 
     def _lines(self, search_id: str, lines: list) -> None:
         if not self._current(search_id):
@@ -421,22 +437,49 @@ class Search:
         self._emit("lines", {"searchId": search_id, "lines": out})
         self._persist(False)
 
+    def _record(self, search_id: str, record: dict) -> None:
+        """{results?, waiting}: the results so far (left out when unchanged) and the
+        sites that may still add to them."""
+        if not self._current(search_id):
+            return
+        waiting = record.get("waiting")
+        waiting = waiting if isinstance(waiting, list) else []
+        self.search = {**self.search, "waiting": waiting}
+        # Only sites a person has to help with ("person": sites/check_feed.py PERSON).
+        self.engine.set_idle(self._op_id, bool(waiting) and all(jsval.get(w, "state") == "person" for w in waiting))
+        result = record.get("results")
+        if isinstance(result, dict):
+            self._show("done", result, None)
+        else:
+            self._emit("waiting", {"searchId": search_id, "waiting": self.search["waiting"]})
+        self._persist(True)
+
     def _done(self, search_id: str, reply: dict) -> None:
         if not self._current(search_id):
             return
-        status, result, error = read_result(reply)
         self._op_id = None
-        self.search = {**self.search, "status": status, "results": result, "error": error, "endedAt": self._now()}
-        if status == "done":
-            self.site_health = fold_site_health(self.site_health, result, self._now())
-        self._emit("done", {"searchId": search_id, "status": status, "results": result, "error": error,
-                            "siteHealth": dict(self.site_health)})
+        left, self.search = self.search["waiting"], {**self.search, "waiting": []}
+        if self.search["status"] == "done":
+            # The records said it all; however the process ended (its last pass, a
+            # cancel, a crash), what is shown stays.
+            if left:
+                self._emit("waiting", {"searchId": search_id, "waiting": []})
+            self._persist(True)
+            return
+        self._show(*read_result(reply))
         self._persist(True)
 
+    def _show(self, status: str, result: Any, error: Optional[str]) -> None:
+        self.search = {**self.search, "status": status, "results": result, "error": error, "endedAt": self._now()}
+        if status == "done":
+            self.site_health = fold_site_health(self._health_before, result, self._now())
+        self._emit("done", {"searchId": self.search["searchId"], "status": status, "results": result, "error": error,
+                            "siteHealth": dict(self.site_health), "waiting": self.search["waiting"]})
+
     def _cancel(self) -> dict:
-        if self.search.get("status") != "running" or not self._op_id:
+        if not self._op_id:
             return {"ok": True, "wasRunning": False}
-        self.engine.cancel(self._op_id)  # the done event reports "cancelled"
+        self.engine.cancel(self._op_id)  # _done: "cancelled", or the results it has stay
         return {"ok": True, "wasRunning": True}
 
     def _clear_logs(self) -> dict:
@@ -487,7 +530,7 @@ class Search:
             return
         s = data.get("search")
         if isinstance(s, dict) and s.get("searchId"):
-            s = dict(s)
+            s = {**s, "waiting": []}
             if s.get("status") == "running":
                 # Its process died with that core (main kills every engine op when the core goes away).
                 s.update(status="error", error="interrupted: the app core restarted", interrupted=True,

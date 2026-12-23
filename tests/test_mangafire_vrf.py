@@ -698,7 +698,7 @@ def test_background_operation_never_opens_a_window(monkeypatch):
     def _boom():
         raise AssertionError("opened a solver from a background operation")
 
-    monkeypatch.setattr(session, "_solve_cf_via_zendriver", _boom)
+    monkeypatch.setattr(session, "_solve_cf_via_shared_solver", _boom)
     monkeypatch.setattr(session, "_solve_cf_headed", _boom)
     assert session._ensure_cleared() is False
 
@@ -1388,3 +1388,78 @@ def test_callers_permission_reaches_the_worker_thread(monkeypatch):
         assert mangafire_vrf._call("_probe_permission", _timeout_s=10) is False
     # The grant is per call — it must not stick to the worker.
     assert mangafire_vrf._call("_probe_permission", _timeout_s=10) is False
+
+
+def test_a_pass_a_person_earned_elsewhere_reopens_the_verdict(monkeypatch):
+    """A search that listens asks again in the same process, still without the
+    permission to ask anybody (sites/check_feed.py)."""
+    from sites import cf_pass, cf_state, crawlee_utils
+
+    session = _FakeSession()
+    monkeypatch.setattr(mangafire_vrf, "_CF_AUTO_CLEAR_TIMEOUT_S", 0.0)
+    monkeypatch.setattr(mangafire_vrf, "_CF_SAVED_SESSION_SETTLE_S", 0.0)
+    monkeypatch.setattr(crawlee_utils, "interactive_solve_allowed", lambda: False)
+    monkeypatch.setattr(crawlee_utils, "_cf_cookie_cache", {})
+    injected = []
+
+    def inject():
+        injected.append(crawlee_utils._cf_cookie_cache["mangafire.to"]["cookies"][0]["value"])
+        if injected[-1] == "good":
+            monkeypatch.setattr(session, "_challenged", lambda: False)
+        return True
+    monkeypatch.setattr(session, "_inject_cf_cookies", inject)
+    assert session._ensure_cleared() is False
+
+    def save(value):
+        cf_pass._put(cf_pass.Pass("mangafire.to", [{"name": "cf_clearance", "value": value}], "UA", 1.0, "window"))
+    save("bad")
+    cf_state.reset()
+    assert session._ensure_cleared() is False
+    assert cf_state.pending_check("mangafire.to") and cf_pass.stored("mangafire.to") is None
+    cf_state.reset()
+    assert session._ensure_cleared() is False and injected == ["bad"], "tried once"
+    assert cf_state.pending_check("mangafire.to"), "else the search calls it an honest no"
+    save("good")
+    assert session._ensure_cleared() is True and injected == ["bad", "good"]
+    assert not cf_state.pending_check("mangafire.to")
+
+
+@pytest.fixture
+def with_saved_pass(monkeypatch):
+    """A browser behind the check, a pass in the store that gets through, nobody to ask."""
+    from sites import cf_pass, cf_state, crawlee_utils
+
+    session = _FakeSession()
+    monkeypatch.setattr(mangafire_vrf, "_CF_AUTO_CLEAR_TIMEOUT_S", 0.0)
+    monkeypatch.setattr(mangafire_vrf, "_CF_SAVED_SESSION_SETTLE_S", 0.0)
+    monkeypatch.setattr(crawlee_utils, "interactive_solve_allowed", lambda: False)
+    monkeypatch.setattr(crawlee_utils, "_cf_cookie_cache", {})
+    cf_pass._put(cf_pass.Pass("mangafire.to", [{"name": "cf_clearance", "value": "good"}], "UA", 1.0, "window"))
+    cf_state.reset()
+    state = {"behind": True}
+    monkeypatch.setattr(session, "_challenged", lambda: state["behind"])
+    monkeypatch.setattr(session, "_inject_cf_cookies", lambda: state.update(behind=False) or True)
+    return session, state
+
+
+def test_a_new_browser_is_given_the_pass_again(with_saved_pass):
+    """The search closes the browser after every update (release_own_browsers)."""
+    session, state = with_saved_pass
+    assert session._ensure_cleared() is True
+    mangafire_vrf._SignerSession._cleanup(session)
+    state["behind"] = True
+    assert session._ensure_cleared() is True
+
+
+def test_a_page_that_does_not_load_refuses_no_pass(with_saved_pass, monkeypatch):
+    from sites import cf_pass, cf_state
+
+    session, _state = with_saved_pass
+
+    def goto(url):
+        raise TimeoutError("45 s")
+    monkeypatch.setattr(session, "_goto", goto)
+    with pytest.raises(TimeoutError):
+        session._ensure_cleared()
+    assert cf_pass.stored("mangafire.to") and not cf_state.pending_check("mangafire.to")
+    assert session._untried_pass() is not None

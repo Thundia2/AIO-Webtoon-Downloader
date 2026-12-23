@@ -144,6 +144,9 @@ def _rand_health(r: random.Random) -> dict:
 
 def test_a_needed_check_is_no_strike():
     prev = {"a": {"strikes": 1}}
+    refused = S.fold_site_health({}, {"site_health": [{"site": "b", "status": "refused", "reason": "refused"}]}, 5)["b"]
+    assert (refused["strikes"], refused["lastStatus"], refused["lastReason"]) == (2, "down", "refused")
+    assert S.fold_site_health(prev, {"site_health": [{"site": "a", "status": "rate_limited"}], "tested_sites": []}, 5) == prev
     got = S.fold_site_health(prev, {"site_health": [{"site": "a", "status": "needs_check"}], "tested_sites": []}, 5)
     assert got == prev
 
@@ -314,7 +317,7 @@ def test_search_runs_streams_and_finishes(rig, tmp_path):
     params = host.wait_exec(1)
     assert params["kind"] == "search" and params["owner"] == "search-tab" and params["stream"] is True
     assert params["argv"] == ["--search", "Frieren", "--search-json", "--search-parallelism", "2", "--seeded-only",
-                              "--collapse-splits", "--disable-sites", "asura"]
+                              "--collapse-splits", "--disable-sites", "asura", "--search-stream"]
     started = ev.of("search.progress", "started")[0]
     assert started["opts"] == {"collapseSplits": True, "disabledSites": ["asura"], "seededOnly": True}
     engine.lines({"opId": params["opId"], "lines": [{"line": "$ python …", "level": "info"},
@@ -331,6 +334,88 @@ def test_search_runs_streams_and_finishes(rig, tmp_path):
     assert snap["search"]["status"] == "done" and [l["line"] for l in snap["logs"]] == ["$ python …", "[*] Searching"]
     seqs = [p["seq"] for m, p in ev.items if m == "search.progress"]
     assert seqs == sorted(seqs) and snap["seq"] == seqs[-1]
+
+
+def _streaming(rig, query="Frieren"):
+    """A started search: (its op id, record(**fields) that sends one and waits for its event)."""
+    host, ev, svc, engine, _ = rig
+    n = len(host.execs)
+    call(svc, "core.search.start", query=query, opts={})
+    op_id = host.wait_exec(n + 1)["opId"]
+
+    def record(**fields):
+        seen = len(ev.of("search.progress"))
+        engine.record({"opId": op_id, "record": fields})
+        ev.wait(lambda e: len(e.of("search.progress")) > seen)
+        return ev.of("search.progress")[-1]
+    return op_id, record
+
+
+WALLED = [{"site": "walled", "label": "Walled", "state": "passing"}]
+
+
+def test_results_grow_after_the_search_is_done(rig):
+    host, ev, svc, engine, _ = rig
+    op_id, record = _streaming(rig)
+    first = {"candidates": [], "site_health": [{"site": "slow", "status": "down"}, {"site": "walled", "status": "needs_check"}],
+             "tested_sites": ["slow"]}
+    e = record(results=first, waiting=WALLED)
+    assert (e["kind"], e["status"], e["results"], e["waiting"]) == ("done", "done", first, WALLED)
+    assert e["siteHealth"]["slow"]["strikes"] == 2
+
+    e = record(waiting=[{**WALLED[0], "state": "searching"}])
+    assert e["kind"] == "waiting" and "results" not in e and e["waiting"][0]["state"] == "searching"
+
+    # a log line of the wait is still the search's
+    engine.lines({"opId": op_id, "lines": [{"line": "[*] Check pass: walled", "level": "info"}]})
+    ev.wait(lambda e: e.of("search.progress", "lines"))
+
+    # The slow site answered after all: its strikes are taken back, not added to.
+    more = {"candidates": [{"title": "F"}], "site_health": [], "tested_sites": ["slow", "walled"]}
+    e = record(results=more, waiting=[])
+    assert e["results"] == more and e["siteHealth"] == {}
+
+    host.finish(op_id, {"stdout": ""})
+    engine.call(lambda: None).result(5)
+    snap = call(svc, "core.search.state")["search"]
+    assert (snap["status"], snap["results"], snap["error"], snap["waiting"]) == ("done", more, None, [])
+    assert call(svc, "core.search.cancel") == {"ok": True, "wasRunning": False}
+
+
+@pytest.mark.parametrize("end", ["stop", "crash"])
+def test_a_wait_that_ends_early_keeps_the_results(rig, end):
+    host, ev, svc, _engine, _ = rig
+    op_id, record = _streaming(rig)
+    record(results={"candidates": [{"title": "F"}]}, waiting=WALLED)
+    if end == "stop":
+        assert call(svc, "core.search.cancel") == {"ok": True, "wasRunning": True}  # FakeHost answers it
+    else:
+        host.finish(op_id, {"exitCode": 1})
+    ev.wait(lambda e: any(p["waiting"] == [] for p in e.of("search.progress", "waiting")))
+    snap = call(svc, "core.search.state")["search"]
+    assert snap["status"] == "done" and snap["results"] == {"candidates": [{"title": "F"}]} and snap["waiting"] == []
+
+
+def test_a_record_just_before_the_end_is_not_lost(rig):
+    """Both come down one pipe; the record must not be overtaken by the reply."""
+    host, ev, svc, engine, _ = rig
+    for n in range(20):
+        op_id, _record = _streaming(rig, f"q{n}")
+        engine.record({"opId": op_id, "record": {"results": {"n": n}, "waiting": []}})
+        host.finish(op_id, {"stdout": ""})
+        ev.wait(lambda e: any(p["results"] == {"n": n} for p in e.of("search.progress", "done")))
+    assert not [p for p in ev.of("search.progress", "done") if p["status"] == "error"]
+
+
+def test_a_newer_search_ends_the_wait_of_the_older(rig):
+    host, ev, svc, engine, _ = rig
+    old, record = _streaming(rig, "old")
+    record(results={"q": "old"}, waiting=WALLED)
+    call(svc, "core.search.start", query="new", opts={})
+    engine.record({"opId": old, "record": {"results": {"q": "late"}, "waiting": []}})
+    host.wait_exec(2)
+    snap = call(svc, "core.search.state")["search"]
+    assert (snap["query"], snap["status"], snap["results"], snap["waiting"]) == ("new", "running", None, [])
 
 
 def test_non_json_stdout_is_an_error(rig):

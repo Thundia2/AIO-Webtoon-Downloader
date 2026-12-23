@@ -106,18 +106,20 @@ BOOT_ADOPT_TIMEOUT_S = 600
 TIMEOUT_PAUSE_REASON = "android-timeout"
 
 # What the notification says while only engine ops run (Op.kind → title).
-_OP_LABELS = {"search": "Searching…", "list": "Checking for updates…", "caps": "Reading site details…"}
+_OP_LABELS = {"search": "Searching…", "checks": "Waiting for you to pass a check…",
+              "list": "Checking for updates…", "caps": "Reading site details…"}
 # How long 0 ops must hold before the service may stop (see _engine_state).
 OPS_GRACE_S = 5.0
 
 # ── outbox policies, by page channel ──
 # One entry survives per key: the event carries the whole state.
 #   downloads-changed  the whole view
+#   checks-progress    the whole state (checks.py)
 #   download-progress  cumulative per run (keyed by downloadId)
 #   library-thumb-ready  the newest cover per series (keyed by folderPath): no
 #                     snapshot rebuilds a cover, so as a delta one dropped past
 #                     DELTA_CAP stayed a placeholder until the next re-scan
-LATEST_CHANNELS = frozenset({"downloads-changed", "download-progress", "theme-changed", "app-update-status",
+LATEST_CHANNELS = frozenset({"downloads-changed", "checks-progress", "download-progress", "theme-changed", "app-update-status",
                              "permissions-changed", "library-thumb-ready"})
 # A hidden page keeps the newest log lines; when older ones had to go, the page
 # is told to resync and re-reads them from the core's log (core.runs.logTail,
@@ -325,7 +327,12 @@ class Connection:
         submits its next series after one ends, and a service that stopped in
         that gap could not start again from the background."""
         m = self.service.engine.model
-        ops = [*m.running.values(), *m.queued]
+
+        def working() -> list:
+            # Not a search that only listens for a check the user may pass: the
+            # notification would stay for minutes over nothing (engine.py set_idle).
+            return [o for o in [*m.running.values(), *m.queued] if not o.idle]
+        ops = working()
         label = _OP_LABELS.get(ops[0].kind, "Working…") if ops else ""
         if self._ops_timer is not None:
             self._ops_timer.cancel()
@@ -336,7 +343,7 @@ class Connection:
 
         def settle() -> None:
             # Re-read on the actor: an op may have entered since the timer was armed.
-            self.service.engine.call(lambda: None if m.running or m.queued
+            self.service.engine.call(lambda: None if working()
                                      else self._push_activity(lambda a: a.set_ops(0)))
         self._ops_timer = threading.Timer(OPS_GRACE_S, settle)
         self._ops_timer.daemon = True

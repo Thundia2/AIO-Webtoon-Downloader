@@ -509,7 +509,7 @@ def test_a_search_runs_beside_a_download(engines, conn):
     assert done["status"] == "done" and done["results"]["candidates"] == [{"title": "solo"}]
     assert _events(port, "download-complete") == []  # the download was never waited for
     lines = _search_lines(port)
-    assert "$ aio-dl.py --search solo --search-json" in lines and "[*] searching for solo" in lines
+    assert "$ aio-dl.py --search solo --search-json --search-stream" in lines and "[*] searching for solo" in lines
     assert not any("Waiting" in line for line in lines)
     _finish(run)
     port.wait(lambda p: _events(p, "download-complete"))
@@ -642,6 +642,29 @@ def test_a_search_alone_keeps_the_service_up_until_a_grace_after_it(engines, con
     port.wait(lambda p: _search_events(p, "done"))
     time.sleep(0.1)
     assert port.activities[-1]["active"] is True  # still inside the grace
+    port.wait(lambda p: p.activities[-1]["active"] is False)
+
+
+def test_a_search_that_only_listens_does_not_keep_the_service_up(engines, conn, monkeypatch):
+    from aio_core import transport_inproc
+    monkeypatch.setattr(transport_inproc, "OPS_GRACE_S", 0.2)
+    c, port, _tmp = conn
+    _booted(c, port)
+    _invoke(c, port.gen, 1, "core.search.start", {"query": "listens", "opts": {}})
+    _reply(port, 1)
+    port.wait(lambda p: p.activities and p.activities[-1]["active"] is True)
+    proc = engines.proc("listens")
+    say = lambda state: proc.out("\x1e" + json.dumps(  # noqa: E731
+        {"results": {"candidates": []}, "waiting": [{"site": "x", "label": "X", "state": state}]}) + "\n")
+    say("passing")
+    port.wait(lambda p: _search_events(p, "done"))
+    time.sleep(0.4)
+    assert port.activities[-1]["active"] is True
+    say("person")
+    port.wait(lambda p: p.activities[-1]["active"] is False)
+    say("searching")
+    port.wait(lambda p: p.activities[-1]["active"] is True)
+    proc.exit(0)
     port.wait(lambda p: p.activities[-1]["active"] is False)
 
 

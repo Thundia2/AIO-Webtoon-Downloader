@@ -69,7 +69,7 @@ class LikeMangaSiteHandler(BaseSiteHandler):
 
     # ----------------------------------------------------------- Base overrides
     def fetch_comic_context(self, url: str, scraper, make_request) -> SiteComicContext:
-        # LikeManga is behind Cloudflare Managed Challenge; go straight to zendriver.
+        # LikeManga is behind Cloudflare Managed Challenge; go straight to the check pass.
         from .crawlee_utils import fetch_html_with_cf_cookies
         try:
             html = fetch_html_with_cf_cookies(url, base_url=self._BASE_URL)
@@ -217,7 +217,7 @@ class LikeMangaSiteHandler(BaseSiteHandler):
         if not chapter_url:
             raise RuntimeError("Chapter URL missing for LikeManga.")
 
-        # LikeManga is behind Cloudflare Managed Challenge; go straight to zendriver.
+        # LikeManga is behind Cloudflare Managed Challenge; go straight to the check pass.
         from .crawlee_utils import fetch_html_with_cf_cookies
         try:
             html = fetch_html_with_cf_cookies(chapter_url, base_url=self._BASE_URL)
