@@ -13,7 +13,8 @@
 // (CoverageHeadline, CoverageSummary, CoverageGrid), shared with the Sync tab's Find sources coverage sheet
 // (coverage plan, sync-temp/plans/find-sources-coverage.md). Sites with no
 // chapter in chapters[] (an empty list, or a low match with no overlap)
-// exist only in merge_diagnostics and are not drawn here, as before the split.
+// exist only in merge_diagnostics and are not drawn here, as before the split,
+// unless they have locked chapters.
 // ============================================================
 
 import React, { useMemo, useState } from "react";
@@ -28,7 +29,7 @@ export default function SearchChapterMap({ chapterMap }) {
   // One walk of the JSON per map; cheap for series with <2000 chapters
   // (One Piece is the worst case at ~1250).
   const model = useMemo(() => coverageModel(chapterMap), [chapterMap]);
-  const sites = useMemo(() => (model ? model.sites.filter((s) => s.ch > 0) : []), [model]);
+  const sites = useMemo(() => (model ? model.sites.filter((s) => s.ch > 0 || s.locked.size > 0) : []), [model]);
 
   if (!model || sites.length === 0) return null;
 

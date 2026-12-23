@@ -14,8 +14,8 @@
 // All take the model from lib/chapterCoverage.js; the bodies also take the `sites` to draw
 // (the caller filters: the Search tab drops sites with no chapters).
 // Cells: gold = is_official (licensed publisher), primary = available,
-// muted = absent. Chip colors by bucket kind (grep buildBuckets in
-// lib/chapterCoverage.js):
+// hatched = listed but locked there, muted = absent. Chip colors by bucket
+// kind (grep buildBuckets in lib/chapterCoverage.js):
 //   amber  = side stories       (X.5+ kept as content)
 //   cyan   = prologue           (every number below 1, always kept)
 //   emerald = source-only latest (above peer max — fresh releases)
@@ -29,7 +29,18 @@
 
 import React from "react";
 import { cn } from "@/lib/utils";
-import { mainCountTitle } from "@/lib/chapterCoverage";
+import { lockedText, mainCountTitle } from "@/lib/chapterCoverage";
+
+// A listed chapter the site does not serve: grey hatching, also in sync/CoverageStrip.jsx.
+export const LOCKED_CELL =
+  "bg-[repeating-linear-gradient(135deg,hsl(var(--muted-foreground)/0.7)_0_1.5px,transparent_1.5px_4px)]";
+
+/** "3 locked on the site, 1 not out yet" for a site's `locked` map. */
+const lockedTitle = (locked) => {
+  const byKind = new Map();
+  for (const kind of locked.values()) byKind.set(kind, (byKind.get(kind) || 0) + 1);
+  return [...byKind].map(([kind, n]) => `${n} ${lockedText(kind)}`).join(", ");
+};
 
 // Render-helper for a single bucket chip. Baseline-aligned dual-
 // typography pattern: bright sign+count, half-opacity micro-label.
@@ -121,7 +132,7 @@ export function CoverageSummary({ model, sites }) {
     <>
       <div className="grid gap-1.5 mb-3" style={{ gridTemplateColumns: "120px 1fr" }}>
         {sites.map((s) => {
-          const { site, off, compatibility, buckets } = s;
+          const { site, off, locked, compatibility, buckets } = s;
           return (
             <React.Fragment key={site}>
               <div className="flex items-center gap-1.5 min-w-0">
@@ -132,6 +143,11 @@ export function CoverageSummary({ model, sites }) {
                 {off > 0 && (
                   <span className="text-yellow-600 dark:text-yellow-400">
                     · {off} licensed
+                  </span>
+                )}
+                {locked.size > 0 && (
+                  <span className="text-muted-foreground" title={lockedTitle(locked)}>
+                    · {locked.size} locked
                   </span>
                 )}
                 {compatibility != null && compatibility < 1 && (
@@ -203,7 +219,8 @@ export function CoverageSummary({ model, sites }) {
  * scroll in a contained div); typical 100-300 chapter series fit as is.
  */
 export function CoverageGrid({ model, sites }) {
-  const { chapterNums } = model;
+  const { axis } = model;
+  const known = new Set(model.chapterNums);
   return (
     <>
       <div className="rounded border bg-background overflow-x-auto">
@@ -213,32 +230,42 @@ export function CoverageGrid({ model, sites }) {
               <th className="sticky left-0 z-10 bg-background px-2 py-1 text-left font-mono text-muted-foreground">
                 site
               </th>
-              {chapterNums.map((n) => (
+              {axis.map((n) => (
                 <th key={n} className="px-0 py-0 w-[6px] font-normal text-muted-foreground" />
               ))}
             </tr>
           </thead>
           <tbody>
-            {sites.map(({ site, present, official }) => (
+            {sites.map(({ site, present, official, locked }) => (
               <tr key={site} className="border-b border-border/40 last:border-0">
                 <td className="sticky left-0 z-10 bg-background px-2 py-1.5 font-mono text-foreground">
                   {site}
                 </td>
-                {chapterNums.map((n) => {
+                {axis.map((n) => {
                   const has = present.has(n);
                   const isOfficial = official.has(n);
                   const cell = isOfficial
                     ? "bg-yellow-500"
                     : has
                       ? "bg-primary/60"
-                      : "bg-muted/30";
+                      : locked.has(n)
+                        ? LOCKED_CELL
+                        : "bg-muted/30";
                   return (
                     <td
                       key={n}
                       className={cn("h-3 w-[6px]", cell)}
                       title={
                         `${site} · Ch ${n}` +
-                        (isOfficial ? " · official" : has ? " · available" : " · missing")
+                        (isOfficial
+                          ? " · official"
+                          : has
+                            ? " · available"
+                            : locked.has(n)
+                              ? ` · ${lockedText(locked.get(n))}`
+                              : known.has(n)
+                                ? " · missing"
+                                : " · not listed")
                       }
                     />
                   );
@@ -262,6 +289,12 @@ export function CoverageGrid({ model, sites }) {
           <div className="w-3 h-3 rounded-sm bg-muted/30 border border-border" />
           <span>Missing</span>
         </div>
+        {sites.some((s) => s.locked.size > 0) && (
+          <div className="flex items-center gap-1.5">
+            <div className={cn("w-3 h-3 rounded-sm", LOCKED_CELL)} />
+            <span>Locked</span>
+          </div>
+        )}
       </div>
     </>
   );

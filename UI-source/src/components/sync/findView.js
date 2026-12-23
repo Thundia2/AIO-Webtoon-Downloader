@@ -181,7 +181,7 @@ export function rowCoverage(row) {
  *   {kind: "low-match", site}   numbering overlaps the anchor < 50 %: its
  *                               strip would be partial by construction, so
  *                               the match % and count instead
- *   {kind: "empty", site}       the site listed no chapters
+ *   {kind: "empty", site}       the site listed no chapters, not even locked ones
  *   {kind: "not-compared"}      not in the map (its rating cleared neither
  *                               the seed nor the probe bar, plan User call 2);
  *                               still a fallback
@@ -189,7 +189,7 @@ export function rowCoverage(row) {
 export function siteCoverageState(model, source) {
   const s = model && source ? model.sites.find((x) => x.site === source.site) : null;
   if (!s) return { kind: "not-compared" };
-  if (s.empty) return { kind: "empty", site: s };
+  if (s.empty && !s.locked.size) return { kind: "empty", site: s };
   if (s.lowMatch) return { kind: "low-match", site: s };
   return { kind: "covered", site: s };
 }

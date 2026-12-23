@@ -33,6 +33,8 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from item_kinds import is_below_first_chapter
 
+from .base import is_placeholder_chapter
+
 
 # Compiled once. Matches the FIRST decimal-or-integer chapter number in a
 # label string. Intentionally not anchored — chapter labels in the wild
@@ -874,6 +876,9 @@ def group_chapters_for_download(
               3a (sequential .1/.2/.3...): e.g. {1, 1.1, 1.2, 1.3}
                 → 1 group: ChapterGroup(label="X", parts=[X])
                   (decimals are MangaDex-style split fragments of X; dropped)
+                  Exception: when X is a placeholder and every split is readable
+                  (one group's X was taken down, another uploaded it in parts),
+                  the parts are the chapter: grouped as in rule 5.
               3b (scattered, e.g. {8, 8.1, 8.5}):
                 → 2 groups: ChapterGroup(label="X", parts=[X])
                             ChapterGroup(label="X.k_max", parts=[highest decimal])
@@ -984,9 +989,13 @@ def group_chapters_for_download(
                 # to absorb 0.1+0.2 float drift.
                 decimals_rel = [e[0] - floor for e in decimal_entries]
                 if _is_sequential_split_decimals(decimals_rel):
-                    # Rule 3a: sequential splits — drop all decimals.
+                    # Rule 3a: sequential splits — drop all decimals, unless
+                    # they are the only readable copy.
+                    splits = [e[1] for e in decimal_entries]
+                    use_splits = is_placeholder_chapter(integer_ch) and not any(
+                        map(is_placeholder_chapter, splits))
                     groups.append(ChapterGroup(
-                        label=str(floor), parts=[integer_ch],
+                        label=str(floor), parts=splits if use_splits else [integer_ch],
                     ))
                 else:
                     # Rule 3b refined: keep integer X always; keep highest

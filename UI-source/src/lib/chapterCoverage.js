@@ -22,6 +22,11 @@
 //     cells are not real gaps. `lowMatch` flags it.
 //   - the anchor (role "anchor") is the site with the most chapters, not the
 //     user's pick; compatibility is measured against it.
+//   - `locked` ({site: [{chapter_num, kind}]}, absent when there are none) holds
+//     what a site lists but cannot serve. It is apart from chapters[], so no
+//     count includes it, and a locked chapter is not called missing. The grid
+//     and the strips draw it, on an axis (`axis`) that also has the numbers no
+//     site can serve yet.
 //
 // THE COUNT BOTH TABS SHOW (user call 2026-10-17, coverage plan User call 4):
 // `main` = distinct main chapters (unique_main_chapters: distinct int()
@@ -129,6 +134,17 @@ export function buildBuckets(breakdown, collapseApplied) {
 
 const EMPTY_LIST = "empty chapter list";
 
+// Why a chapter is locked, by kind. Kinds: sites/base.py LOCKED_KINDS.
+const LOCKED_LABELS = {
+  paid: "locked on the site",
+  external: "on the publisher's own site",
+  removed: "removed by the site",
+  scheduled: "not out yet",
+};
+
+/** The words for one locked cell. */
+export const lockedText = (kind) => LOCKED_LABELS[kind] || LOCKED_LABELS.paid;
+
 // Distinct main chapters of a number list the way the merger counts them
 // (_classify_main_chapters: Python int(), which truncates toward zero).
 function distinctMain(nums) {
@@ -143,11 +159,12 @@ function distinctMain(nums) {
  *
  * {chapterNums, totalAligned, effectiveAligned, mainAligned, extrasAligned,
  *  collapseApplied, hasInflation, headlineDropped, anchorSite, sites}
- *   chapterNums: every aligned chapter number, ascending (the X axis).
+ *   chapterNums: every aligned chapter number, ascending.
+ *   axis: chapterNums plus the numbers that are only locked (the X axis).
  *   mainAligned / extrasAligned: the header's "282 main +10 extras" (the
  *     header comment's count rule over every aligned number).
  *   sites: alphabetical, every site in chapters[] OR merge_diagnostics:
- *     {site, present:Set, official:Set, ch, off, total, effective, main,
+ *     {site, present:Set, official:Set, locked:Map(number -> kind), ch, off, total, effective, main,
  *      extras, compatibility, buckets, role, lowMatch, empty, skippedReason}
  *     ch/off = present/official sizes; total/effective fall back the way the
  *     Search tab always did (diag total → ch; diag effective → total); main
@@ -176,6 +193,12 @@ export function coverageModel(chapterMap) {
   }
   const diags = chapterMap.merge_diagnostics || {};
   for (const site of Object.keys(diags)) ensure(site);
+  const lockedAt = chapterMap.locked || {};
+  const axisSet = new Set(numSet);
+  for (const site of Object.keys(lockedAt)) {
+    ensure(site);
+    for (const l of lockedAt[site]) axisSet.add(l.chapter_num);
+  }
 
   const totalAligned = chapterMap.total_chapters_aligned || chapterMap.chapters.length;
   const collapseApplied = !!chapterMap.collapse_splits_applied;
@@ -195,6 +218,7 @@ export function coverageModel(chapterMap) {
       site,
       present,
       official,
+      locked: new Map((lockedAt[site] || []).map((l) => [l.chapter_num, l.kind])),
       ch: present.size,
       off: official.size,
       total,
@@ -213,6 +237,7 @@ export function coverageModel(chapterMap) {
   const mainAligned = distinctMain(chapterNums);
   return {
     chapterNums,
+    axis: [...axisSet].sort((a, b) => a - b),
     totalAligned,
     effectiveAligned,
     mainAligned,
@@ -233,7 +258,7 @@ export function siteCoverage(model, site) {
 }
 
 /**
- * Index runs over model.chapterNums for one site, for a strip drawn as
+ * Index runs over model.axis for one site, for a strip drawn as
  * absolutely-positioned segments: [{from, to, official}] with from/to
  * inclusive indices, consecutive present chapters merged while their
  * licensed flag stays the same. Missing chapters are the space between runs.
@@ -242,7 +267,7 @@ export function coverageRuns(model, site) {
   const out = [];
   if (!model || !site) return out;
   let cur = null;
-  model.chapterNums.forEach((n, i) => {
+  model.axis.forEach((n, i) => {
     if (!site.present.has(n)) {
       cur = null;
       return;
@@ -255,17 +280,19 @@ export function coverageRuns(model, site) {
 }
 
 /**
- * Index runs over model.chapterNums where the site is MISSING: [{from, to}],
- * inclusive. A strip draws these over its "present" fill with a minimum
+ * Index runs over model.axis where the site is MISSING: [{from, to}],
+ * inclusive. A number the site has locked, or no site can serve, is not missing.
+ * A strip draws these over its "present" fill with a minimum
  * width, because one missing chapter in 300 is under a pixel wide at strip
  * size and would vanish if gaps were only the space between present runs.
  */
 export function coverageGaps(model, site) {
   const out = [];
   if (!model || !site) return out;
+  const known = new Set(model.chapterNums);
   let cur = null;
-  model.chapterNums.forEach((n, i) => {
-    if (site.present.has(n)) {
+  model.axis.forEach((n, i) => {
+    if (site.present.has(n) || site.locked.has(n) || !known.has(n)) {
       cur = null;
       return;
     }
@@ -275,10 +302,23 @@ export function coverageGaps(model, site) {
   return out;
 }
 
+/** Index runs over model.axis that the site has locked: [{from, to}], inclusive. */
+export function coverageLocked(model, site) {
+  const out = [];
+  if (!model || !site) return out;
+  model.axis.forEach((n, i) => {
+    if (!site.locked.has(n)) return;
+    const last = out[out.length - 1];
+    if (last && last.to === i - 1) last.to = i;
+    else out.push({ from: i, to: i });
+  });
+  return out;
+}
+
 /**
  * One sentence for a site's coverage, the strip's aria-label and tooltip:
  * "285 of 295 chapters, missing 37, 60-61, 81 and 1 more" (no "missing"
- * part when nothing is), "+ 3 licensed" when any are.
+ * part when nothing is), ", 5 locked" and ", 3 licensed" when any are.
  */
 export function coverageLabel(model, site) {
   if (!model || !site) return "";
@@ -286,6 +326,7 @@ export function coverageLabel(model, site) {
   let out = `${site.ch} of ${n} chapter${n === 1 ? "" : "s"}`;
   const { labels, more } = gapLabels(model, site);
   if (labels.length) out += `, missing ${labels.join(", ")}${more ? ` and ${more} more` : ""}`;
+  if (site.locked.size > 0) out += `, ${site.locked.size} locked`;
   if (site.off > 0) out += `, ${site.off} licensed`;
   return out;
 }
@@ -302,7 +343,7 @@ export function mainCountTitle(site) {
  * The site's missing chapters as range labels ("37", "60-61"), at most `max`
  * of them, plus how many more ranges there are: {labels, more}. Consecutive
  * missing positions on the chapter axis form one range, so a missing 97 and
- * 97.5 read "97-97.5". Not meaningful for a lowMatch site (its presence is
+ * 97.5 read "97-97.5". A chapter the site has locked is not missing. Not meaningful for a lowMatch site (its presence is
  * partial by construction); callers show its match % instead.
  */
 export function gapLabels(model, site, max = 3) {
@@ -311,7 +352,7 @@ export function gapLabels(model, site, max = 3) {
   let start = null;
   let prev = null;
   for (const n of model.chapterNums) {
-    if (site.present.has(n)) {
+    if (site.present.has(n) || site.locked.has(n)) {
       if (start != null) ranges.push(start === prev ? String(start) : `${start}-${prev}`);
       start = null;
     } else if (start == null) start = n;

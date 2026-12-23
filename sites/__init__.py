@@ -16,6 +16,7 @@ from .assortedscans import AssortedScansSiteHandler
 from .arc_relight import ArcRelightSiteHandler
 from .arcanescans import ArcaneScansSiteHandler
 from .dynasty import DynastySiteHandler
+from .elftoon import ElfToonSiteHandler
 from .likemanga import LikeMangaSiteHandler
 from .madara import MadaraSiteHandler
 from .manhwaread import ManhwaReadHandler
@@ -156,6 +157,7 @@ _BASE_HANDLERS: Iterable[BaseSiteHandler] = tuple(
         TapasSiteHandler(),
         ManhwaReadHandler(),
         KappabeastSiteHandler(),
+        ElfToonSiteHandler(),
     )
     if _h is not None
 )

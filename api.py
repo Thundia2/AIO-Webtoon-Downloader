@@ -19,6 +19,7 @@ from aio_config import resolve_output_dir
 from library_state import scan_library, to_jsonable
 from metadata_editor import read_metadata, update_metadata
 from sites import get_handler_by_name, get_handler_for_url
+from sites.base import readable_chapters
 from sites.http_session import create_http_session
 
 app = FastAPI(title="AIO Downloader API")
@@ -153,7 +154,8 @@ def _list_items(handler, context, scraper, language: str, kind: str):
         return handler.list_volumes(context, scraper, language, make_request)
     if kind != "chapter":
         raise HTTPException(400, 'type must be "chapter" or "volume"')
-    return handler.get_chapters(context, scraper, language, make_request)
+    # Komikku lists what it can open, so placeholders (sites/base.py LOCKED_KINDS) go.
+    return readable_chapters(handler.get_chapters(context, scraper, language, make_request))
 
 
 @app.get("/api/chapters")

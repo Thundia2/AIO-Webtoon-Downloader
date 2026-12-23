@@ -75,7 +75,11 @@ from sites.base import (
     GroupSelectionPolicy,
     _FAST_DL_CEILING_MULTIPLIER,
     build_group_census,
+    LOCKED_KINDS,
+    LOCKED_REASONS,
     is_placeholder_chapter,
+    listed_now,
+    locked_kind,
     readable_chapters,
 )
 from sites.group_quality import MTL_CONFIRMED, classify_mtl
@@ -248,6 +252,19 @@ class ChapterPermanentSkipError(Exception):
         )
 
 
+class ChapterLockedTailError(Exception):
+    """Raised by _process_chapter_strict for a locked chapter no other site could
+    fill when nothing readable follows it in the primary's list: the series is up to
+    date as far as anyone can read it, so the main loop skips it and the run succeeds.
+    A locked chapter with a readable one after it raises ChapterAbortedError instead
+    (it would leave a hole)."""
+    def __init__(self, index: int, chap, reason: str):
+        self.index = index      # its place in _primary_full
+        self.chap = chap
+        self.reason = reason
+        super().__init__(f"chapter {chap} is {reason}; nothing readable follows it")
+
+
 # Deterministic per-chapter failure reasons that no inline retry can clear —
 # routed to ChapterPermanentSkipError (skip + continue) by
 # _process_chapter_strict instead of the inline-retry→abort path, AFTER the
@@ -280,12 +297,14 @@ class ChapterPermanentSkipError(Exception):
 #     Manga UP!, …) emitted as a `_locked` placeholder, same mechanism as tapas
 #     "locked". MangaDex hosts no pages for it, so only an alternative site can
 #     supply the number.
+#   - the other placeholder kinds: LOCKED_KINDS in sites/base.py names them all.
+#     Under --multi-source an unfilled one ends as a skipped tail or an abort
+#     (grep ChapterLockedTailError), not as a permanent skip.
 # The end-of-run missed replay skips every reason in this set (grep
 # _replayable_missed): replaying re-runs the same alternatives and only sleeps.
 _PERMANENT_SKIP_REASONS = frozenset({
-    "mature_login_required", "locked", "comix_pages_stalled",
-    "decode_dropped_pages", "external_link",
-})
+    "mature_login_required", "comix_pages_stalled", "decode_dropped_pages",
+}) | LOCKED_REASONS
 
 
 def _replayable_missed(entries: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
@@ -1670,12 +1689,28 @@ def _chap_as_float(chap) -> Optional[float]:
 
 
 def _placeholder_kind(ch: Dict[str, Any]) -> str:
-    """'publisher-hosted' for a MangaDex link-out (or the legacy
-    `_undownloadable` flag, which meant the same thing), else 'premium/locked'
-    (tapas WAIT_OR_MUST_PAY). Only meaningful when is_placeholder_chapter(ch)."""
-    if ch.get("_locked_kind") == "external" or ch.get("_undownloadable") is True:
-        return "publisher-hosted"
-    return "premium/locked"
+    """How counts name a placeholder's kind (sites/base.py LOCKED_KINDS). Only
+    meaningful when is_placeholder_chapter(ch)."""
+    return LOCKED_KINDS[locked_kind(ch)].summary
+
+
+def _placeholder_part(ch: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The placeholder that makes this entry undownloadable: the entry itself or the
+    first such part of a collapsed cluster (`_merged_parts`). None when readable."""
+    parts = ch.get("_merged_parts") or [ch]
+    return next((p for p in (*parts, ch) if is_placeholder_chapter(p)), None)
+
+
+def _label_ranges(labels: Iterable[Any]) -> str:
+    """Chapter labels as ranges, in the order given: "101-105, 107.5"."""
+    runs: List[List[str]] = []
+    for label in map(_chap_label_str, labels):
+        a, b = (_chap_as_float(x) for x in (runs[-1][-1] if runs else None, label))
+        if a is not None and b is not None and a == int(a) and b == a + 1:
+            runs[-1][1:] = [label]
+        else:
+            runs.append([label])
+    return ", ".join("-".join(r) for r in runs)
 
 
 def _split_listable_and_locked(
@@ -1752,12 +1787,11 @@ def _drop_placeholder_chapters(
     kept: List[Dict[str, Any]] = []
     counts: Dict[str, int] = {}
     for c in chapters:
-        parts = c.get("_merged_parts") or [c]
-        bad = [p for p in parts if is_placeholder_chapter(p)]
-        if not bad and not is_placeholder_chapter(c):
+        bad = _placeholder_part(c)
+        if bad is None:
             kept.append(c)
             continue
-        kind = _placeholder_kind(bad[0] if bad else c)
+        kind = _placeholder_kind(bad)
         counts[kind] = counts.get(kind, 0) + 1
     return kept, counts
 
@@ -1814,6 +1848,8 @@ def _describe_placeholder_pool(pool: List[Dict[str, Any]]) -> str:
         parts.append(f"publisher links ({', '.join(hosts)})")
     if any(_placeholder_kind(c) == "premium/locked" for c in pool):
         parts.append("premium/locked episodes")
+    if any(locked_kind(c) == "removed" for c in pool):
+        parts.append("chapters the site removed")
     return " and ".join(parts) or "placeholders"
 
 
@@ -11538,7 +11574,7 @@ def main():
             # Handlers are plain objects, but never let a hint break the run.
             chapter_floor = None
         try:
-            pool = handler.get_chapters(context, scraper, args.language, make_request)
+            pool = listed_now(handler.get_chapters(context, scraper, args.language, make_request))
         except Exception:
             _exit_if_check_pending()
             raise
@@ -12868,10 +12904,11 @@ def main():
                 got, proof = None, _cfp.Proof(False, f"proof failed: {type(exc).__name__}: {exc}")
             rescue["proof"] = proof
             if not proof.ok:
-                print(
-                    f"    [Multi-source] {handler.name} chapter {ch.get('chap')} is not "
-                    f"Chapter {n}: {proof.why}"
-                )
+                if not rescue.get("leaves_gap"):
+                    print(
+                        f"    [Multi-source] {handler.name} chapter {ch.get('chap')} is not "
+                        f"Chapter {n}: {proof.why}"
+                    )
                 return False
             got.meta["rescue"] = _rescue_provenance(rescue)
             try:
@@ -15210,7 +15247,7 @@ def main():
         # Chains only where the primary will never serve the missing side: a
         # locked run reaching the newest entry, or one with only locked entries
         # before it. The primary's list is complete, so "no R" there is final.
-        locked = bool(ch.get("_locked")) or reason in ("locked", "external_link")
+        locked = bool(ch.get("_locked")) or reason in LOCKED_REASONS
         tail_ok = locked and j == N - 1
         head_ok = locked and all(_primary_full[k].get("_locked") for k in range(i))
         L = next((k for k in range(i - 1, max(-1, i - 1 - _rp.REACH), -1) if ev(k, True)), None)
@@ -15281,6 +15318,8 @@ def main():
                     for k in (i - 2, i - 1, i + 1, i + 2) for e in (ev(k),)
                     if e is not None and e[1] == "full"]
 
+            gap = [t.chap for t in locked_tail if t.index < i]
+
             def verify(got: Any) -> Any:
                 fp = got.fingerprint()
                 if not fp.informative:
@@ -15296,6 +15335,11 @@ def main():
                         k: got.pages[k] for k in sorted(got.pages)[:_cfp.HEAD_PAGES]})
                     if _cfp.head_matches(partial, head) is False:
                         return _cfp.Proof(False, f"opens unlike the pages {_rescue_primary} delivered")
+                if gap:
+                    # The right chapter, but saving it would leave the skipped ones
+                    # before it as a hole. Refused here, the last step before a save.
+                    rescue["leaves_gap"] = True
+                    return _cfp.Proof(False, f"it is, but Ch {_label_ranges(gap)} before it could not be had")
                 return _cfp.Proof(True, f"{where}; {why_len}; no match within "
                                         f"{_VETO_RADIUS} chapters")
 
@@ -15312,6 +15356,12 @@ def main():
                     result = _process_chapter(ent.chapter, force_redownload=True,
                                               is_alt_source=True, store_as=ch, rescue=rescue)
                 except ChapterSkippedError as cse_alt:
+                    if rescue.get("leaves_gap"):
+                        raise ChapterAbortedError(
+                            chap=n, reason=reason, host=alt.site, attempts=1,
+                            detail=f"{alt.site} has it, but not Ch {_label_ranges(gap)}, locked on "
+                                   f"{_rescue_primary}: saving this one would leave a hole there",
+                        ) from cse_alt
                     proof = rescue.get("proof")
                     why = proof.why if (cse_alt.reason == "rescue_unproven" and proof) else f"download failed ({cse_alt.reason})"
                     notes.append(f"{label}: {why}")
@@ -15367,7 +15417,8 @@ def main():
              stored. Nothing waits for later chapters: a neighbour not
              downloaded yet is probed on the primary. A locked run at the
              newest or oldest end, with one neighbour only, is chained from it.
-          7. Nothing filled: stop the run (permanent gates skip as before).
+          7. Nothing filled: stop the run. A locked chapter with nothing readable
+             after it is skipped instead, and permanent gates skip as before.
 
         Backoff schedule: --inline-chapter-backoff seconds, doubling each
         retry. With defaults (base=30s, retries=2): waits 30s, then 60s.
@@ -15401,7 +15452,7 @@ def main():
             # A retry cannot clear these: the primary never serves a locked /
             # publisher-hosted chapter, a permanent gate fails identically, and a
             # ghost's uniform error comes from a server-side rule.
-            return (err.reason in ("locked", "external_link", "ghost_chapter")
+            return (err.reason == "ghost_chapter"
                     or err.reason in _PERMANENT_SKIP_REASONS)
 
         # Inline retries on the primary come FIRST (user decision 2026-10-25),
@@ -15586,16 +15637,22 @@ def main():
                 if placed is not None:
                     return placed
 
-        # Locked / publisher-hosted chapters under --multi-source: the user asked
-        # for these to be filled from another site, and the primary can never
-        # serve them, so a chapter no alt could fill stops the run instead of
-        # leaving a silent gap (user decision 2026-10-21; plan
-        # multisource-offset.md decision 5). Without --multi-source nobody asked
-        # for a fill, so the skip-with-gap below stays.
-        if (
-            primary_err.reason in ("locked", "external_link")
-            and getattr(args, "multi_source", False)
-        ):
+        # A placeholder of any kind (LOCKED_KINDS) under --multi-source: the user
+        # asked for it to be filled from another site and none could. With a
+        # readable chapter after it in the primary's list it would leave a hole, so
+        # the run stops; at the end of the list it is only not readable yet, so it
+        # is skipped (user decision 2026-12-23; plan search-other-names.md 3.7).
+        # Without --multi-source nobody asked for a fill: the skip-with-gap below.
+        if primary_err.reason in LOCKED_REASONS and getattr(args, "multi_source", False):
+            full_idx = _primary_index(ch)
+            # A row listed as readable that turned out locked (_placeholder_part is
+            # None) is no known tail: "up to date" could be wrong, so it stops.
+            if (full_idx is not None and _placeholder_part(ch)
+                    and all(_placeholder_part(c) for c in _primary_full[full_idx + 1:])):
+                if rescue_notes:
+                    print(f"  [Multi-source] Chapter {n_for_log}: no alternative could fill it: "
+                          f"{'; '.join(rescue_notes)}")
+                raise ChapterLockedTailError(full_idx, n_for_log, primary_err.reason) from primary_err
             raise ChapterAbortedError(
                 chap=n_for_log,
                 reason=primary_err.reason,
@@ -15737,6 +15794,11 @@ def main():
     # loop the two are equal.
     attempted_chapter_labels: Set[str] = set()
 
+    # Locked chapters skipped at the end of the primary's list, in order. Not
+    # missed (nothing failed, nothing to replay) and not claimed as downloaded.
+    # _place reads it: a fill after one of these would leave a hole.
+    locked_tail: List[ChapterLockedTailError] = []
+
     for ch_idx, ch in enumerate(chapters):
         # Recorded BEFORE any work, so a chapter that fails still counts as
         # attempted and is removed by the missed-entry subtraction instead —
@@ -15859,6 +15921,13 @@ def main():
                 pages_total=cge.pages_total,
             )
             continue
+        except ChapterLockedTailError as tail:
+            print(f"\n[i] Chapter {tail.chap}: {_placeholder_kind(_placeholder_part(ch) or {})} on "
+                  f"{handler.name}, no other site could supply it, and nothing readable follows it. Skipped.")
+            _book.drop_new(slot, ch)
+            attempted_chapter_labels.discard(_chap_label_str(ch.get("chap")))
+            locked_tail.append(tail)
+            continue
         except ChapterPermanentSkipError as cpse:
             # Deterministic per-chapter gate — record missed and continue, with
             # NO consecutive-host-block escalation (unlike the ghost soft-skip
@@ -15886,6 +15955,9 @@ def main():
                 _gate_detail = (
                     "publisher link-out; the site hosts no pages for it and no alt source had it"
                 )
+            elif cpse.reason in LOCKED_REASONS:
+                _gate_note = f"{_placeholder_kind(_placeholder_part(ch) or {})} — no alternative source could supply it"
+                _gate_detail = "the site lists it but cannot serve it; no alt source had it"
             elif cpse.reason == "decode_dropped_pages":
                 # NOT a gate, and not the host's fault. Naming the cause matters
                 # here more than anywhere else in this handler: the remedy is a
@@ -16161,7 +16233,11 @@ def main():
     )
 
     if current_book_content and not aborted_remaining:
-        if args.no_final_file:
+        if locked_tail and not current_book_chapters:
+            # Only skipped locked chapters: the content is at most the cover, so
+            # there is nothing to build and nothing to strand.
+            pass
+        elif args.no_final_file:
             print("\nSkipping final file build (--no-final-file).")
         elif args.format == "none":
             pass
@@ -16628,9 +16704,13 @@ def main():
     # so a broken site is obvious at a glance. For human readers only: the app
     # takes its phases from the `phase` and `done` events (aio_core/progress.py).
     print(f"\n--- Skipped Chapters ---")
+    if locked_tail:
+        print(f"  {'' if missed_entries else 'Up to date; '}locked at the end: "
+              f"{_label_ranges(t.chap for t in locked_tail)}")
     if not missed_entries:
-        total_attempted = len(chapters)
-        print(f"  None — all {total_attempted} chapter(s) downloaded successfully.")
+        total_attempted = len(chapters) - len(locked_tail)
+        if total_attempted:
+            print(f"  None — all {total_attempted} chapter(s) downloaded successfully.")
     else:
         # Sort by chapter number for readability. Chapters with non-numeric
         # labels go last in stable order.

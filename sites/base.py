@@ -667,11 +667,53 @@ def _coerce_pages(version: Dict) -> Optional[int]:
     return None
 
 
+@dataclass(frozen=True)
+class LockedKind:
+    """Why a listed chapter cannot be downloaded. `reason` is the failure reason the
+    downloader routes on, `summary` names the kind in counts and messages."""
+    reason: str
+    summary: str
+
+
+# A placeholder row's `_locked_kind` -> what it means. The one table for every kind:
+# aio-dl.py's reasons, messages and counts come from it, and the coverage grid's
+# labels mirror it (UI-source/src/lib/chapterCoverage.js LOCKED_LABELS).
+LOCKED_KINDS: Dict[str, LockedKind] = {
+    "paid": LockedKind("locked", "premium/locked"),
+    "external": LockedKind("external_link", "publisher-hosted"),
+    "removed": LockedKind("removed", "removed by the site"),
+    "scheduled": LockedKind("scheduled", "not out yet"),
+}
+LOCKED_REASONS = frozenset(k.reason for k in LOCKED_KINDS.values())
+
+
+def locked_kind(chapter: Dict) -> str:
+    """The LOCKED_KINDS key of a placeholder row ("paid" when it names none)."""
+    if chapter.get("_undownloadable") is True:
+        return "external"  # the legacy flag's only meaning
+    kind = chapter.get("_locked_kind")
+    return kind if kind in LOCKED_KINDS else "paid"
+
+
+def locked_refusal(chapter: Dict, host: str) -> "IncompleteChapterError":
+    """What a request for a placeholder's pages raises, before any request is made."""
+    return IncompleteChapterError(
+        pages_ok=0, pages_total=0, host=chapter.get("_external_host") or host,
+        reason=LOCKED_KINDS[locked_kind(chapter)].reason,
+    )
+
+
+def listed_now(chapters: Optional[List[Dict]]) -> List[Dict]:
+    """The rows that are out. A download and an update check drop scheduled rows:
+    nobody has them yet. Search shows them."""
+    return [c for c in (chapters or [])
+            if not (is_placeholder_chapter(c) and locked_kind(c) == "scheduled")]
+
+
 def is_placeholder_chapter(chapter: Any) -> bool:
     """True for a chapter row that is listed but can never be downloaded as
-    content: a `_locked` placeholder (tapas premium episodes; MangaDex
-    publisher link-outs, `_locked_kind="external"`) or a row a handler marked
-    `_undownloadable`.
+    content: a `_locked` placeholder (its `_locked_kind` is a LOCKED_KINDS key)
+    or a row a handler marked `_undownloadable`.
 
     Placeholders stay in chapter lists on purpose: the number is still known,
     so the version ranker can prefer a readable version of it and
@@ -1624,7 +1666,12 @@ class BaseSiteHandler:
         Routes on the ``_kind`` tag that list_volumes stamps. Untagged items
         are chapters, so every existing chapter path behaves exactly as
         before.
+
+        A placeholder (is_placeholder_chapter) is refused here, so no handler can
+        send a request for a chapter it listed as locked.
         """
+        if is_placeholder_chapter(item):
+            raise locked_refusal(item, urlparse(str(item.get("url") or "")).netloc or self.name)
         if item.get("_kind") == self._ITEM_KIND_VOLUME:
             return self.get_volume_images(item, scraper, make_request)
         return self.get_chapter_images(item, scraper, make_request)
@@ -2017,10 +2064,8 @@ class BaseSiteHandler:
                 bits.append(sig["mtl_verdict"] + " MTL")
             if sig["is_official"]:
                 bits.append("official")
-            if version.get("_locked_kind") == "external":
-                bits.append("publisher link")
-            elif is_placeholder_chapter(version):
-                bits.append("no pages")
+            if is_placeholder_chapter(version):
+                bits.append(LOCKED_KINDS[locked_kind(version)].summary)
             return f"'{name}'" + (f" [{', '.join(bits)}]" if bits else "")
 
         def _pick(candidates: List[Dict]) -> Tuple[Dict, Optional[str]]:

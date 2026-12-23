@@ -60,8 +60,10 @@ from urllib.parse import urlparse
 
 from novels.sources.registry import canonical, is_novel_link
 from sites import get_handler_by_name, get_handler_for_url, novel_sources
-from sites.base import NovelNotSupportedError, SearchHit, readable_chapters
-from sites.chapter_merger import _classify_main_chapters, align_chapter_lists
+from sites.base import (
+    NovelNotSupportedError, SearchHit, is_placeholder_chapter, locked_kind, readable_chapters,
+)
+from sites.chapter_merger import _classify_main_chapters, _extract_chapter_num, align_chapter_lists, group_chapters_for_download
 from sites.fetch_memo import FetchMemo
 from sites.http_session import create_http_session
 from sites.search_orchestrator import (
@@ -445,9 +447,10 @@ def _fetch_chapters_for_winner(
         # EXTERNAL CHAPTER card). An empty list after this means the site has
         # nothing readable — the primary switch reads that via readable_sites.
         # Cross-file: sites/base.py is_placeholder_chapter.
-        chapters = readable_chapters(chapters)
+        # What it lists but cannot serve goes beside the list, for the coverage map.
+        listed, chapters = chapters, readable_chapters(chapters)
         return {
-            "site": source.site, "url": source.url,
+            "site": source.site, "url": source.url, "locked": _locked_numbers(listed, bool(getattr(args, "collapse_splits", False))),
             "chapters": chapters, "scraper": scraper, "handler": handler, "context": ctx,
         }
 
@@ -490,6 +493,23 @@ def _fetch_chapters_for_winner(
             f"sources in {time.monotonic() - _fetch_started:.1f}s{slow_str}"
         )
     return [r for r in results if r is not None]
+
+
+def _locked_numbers(chapters: list, collapse_splits: bool = False) -> list:
+    """[{chapter_num, kind}] for every number a site lists only as a placeholder,
+    ascending, numbered as the chapter map numbers them (split parts collapsed or
+    not). `kind` is a LOCKED_KINDS key (sites/base.py)."""
+    def grouped(rows):
+        return [(_extract_chapter_num(g.label), g.parts)
+                for g in group_chapters_for_download(rows, collapse_splits=collapse_splits)]
+
+    readable = {num for num, _ in grouped(readable_chapters(chapters))}
+    kinds: dict = {}
+    for num, parts in grouped(chapters):
+        shut = next(filter(is_placeholder_chapter, parts), None)
+        if shut is not None and num is not None and num not in readable:
+            kinds.setdefault(num, locked_kind(shut))
+    return [{"chapter_num": n, "kind": k} for n, k in sorted(kinds.items())]
 
 
 def _readable_sites(source_records: list) -> list:
@@ -884,6 +904,12 @@ def run_search_mode(
                 ],
                 "total_chapters_aligned": len(alignment.chapter_map),
             }
+            # Kept out of "chapters": every count and gap there is about chapters that
+            # can be downloaded. Absent when no site has any. Reader:
+            # UI-source/src/lib/chapterCoverage.js coverageModel.
+            locked_by_site = {r["site"]: r["locked"] for r in source_records if r.get("locked")}
+            if locked_by_site:
+                winner_chapter_map["locked"] = locked_by_site
             # The alignment anchor (most chapters) becomes the download
             # primary below. The fetched records ride to aio-dl.py as they are
             # (live scraper/handler/context refs): main() builds the

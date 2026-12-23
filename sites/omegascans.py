@@ -151,9 +151,6 @@ class OmegaScansSiteHandler(BaseSiteHandler):
                     break
                     
                 for chap in page_chapters:
-                    if chap.get('price', 0) > 0:
-                        continue # Skip paid chapters
-                        
                     chapter_number = chap.get('chapter_name', '').replace('Chapter ', '').strip()
                     
                     chapters.append({
@@ -165,6 +162,9 @@ class OmegaScansSiteHandler(BaseSiteHandler):
                         'build_id': build_id,
                         'series_slug': series_slug
                     })
+                    if (chap.get('price') or 0) > 0:
+                        # Listed, not fetchable: grep LOCKED_KINDS in sites/base.py.
+                        chapters[-1].update(_locked=True, _locked_kind="paid")
                 
                 # Check if we reached the last page
                 meta = data.get('meta', {})

@@ -61,6 +61,7 @@ from .base import (
     IncompleteChapterError,
     SearchHit,
     SiteComicContext,
+    locked_refusal,
 )
 
 
@@ -325,10 +326,10 @@ class TapasSiteHandler(BaseSiteHandler):
 
             for ep in episodes:
                 reason = self._skip_reason(ep)
-                if reason == "locked":
-                    chap = self._episode_to_chapter(ep, locked=True)
+                if reason in ("locked", "scheduled"):
+                    chap = self._episode_to_chapter(ep, locked="paid" if reason == "locked" else reason)
                     if chap is not None:
-                        locked_count += 1
+                        locked_count += reason == "locked"
                         chapters.append(chap)
                     continue
                 if reason:
@@ -342,7 +343,7 @@ class TapasSiteHandler(BaseSiteHandler):
                 break
             page += 1
 
-        # Surface genuinely-dropped episodes (scheduled/novel/invalid — nothing
+        # Surface genuinely-dropped episodes (novel/invalid — nothing
         # can recover these).
         if skipped:
             summary = ", ".join(f"{v} {k}" for k, v in sorted(skipped.items()))
@@ -364,15 +365,16 @@ class TapasSiteHandler(BaseSiteHandler):
         """Classify an episode, or None to keep as a normal chapter. Split from
         the mapper so get_chapters can COUNT reasons for a user-facing summary.
 
-        - "scheduled": not yet published — genuinely dropped.
         - "novel":     `book` text episode — this handler is comic-only; dropped.
+        - "scheduled": not yet published. Kept as a placeholder that search shows
+                       and a download drops (listed_now in sites/base.py).
         - "locked":    not free AND not unlocked AND not free_access. Tapas's
                        WAIT_OR_MUST_PAY model marks these free=false/
                        must_pay=false, but logged-out they render a paywall with
                        zero .content__img (verified 2026-07-01 on ep 1477227),
                        so we can't fetch them without a login. NO LONGER a hard
                        skip: get_chapters emits these as bare placeholders
-                       (_episode_to_chapter(locked=True)) so --multi-source can
+                       (_episode_to_chapter(locked="paid")) so --multi-source can
                        fetch them from an alternative site. get_chapter_images
                        short-circuits them; aio-dl.py routes them to alt-rescue
                        or a clean skip (grep _PERMANENT_SKIP_REASONS).
@@ -383,10 +385,10 @@ class TapasSiteHandler(BaseSiteHandler):
             return "invalid"
         if ep_id <= 0:
             return "invalid"
-        if ep.get("scheduled"):
-            return "scheduled"
         if ep.get("book"):
             return "novel"
+        if ep.get("scheduled"):
+            return "scheduled"
         accessible = (
             bool(ep.get("free"))
             or bool(ep.get("unlocked"))
@@ -397,7 +399,7 @@ class TapasSiteHandler(BaseSiteHandler):
         return None
 
     @staticmethod
-    def _episode_to_chapter(ep: Dict, *, locked: bool = False) -> Optional[Dict]:
+    def _episode_to_chapter(ep: Dict, *, locked: str = "") -> Optional[Dict]:
         """Map one episodes-API entry to a chapter dict. Gating is done by
         _skip_reason (called first in get_chapters); this only maps.
         Chapter number is `scene` (the site's monotonic per-episode sequence,
@@ -405,8 +407,8 @@ class TapasSiteHandler(BaseSiteHandler):
         "Extra", "Side Story"), which would collide (linewebtoon.py documents
         the same pitfall).
 
-        locked=True builds a BARE placeholder for a premium/wait-to-unlock
-        episode: it deliberately OMITS the _bgm_url/_has_bgm/_bgm_title aux
+        locked=<LOCKED_KINDS key> builds a BARE placeholder for a premium /
+        wait-to-unlock or scheduled episode: it deliberately OMITS the _bgm_url/_has_bgm/_bgm_title aux
         hints so that (a) _chapter_carries_aux(ch) stays False and the
         multi-source alt-rescue is NOT vetoed (grep aux_veto in aio-dl.py —
         we can't fetch the tapas BGM logged-out anyway, so there's no real
@@ -440,7 +442,7 @@ class TapasSiteHandler(BaseSiteHandler):
         if locked:
             # Premium/wait-to-unlock: no pages and no fetchable BGM logged-out.
             # Keep it aux-free (see docstring) and flag it for the short-circuit.
-            chapter["_locked"] = True
+            chapter["_locked"], chapter["_locked_kind"] = True, locked
             return chapter
 
         # Accessible episode: attach aux hints consumed by get_chapter_images
@@ -471,19 +473,17 @@ class TapasSiteHandler(BaseSiteHandler):
     ) -> List[str]:
         if chapter.get("_locked"):
             # Premium/wait-to-unlock episode flagged at list time
-            # (_episode_to_chapter(locked=True)). Short-circuit BEFORE any
+            # (_episode_to_chapter(locked="paid")). Short-circuit BEFORE any
             # request: logged-out these render a paywall with zero
             # .content__img, so a fetch just wastes a round-trip and the
             # resulting reason would depend on brittle interstitial-text
             # sniffing. Raise a deterministic "locked" reason instead —
             # aio-dl.py's _process_chapter_strict tries the best-rated
-            # multi-source alternative on this, and if none delivers, routes it
-            # to a clean skip via _PERMANENT_SKIP_REASONS (never an abort).
+            # multi-source alternative on this, and if none delivers, skips it at
+            # the end of the list or stops the run (grep ChapterLockedTailError).
             # If Tapas --cookies/login support is ever added, gate this on
             # "no active session" so genuinely-unlocked episodes still attempt.
-            raise IncompleteChapterError(
-                pages_ok=0, pages_total=0, host="tapas.io", reason="locked",
-            )
+            raise locked_refusal(chapter, "tapas.io")
 
         chapter_url = chapter.get("url")
         if not chapter_url:

@@ -21,6 +21,7 @@ from .base import (
     IncompleteChapterError,
     SearchHit,
     SiteComicContext,
+    locked_refusal,
 )
 from ._publishers import lookup_publisher
 from ._image_io import IMAGE_ACCEPT_HEADERS
@@ -453,18 +454,6 @@ class MangaDexSiteHandler(BaseSiteHandler):
                 attr = chapter.get("attributes") or {}
                 relationships = chapter.get("relationships") or []
                 chapter_id = chapter.get("id")
-                # Post-2024 DMCA flag: chapters whose images were nuked but
-                # whose metadata is kept for chapter-discussion continuity
-                # carry `isUnavailable: true`. They will NEVER resolve to
-                # an /at-home/server response with images, so skip them
-                # outright — saves us the wasted API call + the resulting
-                # ChapterSkippedError + alt-source fallback churn. Mihon's
-                # MangaDexHelper uses this same flag to prefix unavailable
-                # chapters with "[Unavailable]"; we just drop them since
-                # the multi-source orchestrator's job is to find a working
-                # alternative anyway.
-                if attr.get("isUnavailable") is True:
-                    continue
                 # EVERY scanlation_group rel, not just the first: MangaDex
                 # models a joint release as multiple rels, and the old
                 # `break` silently dropped every co-group — which also made
@@ -531,7 +520,12 @@ class MangaDexSiteHandler(BaseSiteHandler):
                     "_pages": page_count if isinstance(page_count, int) else None,
                     "_external_url": external_url,
                 }
-                if _is_link_out(external_url, page_count):
+                if attr.get("isUnavailable") is True:
+                    # Taken down (post-2024 DMCA flag): the metadata stays for the
+                    # chapter's discussion, the images are gone for good. Kept as a
+                    # placeholder so another site can fill the number.
+                    row["_locked"], row["_locked_kind"] = True, "removed"
+                elif _is_link_out(external_url, page_count):
                     # Kept, never filtered: filtering would empty a series like
                     # One Piece (every English row is a link-out) and leave its
                     # numbers unfillable from other sites. See the block above
@@ -813,18 +807,13 @@ class MangaDexSiteHandler(BaseSiteHandler):
             .org/docs/04-chapter/retrieving-chapter/).
         """
         if chapter.get("_locked"):
-            # Publisher link-out flagged at list time (see _is_link_out).
+            # Publisher link-out or removed chapter, flagged at list time.
             # Short-circuit BEFORE any request: /at-home/server would serve no
             # pages or the one-page "EXTERNAL CHAPTER" card. The reason is a
             # permanent skip (aio-dl.py _PERMANENT_SKIP_REASONS), so the
-            # downloader fills the number from an alternative site or skips
-            # it, never retries; the search probe scores it as a failed sample.
-            raise IncompleteChapterError(
-                pages_ok=0,
-                pages_total=0,
-                host=chapter.get("_external_host") or "mangadex.org",
-                reason="external_link",
-            )
+            # downloader fills the number from an alternative site, skips it or
+            # stops (grep ChapterLockedTailError), never retries; the search probe scores it as a failed sample.
+            raise locked_refusal(chapter, "mangadex.org")
 
         chapter_id = chapter.get("url") or chapter.get("hid")
         if not chapter_id:

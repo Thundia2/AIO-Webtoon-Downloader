@@ -66,7 +66,7 @@ const FORMATS = [
 // Tapas serves premium / wait-to-unlock episodes we can't fetch logged-out.
 // The downloader now emits them as `_locked` placeholders so --multi-source
 // fills each from the highest-rated alternative site (grep _locked in
-// aio-dl.py + sites/tapas.py; _PERMANENT_SKIP_REASONS is the no-alt fallback).
+// aio-dl.py + sites/tapas.py; ChapterLockedTailError is what happens with no alt).
 // With multi-source OFF that whole feature is a SILENT no-op — the placeholders
 // are dropped before download — so the moment a tapas.io URL is pasted we
 // surface the situation and offer a one-click enable. Amber = "premium/gated";

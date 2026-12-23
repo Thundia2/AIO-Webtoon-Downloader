@@ -42,7 +42,7 @@ export default function CoverageSheet({ row, width, contained, busy, onClose, on
   const model = useMemo(() => (map ? coverageModel(map) : null), [map]);
   // Drawn like the Search tab: only sites with a chapter in the aligned list
   // (an empty list, or a low match with no overlap, has nothing to draw).
-  const drawn = useMemo(() => (model ? model.sites.filter((s) => s.ch > 0) : []), [model]);
+  const drawn = useMemo(() => (model ? model.sites.filter((s) => s.ch > 0 || s.locked.size > 0) : []), [model]);
   // A re-search that lands without a map has nothing to show: the sheet hides
   // at once and tells the parent, so a later map can't reopen it unasked. (A
   // row that disappears leaves the parent's state alone: the DEV gallery

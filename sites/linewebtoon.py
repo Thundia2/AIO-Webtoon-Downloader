@@ -502,7 +502,8 @@ class LineWebtoonSiteHandler(BaseSiteHandler):
         we preserve it (aio-dl.py:4476 sorts by float(chap) anyway).
 
         Filtering:
-          - exposureDateMillis <= 0  → unpublished/draft canvas episode; skip.
+          - exposureDateMillis <= 0  → unpublished/draft canvas episode; kept as a
+            `scheduled` placeholder (search shows it, a download drops it).
           - episodeNo <= 0           → defensive, never seen in practice.
           - viewerLink missing       → defensive; skip.
 
@@ -543,8 +544,7 @@ class LineWebtoonSiteHandler(BaseSiteHandler):
                 exp_ms = int(ep.get("exposureDateMillis") or 0)
             except (TypeError, ValueError):
                 exp_ms = 0
-            if exp_ms <= 0:
-                continue
+            scheduled = exp_ms <= 0
             try:
                 episode_no = int(ep.get("episodeNo") or 0)
             except (TypeError, ValueError):
@@ -552,12 +552,12 @@ class LineWebtoonSiteHandler(BaseSiteHandler):
             if episode_no <= 0:
                 continue
             viewer_link = (ep.get("viewerLink") or "").strip()
-            if not viewer_link:
+            if not viewer_link and not scheduled:
                 continue
             # Resolve relative or m.-absolute viewerLinks to www. desktop.
             viewer_url = self._normalize_url(
                 urljoin(_DESKTOP_BASE + "/", viewer_link)
-            )
+            ) if viewer_link else None
             episode_title = (ep.get("episodeTitle") or "").strip() or f"Episode {episode_no}"
             thumb = (ep.get("thumbnail") or "").strip() or None
             if thumb and thumb.startswith("/"):
@@ -607,6 +607,8 @@ class LineWebtoonSiteHandler(BaseSiteHandler):
                     "has_bgm": bool(ep.get("hasBgm")),
                 }
             )
+            if scheduled:
+                chapters[-1].update(_locked=True, _locked_kind="scheduled", uploaded=0, has_bgm=False)
         return chapters
 
     # ------------------------------------------------------------- chapter images

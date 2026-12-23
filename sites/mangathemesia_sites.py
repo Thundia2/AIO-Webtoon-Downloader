@@ -47,13 +47,6 @@ MANGATHEMESIA_SITES = [
         "domains": ("silentquill.net", "www.silentquill.net"),
     },
     {
-        "name": "elftoon",
-        "display_name": "ElfToon",
-        "base_url": "https://elftoon.com",
-        "domains": ("elftoon.com", "www.elftoon.com"),
-        "chapter_filter": "li:not(:has(.gem-price-icon))",  # Skip paid chapters
-    },
-    {
         "name": "evascans",
         "display_name": "EvaScans",
         "base_url": "https://evascans.org",

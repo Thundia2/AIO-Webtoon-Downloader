@@ -359,7 +359,7 @@ def test_link_out_rows_become_external_placeholders(capsys):
     ]
     by_id = {c["hid"]: c for c in _list_chapters(rows)}
 
-    assert "gone" not in by_id  # isUnavailable rows stay dropped
+    assert by_id["gone"]["_locked"] is True and by_id["gone"]["_locked_kind"] == "removed"
     assert not by_id["hosted"].get("_locked")
     assert not by_id["extreal"].get("_locked")  # real pages: a normal chapter
     for cid, host in (
@@ -373,7 +373,7 @@ def test_link_out_rows_become_external_placeholders(capsys):
         assert row["_external_host"] == host
         assert row["_external_url"]
     err = capsys.readouterr().err
-    assert "3 of 5 chapter rows are publisher links" in err
+    assert "3 of 6 chapter rows are publisher links" in err
 
 
 def test_no_link_outs_prints_nothing(capsys):
@@ -395,6 +395,10 @@ def test_get_chapter_images_refuses_link_out_before_any_request():
         handler.get_chapter_images(chapter, scraper, make_request)
     assert exc.value.reason == "external_link"
     assert exc.value.host == "global.manga-up.com"
+    chapter = {"hid": "gone", "url": "gone", "chap": "5", "_locked": True, "_locked_kind": "removed"}
+    with pytest.raises(IncompleteChapterError) as exc:
+        handler.get_chapter_images(chapter, scraper, make_request)
+    assert (exc.value.reason, exc.value.host) == ("removed", "mangadex.org")
     assert scraper.get.call_count == 0 and make_request.call_count == 0
 
 

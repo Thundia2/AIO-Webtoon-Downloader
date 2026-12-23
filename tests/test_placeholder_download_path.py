@@ -28,7 +28,7 @@ import sys
 
 import pytest
 
-from sites.base import BaseSiteHandler, SiteComicContext
+from sites.base import LOCKED_REASONS, BaseSiteHandler, SiteComicContext
 from tests.test_cli_flag_parsing import _load_aio_dl_module
 
 
@@ -57,9 +57,13 @@ def _tapas_locked(chap):
 # Permanent skip + replay
 # --------------------------------------------------------------------------
 
-def test_external_link_is_a_permanent_skip(aio):
-    assert "external_link" in aio._PERMANENT_SKIP_REASONS
-    assert "locked" in aio._PERMANENT_SKIP_REASONS
+def test_every_locked_kind_is_a_permanent_skip(aio):
+    assert {"locked", "external_link", "removed", "scheduled"} == LOCKED_REASONS <= aio._PERMANENT_SKIP_REASONS
+
+
+def test_chapter_labels_as_ranges(aio):
+    assert aio._label_ranges(["101", "102", 103.0, "103.5", "105", "106"]) == "101-103, 103.5, 105-106"
+    assert aio._label_ranges(["7"]) == "7" and aio._label_ranges([]) == ""
 
 
 def test_missed_replay_skips_permanent_reasons(aio):
