@@ -538,6 +538,7 @@ class AtsumaruSiteHandler(BaseSiteHandler):
                     cover=cover,
                     alt_titles=alt_titles,
                     year=year,
+                    authors=[a for a in doc.get("authors") or [] if isinstance(a, str)],
                     chapter_count_hint=chapter_count,
                     raw_score=max(0.05, 1.0 - (idx / max(1, len(hits_raw)))),
                 )

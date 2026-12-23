@@ -331,6 +331,10 @@ class MangaPillSiteHandler(BaseSiteHandler):
                         cover = src if src.startswith("http") else urljoin(self._BASE_URL, src)
                         break
 
+            # The badges under the title: kind, year, status.
+            badges = (d.get_text(strip=True) for row in a.find_next_siblings("div") for d in row.select("div"))
+            year = next((int(t) for t in badges if re.fullmatch(r"(?:19|20)\d\d", t)), None)
+
             raw_score = max(0.05, 1.0 - (idx / max(1, len(anchors))))
             hits.append(
                 SearchHit(
@@ -339,7 +343,7 @@ class MangaPillSiteHandler(BaseSiteHandler):
                     url=abs_url,
                     cover=cover,
                     alt_titles=alt_titles,
-                    year=None,
+                    year=year,
                     language=None,
                     chapter_count_hint=None,
                     raw_score=raw_score,

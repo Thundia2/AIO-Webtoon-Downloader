@@ -397,6 +397,12 @@ def global_args(s: Any) -> dict:
     # Disabled sites drop out as multi-source alternatives too (--disable-sites).
     if isinstance(g("disabledSites"), list) and g("disabledSites"):
         out["disabledSites"] = g("disabledSites")
+    # For the search of a multi-source download (argv.py leaves it out of others).
+    # Twin for searches: aio_core/search.py names_options.
+    if g("namesLookup") is True:
+        hours = g("namesMaxAgeHours")
+        ok = isinstance(hours, (int, float)) and not isinstance(hours, bool) and hours >= 0
+        out.update(namesLookup=True, namesMaxAgeHours=hours if ok else 24)
     return out
 
 

@@ -18,6 +18,7 @@ from novels.sources import Check, SourceError
 from sites import cf_pass, cf_state, check_feed
 from tests.test_novel_names import KING, OTHER, STORY, Asked, Names, found, prose
 from tests.test_novel_search import hit
+from works import resolve
 from works.model import NOVEL, Resolution, Work
 
 MANY = Work("db", "1", NOVEL, ("The Moth King",), tuple(f"Name {n}" for n in range(9)))
@@ -254,11 +255,11 @@ def test_a_site_passes_its_check_during_a_search_with_a_look_up(tmp_path, monkey
     monkeypatch.setattr(cf_pass, "obtain", lambda url, **kw: types.SimpleNamespace(fresh=True, host="b.test") if passed else None)
     monkeypatch.setattr(cf_pass, "last_failure", lambda url: "no")
     monkeypatch.setattr(cf_pass, "needs_person", lambda url: True)
-    real = cli._look_up
-    monkeypatch.setattr(cli, "_look_up", lambda *x: looks.append(1) or real(*x))
+    real = resolve.Resolver.ask
+    monkeypatch.setattr(resolve.Resolver, "ask", lambda *x: looks.append(1) or real(*x))
     feed = check_feed.CheckFeed(person=True)
     args = types.SimpleNamespace(disable_sites=None, blog_search=False, names_lookup=True, names_max_age_hours=24.0)
-    novels = cli._NovelSearch("moth king", args, lambda h: sessions.append(h.name), None, 5, feed)
+    novels = cli._NovelSearch("moth king", args, lambda h: sessions.append(h.name), None, 5, feed, cli._names_of(args))
 
     def until(what):
         end = time.monotonic() + 10
@@ -284,7 +285,7 @@ def test_a_site_passes_its_check_during_a_search_with_a_look_up(tmp_path, monkey
 def test_the_button_stays_while_the_feed_listens(monkeypatch):
     """The comic side can get an ordinary answer from the host meanwhile."""
     handler = types.SimpleNamespace(name="a", domains=("a.test",), OWN_BROWSER=False)
-    n = cli._NovelSearch("x", None, None, None, 5, None)
+    n = cli._NovelSearch("x", None, None, None, 5, None, None)
     n._handlers = {"a": handler}
     n._search = types.SimpleNamespace(errors=lambda: [{"site": "a", "kind": "check"}])
     monkeypatch.setattr(cf_pass, "person_may_pass", lambda url: True)
@@ -297,7 +298,7 @@ def test_the_button_stays_while_the_feed_listens(monkeypatch):
 
 @pytest.mark.parametrize("answered, kinds", [(True, []), (False, ["blocked"])])
 def test_a_block_behind_a_check_at_another_name_is_no_news(monkeypatch, answered, kinds):
-    n = cli._NovelSearch("x", None, None, None, 5, None)
+    n = cli._NovelSearch("x", None, None, None, 5, None, None)
     n._handlers = {"a": types.SimpleNamespace(name="a", domains=("a.test",))}
     n._search = types.SimpleNamespace(errors=lambda: [{"site": "a", "kind": "check", **({"answered": True} if answered else {})}])
     monkeypatch.setattr(cf_state, "unread", lambda h: types.SimpleNamespace(kind=cf_state.REFUSED))

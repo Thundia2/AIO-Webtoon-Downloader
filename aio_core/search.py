@@ -109,8 +109,9 @@ def _blogs(stored: dict) -> dict:
     return {"blogSearch": False} if stored.get("blogSearch") is False else {}
 
 
-def _names(stored: dict) -> dict:
-    """settings.namesLookup / namesMaxAgeHours: other names from a title database, off unless switched on."""
+def names_options(stored: dict) -> dict:
+    """settings.namesLookup / namesMaxAgeHours: other names from a title database, off unless switched on.
+    Twin for downloads: aio_core/recipe.py global_args."""
     if stored.get("namesLookup") is not True:
         return {}
     hours = stored.get("namesMaxAgeHours")
@@ -118,19 +119,23 @@ def _names(stored: dict) -> dict:
     return {"namesLookup": True, "namesMaxAgeHours": hours if ok else 24}
 
 
-def _write_not_this_series(stored: dict) -> dict:
-    """settings.notThisSeries (what the user took out of its row, components/novels/NovelResults.jsx) as a
-    file for the engine: it can be too long for a command line. Always the same file, rewritten per search."""
+def write_not_this_series(stored: dict) -> dict:
+    """settings.notThisSeries (what the user took out of its row, UI-source/src/lib/takenOut.js) as a file
+    for the engine: it can be too long for a command line. Always the same file, rewritten per search and per
+    download with --multi-source (aio_core/downloads.py), which must not fall back to it. A resumed run
+    reads the path it began with, so the file is emptied too."""
     entries = stored.get("notThisSeries")
-    if not isinstance(entries, list) or not entries:
-        return {}
     path = os.path.join(names_store.cache_root(), "not_this_series.json")
+    if not isinstance(entries, list) or not entries:
+        if not os.path.exists(path):
+            return {}
+        entries = []
     try:
         names_store.write(path, entries)
     except (OSError, ValueError) as e:
         print(f"[search] could not write {path}: {e}", file=sys.stderr, flush=True)
         return {}
-    return {"notThisSeries": path}
+    return {"notThisSeries": path} if entries else {}
 
 
 def tab_options(stored: dict, opts: Any) -> dict:
@@ -138,7 +143,7 @@ def tab_options(stored: dict, opts: Any) -> dict:
     settings every search honours, then the tab's own opts, which win. Was
     useSearch.js runSearch's finalOpts. The tab's "Disable & re-search" passes
     its own disabledSites, so a settings save racing the search cannot drop it."""
-    return {"collapseSplits": stored.get("collapseSplits") is True, **_blogs(stored), **_names(stored), **_disabled(stored), **jsval.spread(opts)}
+    return {"collapseSplits": stored.get("collapseSplits") is True, **_blogs(stored), **names_options(stored), **_disabled(stored), **jsval.spread(opts)}
 
 
 def tab_argv_options(stored: dict, shown: dict) -> dict:
@@ -186,10 +191,10 @@ def build_search_args(query: str, opts: dict) -> list:
         args += ["--search-kind", g("searchKind")]
         if g("blogSearch") is False:
             args.append("--no-blog-search")
-        if g("namesLookup") is True:
-            args += ["--names-lookup", "--names-max-age-hours", jsval.string(g("namesMaxAgeHours"))]
-        if isinstance(g("notThisSeries"), str):
-            args += ["--not-this-series", g("notThisSeries")]
+    if g("namesLookup") is True:
+        args += ["--names-lookup", "--names-max-age-hours", jsval.string(g("namesMaxAgeHours"))]
+    if isinstance(g("notThisSeries"), str):
+        args += ["--not-this-series", g("notThisSeries")]
     if jsval.truthy(g("seededOnly")):
         args.append("--seeded-only")
     if jsval.truthy(g("multiSource")):
@@ -420,7 +425,7 @@ class Search:
         op = Op(op_id=self.engine.new_id("search"), lane="search-tab", kind="search", owner=TAB_OWNER,
                 # The flag here, not in build_search_args: Device Sync's searches share that and
                 # want one complete answer.
-                argv=[*build_search_args(query, {**tab_argv_options(stored, shown), **_write_not_this_series(stored)}),
+                argv=[*build_search_args(query, {**tab_argv_options(stored, shown), **write_not_this_series(stored)}),
                       "--search-stream"], stream=True)
         op.on_record = lambda record: self.post(lambda: self._record(search_id, record))
         op.on_lines = lambda lines: self.post(lambda: self._lines(search_id, lines))

@@ -263,7 +263,7 @@ class Search:
         return Join(found, name_key) if found and found.selected else None
 
     def _taken_out(self, join: Optional[Join]) -> set:
-        works = ["", *(_id(w) for w in join.found.works)] if join else [""]
+        works = ["", *(w.ref for w in join.found.works)] if join else [""]
         return {x for work in works for x in self._removed(work)} if self._removed else set()
 
     def _ask(self, a: _Asked, turn: _Turn) -> None:
@@ -319,10 +319,6 @@ def search(query: str, sources: List[Tuple[Source, Net]], timeout: float, names:
     """A search of one round: (hits in display order, errors of the sites without an answer)."""
     s = Search(query, sources, timeout, names, removed)
     return s.round(), s.errors()
-
-
-def _id(work: Any) -> str:
-    return f"{work.source}:{work.id}"
 
 
 # -- the order ---------------------------------------------------------------------------
@@ -421,28 +417,17 @@ def _arrange(query: str, found: List[Tuple[Source, List[Hit]]], join: Optional[J
 
 
 def _series_rows(hits: List[Hit], places: Dict[int, Place], join: Join) -> Dict[int, tuple]:
-    """id(hit) -> the key of its row; fills in what the look-up says of each. What belongs to no
-    series is in a row by its own title, and in the series' row when a hit of the one series has
-    that title too."""
-    titled: Dict[str, set] = {}
+    """id(hit) -> the key of its row (Join.rows), but for what the user took out; fills in what the
+    look-up says of each."""
+    mine = [h for h in hits if not h.removed]
     for h in hits:
         h.lane = m if (m := _version(h)[1]) in ("ln", "wn") else ""
-        p = places.get(id(h), Place())
-        h.unclear = p.unclear
-        if p.work is not None:
-            titled.setdefault(name_key(h.title), set()).add(p.work)
-    out: Dict[int, tuple] = {}
-    for h in hits:
-        p, own = places.get(id(h), Place()), name_key(h.title)
-        work = p.work
-        if work is None and not (p.unclear or h.fan or h.removed) and len(titled.get(own, ())) == 1:
-            (work,) = titled[own]
-        if work is not None:
-            h.work, out[id(h)] = _id(join.found.works[work]), ("series", work)
-        elif p.unclear:
-            out[id(h)] = ("unclear", h.site, h.url)
-        else:
-            out[id(h)] = ("title", own or h.url, h.fan or own.endswith("(fan)"))
+    for h in mine:
+        h.unclear = places[id(h)].unclear
+    out = {id(h): key for h, key in zip(mine, join.rows([_item(h) for h in mine], [places[id(h)] for h in mine]))}
+    for h in mine:
+        if out[id(h)][0] == "series":
+            h.work = join.found.works[out[id(h)][1]].ref
     return out
 
 

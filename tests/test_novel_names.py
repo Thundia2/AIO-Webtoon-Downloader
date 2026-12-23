@@ -423,7 +423,7 @@ def test_the_app_s_options(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "cache_root", lambda: str(tmp_path))
 
     def argv(stored, kind="novels"):
-        return core.build_search_args("x", {**core.tab_argv_options(stored, core.tab_options(stored, {"searchKind": kind})), **core._write_not_this_series(stored)})
+        return core.build_search_args("x", {**core.tab_argv_options(stored, core.tab_options(stored, {"searchKind": kind})), **core.write_not_this_series(stored)})
     plain = argv({})
     assert plain == argv({"namesLookup": False, "namesMaxAgeHours": 5, "notThisSeries": []}) and not any("names" in str(x) for x in plain)
     assert argv({"namesLookup": True})[-3:] == ["--names-lookup", "--names-max-age-hours", "24"]
@@ -431,13 +431,13 @@ def test_the_app_s_options(tmp_path, monkeypatch):
     entries = [{"kind": "novel", "site": ["x"], "url": {}, "query": "moth king"}, "x", {"kind": "novel", "site": "a", "url": "u", "query": "The Möth King", "work": "db:1"}, {"kind": "comic", "site": "b", "url": "v", "query": "moth king"}]
     args = argv({"notThisSeries": entries})
     path = args[args.index("--not-this-series") + 1]
-    assert not any("not-this" in str(x) or "names" in str(x) for x in argv({"namesLookup": True, "notThisSeries": entries}, "comics"))
+    assert {"--not-this-series", "--names-lookup"} <= set(argv({"namesLookup": True, "notThisSeries": entries}, "comics"))
 
     import aio_search_cli as cli
-    removed = cli._not_this_series("the MÖTH king (WN)", types.SimpleNamespace(not_this_series=path))
+    removed = cli._not_this_series("the MÖTH king (WN)", types.SimpleNamespace(not_this_series=path), "novel")
     assert removed("") == {("a", "u")} and removed("db:1") == {("a", "u")} and removed("db:2") == set()
-    assert cli._not_this_series("other", types.SimpleNamespace(not_this_series=path))("") == set()
-    assert cli._not_this_series("x", types.SimpleNamespace(not_this_series=str(tmp_path / "none")))("") == set()
+    assert cli._not_this_series("other", types.SimpleNamespace(not_this_series=path), "novel")("") == set()
+    assert cli._not_this_series("x", types.SimpleNamespace(not_this_series=str(tmp_path / "none")), "novel")("") == set()
 
 
 def test_the_whole_way(tmp_path, monkeypatch):
@@ -451,7 +451,7 @@ def test_the_whole_way(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "novel_sources", lambda: [(types.SimpleNamespace(name="a"), a)])
 
     def search(query):
-        n = cli._NovelSearch(query, args, lambda h: None, None, 5, None)
+        n = cli._NovelSearch(query, args, lambda h: None, None, 5, None, cli._names_of(args))
         n.run()
         return n.payload()
     args = types.SimpleNamespace(disable_sites=None, blog_search=False, names_lookup=True, names_max_age_hours=24.0)

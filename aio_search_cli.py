@@ -70,6 +70,7 @@ from sites import cf_pass as _cf_pass
 from sites import cf_state, check_feed
 from sites.http_session import create_http_session
 from sites.search_orchestrator import (
+    same_page,
     release_own_browsers,
     CHAPTER_PROBE_MIN_SEED,
     DEFAULT_MIN_MATCH,
@@ -259,6 +260,17 @@ def _primary_alt_names(context: Any) -> List[str]:
     if not isinstance(raw, (list, tuple)):
         return []
     return [str(a) for a in raw if isinstance(a, str) and a.strip()]
+
+
+def _primary_hit(url: str, handler: Any, title: str, context: Any) -> SearchHit:
+    """The series being downloaded as a search hit, with what tells two series of one name apart."""
+    comic = getattr(context, "comic", None)
+    comic = comic if isinstance(comic, dict) else {}
+    people = comic.get("authors") or []
+    people = [people] if isinstance(people, str) else people if isinstance(people, (list, tuple)) else []
+    year = comic.get("year")
+    return SearchHit(site=getattr(handler, "name", ""), title=title, url=url, alt_titles=_primary_alt_names(context),
+                     authors=[p for p in people if isinstance(p, str)], year=year if type(year) is int else None)
 
 
 def _search_make_request_factory(timeout: float, attempts: int = 2):
@@ -727,7 +739,7 @@ def _catalog_from_records(source_records: list, primary_site: str) -> list:
 
 
 def build_alternatives_from_records(
-    source_records: list, alt_sources: list, primary_handler, primary_chapters, args,
+    source_records: list, alt_sources: list, primary_handler, primary_chapters, args, work: str = "",
 ) -> dict:
     """The discovery result every multi-source entry point returns, built from
     alt chapter lists already in hand: the per-number alternatives dict
@@ -786,9 +798,13 @@ def build_alternatives_from_records(
         "resolved_sources": [
             {"site": s.site, "url": s.url,
              "title": getattr(s, "title", "") or "",
-             "cover": getattr(s, "cover", None)}
+             "cover": getattr(s, "cover", None),
+             **({"admitted": "database"} if getattr(s, "by_name", False) else {})}
             for s in alt_sources if s.site != primary_site
         ],
+        # The series of the title database these belong to (Work.ref) or "": kept in the
+        # resume cache, for what the user takes out of it later (_not_this_series).
+        "work": work,
         # Sites whose fetched list had readable chapters, in fetch order. The
         # primary switch in aio-dl.py reads it (grep _pick_primary_switch).
         "readable_sites": _readable_sites(records),
@@ -806,7 +822,7 @@ def alternatives_from_search_state(state: dict, primary_handler, primary_chapter
     alignment anchor; its site is dropped from the alternatives."""
     return build_alternatives_from_records(
         state.get("source_records") or [], state.get("sources") or [],
-        primary_handler, primary_chapters, args,
+        primary_handler, primary_chapters, args, work=state.get("work") or "",
     )
 
 
@@ -817,8 +833,9 @@ class _NovelSearch:
     behind a check is offered to (run_search_mode _update asks it again)."""
 
     def __init__(self, query: str, args: Any, factory: Callable, request: Callable, timeout: float,
-                 feed: Optional[check_feed.CheckFeed]) -> None:
-        self.query, self.args, self.timeout, self.feed = query, args, timeout, feed
+                 feed: Optional[check_feed.CheckFeed], names: Any) -> None:
+        """names: _names_of(args)."""
+        self.query, self.args, self.timeout, self.feed, self.names = query, args, timeout, feed, names
         self._factory, self._request = factory, request
         self._handlers: dict = {}  # novel site -> its handler
         self._checked: dict = {}   # novel site -> (the pages it last showed a check on, when: ms)
@@ -837,7 +854,7 @@ class _NovelSearch:
     def run(self) -> None:
         from novels.search import Search
 
-        names = _look_up(self.query, self.args)  # first, so that it runs while the sites are prepared
+        names = self.names.ask(self.query, "novel") if self.names else None  # first, so that it runs while the sites are prepared
         off, sources = parse_disable_sites(self.args), []
         for handler, source in novel_sources():
             if handler.name.lower() not in off:
@@ -845,9 +862,9 @@ class _NovelSearch:
                 source.live = max(0.0, min(8.0, self.timeout - 2.0)) if getattr(self.args, "blog_search", True) else 0.0
                 self._handlers[source.site] = handler
                 sources.append((source, self._net(handler)))
-        self._search = Search(self.query, sources, self.timeout, names, _not_this_series(self.query, self.args), self._on_check)
+        self._search = Search(self.query, sources, self.timeout, names, _not_this_series(self.query, self.args, "novel"), self._on_check)
         self._hits = self._search.round()
-        self._names = _names_payload(names.result()) if names else {}
+        self._names = _names_payload(names.result(), "names") if names else {}
 
     def _on_check(self, source: Any) -> None:
         # Now, not when all have answered: the comic search may pass the same
@@ -904,22 +921,24 @@ class _NovelSearch:
         self.feed.finish("novel", still_checked=[handler.name for site, handler in passed.items() if self._search.refused(site)])
 
 
-def _look_up(query: str, args: Any) -> Any:
-    """The title look-up of --names-lookup, under way (works/resolve.py Ask), or None."""
+def _names_of(args: Any) -> Any:
+    """The title look-up of --names-lookup (works/resolve.py Resolver, `ask(query, "comic" | "novel")`), or
+    None. One for a whole search: both kinds are in one answer of the database."""
     if not getattr(args, "names_lookup", False):
         return None
     from novels.titles import name_key
-    from sites.search_orchestrator import _title_merge_key
+    from sites.search_join import comic_key
     from works.model import COMIC, NOVEL
     from works.resolve import Resolver
 
     hours = getattr(args, "names_max_age_hours", None)
-    return Resolver({COMIC: _title_merge_key, NOVEL: name_key}, max_age_h=24.0 if hours is None else max(0.0, hours)).ask(query, NOVEL)
+    return Resolver({COMIC: comic_key, NOVEL: name_key}, max_age_h=24.0 if hours is None else max(0.0, hours))
 
 
-def _names_payload(found: Any) -> dict:
-    """`names` in the JSON, only when a database knew the series: what the app shows of it, with the
-    credit that MangaBaka's licence asks for (NovelResults.jsx). Says the rest on stderr."""
+def _names_payload(found: Any, key: str) -> dict:
+    """`names` (of the novels) or `comic_names` in the JSON, only when a database knew the series: what
+    the app shows of it, with the credit that MangaBaka's licence asks for (NamesCredit.jsx). Says the
+    rest on stderr."""
     if not found.selected:
         for n in found.notes:
             if n["status"] in ("late", "limited", "failed"):
@@ -927,28 +946,47 @@ def _names_payload(found: Any) -> dict:
         return {}
 
     def about(w: Any) -> dict:
-        return {"id": f"{w.source}:{w.id}", "title": w.names[0] if w.names else "", "year": w.year, "url": w.url}
-    return {"names": {"works": [about(w) for w in found.works], "via": about(found.via) if found.via else None,
-                      "sources": sorted({w.source for w in found.works})}}
+        return {"id": w.ref, "title": w.names[0] if w.names else "", "year": w.year, "url": w.url}
+    return {key: {"works": [about(w) for w in found.works], "via": about(found.via) if found.via else None,
+                  "sources": sorted({w.source for w in found.works})}}
 
 
-def _not_this_series(query: str, args: Any) -> Callable[[str], set]:
-    """novels/search.py Search's `removed`. An entry counts for its series of the database and for
+def _not_this_series(query: str, args: Any, kind: str) -> Callable[[str], set]:
+    """`removed` of novels/search.py Search and of search_all. An entry counts for its series of the database and for
     the query it was made under, so that it holds when a look-up fails or is switched off."""
-    from novels.titles import name_key
+    if kind == "novel":
+        from novels.titles import name_key as key_of
+    else:
+        from sites.search_join import comic_key as key_of
 
     entries: list = []
     path = getattr(args, "not_this_series", None)
     if path:
         try:
             with open(path, "r", encoding="utf-8") as f:
-                entries = [e for e in json.load(f) if isinstance(e, dict) and e.get("kind") == "novel"
+                entries = [e for e in json.load(f) if isinstance(e, dict) and e.get("kind") == kind
                            and isinstance(e.get("site"), str) and isinstance(e.get("url"), str)]
         except (OSError, ValueError, TypeError) as e:
             print(f"[!] The list of results that are not of their series could not be read: {e}", file=sys.stderr)
-    key = name_key(query)
+    key = key_of(query)
     return lambda work: {(e["site"], e["url"]) for e in entries
-                         if (e.get("work") == work if work else name_key(str(e.get("query") or "")) == key)}
+                         if (e.get("work") == work if work else bool(key) and key_of(str(e.get("query") or "")) == key)}
+
+
+def _shown(candidates: list) -> list:
+    """The rows a download may be taken from: not what the user took out of its series."""
+    return [c for c in candidates if not c.removed]
+
+
+def _primary_of(anchor: Optional[str], diagnostics: dict, sources: list) -> Optional[str]:
+    """The site that a --multi-source --auto-pick run downloads from: the anchor (the most chapters),
+    unless only a name of the title database brought that one in while the query itself found
+    another that has chapters."""
+    by_name = {s.site for s in sources if s.by_name}
+    found = [s.site for s in sources if not s.by_name and (diagnostics.get(s.site) or {}).get("unique_main_chapters")]
+    if anchor not in by_name or not found:
+        return anchor
+    return max(found, key=lambda site: diagnostics[site]["unique_main_chapters"])  # the first of equals: the better source
 
 
 def _with_page(entry: dict, handler: Any) -> dict:
@@ -1148,10 +1186,11 @@ def run_search_mode(
     feed = check_feed.for_search(_status, hold=answers_json, person=stream)
 
     kind = getattr(args, "search_kind", None) or "comics"
+    names = _names_of(args)
     novels = None
     novel_thread = None
     if kind == "novels" or (kind == "both" and not auto_pick):  # --auto-pick takes a comic, and would not wait for them
-        novels = _NovelSearch(query, args, factory, search_mr, timeout, feed)
+        novels = _NovelSearch(query, args, factory, search_mr, timeout, feed, names)
         novel_thread = threading.Thread(target=novels.run, daemon=True)
         novel_thread.start()
     if kind == "novels":
@@ -1170,6 +1209,7 @@ def run_search_mode(
     # slow/down verdicts + phase timings; surfaced in the JSON payload below so
     # the UI can recommend disabling chronically slow/down sites.
     diag: dict = {}
+    comic_names = names.ask(query, "comic") if names else None
     candidates = search_all(
         query,
         factory,
@@ -1202,7 +1242,11 @@ def run_search_mode(
         exclude_sites=parse_disable_sites(args),
         diagnostics=diag,
         check_feed=feed,
+        names=comic_names,
+        removed=_not_this_series(query, args, "comic"),
     )
+    # The same in every payload, as search_all's own rows are: an answer comes in time or not at all.
+    names_payload = _names_payload(comic_names.result(), "comic_names") if comic_names else {}
 
     multi_source = bool(getattr(args, "multi_source", False))
 
@@ -1216,6 +1260,7 @@ def run_search_mode(
     def _map_winner(candidates: list) -> None:
         """Make the map for candidates[0], unless it is of the same sources. An
         update can bring the winner a source or put another series first."""
+        candidates = _shown(candidates)
         if not (multi_source and candidates):
             return
         winner = candidates[0]
@@ -1268,15 +1313,16 @@ def run_search_mode(
             # Alternatives keyed here would be keyed on the anchor's list as
             # the search saw it, not on the list the download walks.
             map_state["ms"] = {
-                "anchor_site": next(
+                "anchor_site": _primary_of(next(
                     (s for s, d in alignment.merge_diagnostics.items()
                      if d.get("role") == "anchor"),
                     None,
-                ),
+                ), alignment.merge_diagnostics, winner.sources),
                 "source_records": source_records,
                 # Ranked as the search ranked them (top source first); the
                 # resume cache and the primary switch keep this order.
                 "sources": list(winner.sources),
+                "work": winner.work,
             }
 
     _map_winner(candidates)
@@ -1288,6 +1334,7 @@ def run_search_mode(
             "query": query,
             "language": language,
             "candidates": [c.to_json() for c in candidates],
+            **names_payload,
         }
         # Per-site slow/down verdicts (2026-07-13) — absent when every site was
         # healthy, so the UI shows no callout. eligible_count lets the UI's
@@ -1331,12 +1378,16 @@ def run_search_mode(
     # --auto-pick path
     if feed is not None:
         feed.close()
+    candidates = _shown(candidates)
     if not candidates:
         sys.exit(f"No candidates found for '{query}'.")
     winner = candidates[0]
     if not winner.sources:
         sys.exit(f"Top candidate '{winner.canonical_title}' has no sources.")
+    # What only another name brought in is the last choice, as in _primary_of.
     top = winner.sources[0]
+    if top.by_name:
+        top = next((s for s in winner.sources if not s.by_name and s.basis != "unreachable" and s.actual_chapter_count != 0), top)
 
     # Multi-source informational output for --auto-pick path.
     if winner_chapter_map is not None:
@@ -1490,20 +1541,6 @@ def _filter_and_rank_alt_sources(
     return eligible
 
 
-def _normalize_url_for_compare(u: str) -> str:
-    """Normalize a URL to host+path-lowercase-no-trailing-slash for source
-    matching. URLs from direct user input vs search-result feeds can differ
-    in trailing slash, casing, or query params even when they refer to the
-    same series — strip those for comparison."""
-    if not u:
-        return ""
-    try:
-        p = urlparse(u)
-    except Exception:
-        return u.lower().strip("/")
-    return f"{p.netloc.lower()}{p.path.lower().rstrip('/')}"
-
-
 def find_alternatives_for_direct_url(
     primary_url: str,
     primary_handler,
@@ -1590,7 +1627,10 @@ def find_alternatives_for_direct_url(
 
     # Checked sites that get through before this ends take part; it waits for none.
     feed = check_feed.for_search(on_status, hold=False)
-    candidates = search_all(
+    names = _names_of(args)
+    names = names.ask(title, "comic") if names else None
+    removed = _not_this_series(title, args, "comic")
+    candidates = _shown(search_all(
         title,
         factory,
         search_mr,
@@ -1607,7 +1647,8 @@ def find_alternatives_for_direct_url(
         on_status=on_status,
         seeded_only=bool(getattr(args, "seeded_only", False)),
         probe_min_seed=quality_floor(args),
-        # Only candidates[0] is consumed below — probing the sub-series
+        # Only candidates[0] is consumed below (`home` makes it the primary's row
+        # when rows are series) — probing the sub-series
         # candidates' sources would be pure waste on the download-start
         # path (2026-07-12 perf change; ranking unaffected — candidate
         # order is pure title-match).
@@ -1626,9 +1667,17 @@ def find_alternatives_for_direct_url(
         # sites that list it as "Bakemonogatari". See search_all title_variants.
         title_variants=_primary_alt_names(primary_context),
         check_feed=feed,
-    )
+        names=names,
+        removed=removed,
+        home=_primary_hit(primary_url, primary_handler, title, primary_context),
+    ))
     if feed is not None:
         feed.close()
+    works = names.result().works if names is not None else ()
+    if any(same_page(url, primary_url) for w in ("", *(w.ref for w in works)) for _site, url in removed(w)):
+        if on_status:
+            on_status("[!] Multi-source: you marked this as another series than what the other sites have under this name; no alternatives")
+        return _empty_result
     if not candidates:
         if on_status:
             on_status("[!] Multi-source: no search candidates found; no alternatives available")
@@ -1645,7 +1694,7 @@ def find_alternatives_for_direct_url(
         pass
 
     quality_min = quality_floor(args)
-    winner = candidates[0]
+    winner = candidates[0]  # with a look-up the row of the primary: alone in it when its series is unclear
     primary_entry = next(
         (s for s in winner.sources
          if primary_host and urlparse(s.url).netloc.lower() == primary_host),
@@ -1684,7 +1733,7 @@ def find_alternatives_for_direct_url(
     # Steps 5-6: align with the primary as anchor (the user picked this URL, so
     # its chapter set is canonical for the download) and build the result.
     return build_alternatives_from_records(
-        source_records, alt_sources, primary_handler, primary_chapters, args,
+        source_records, alt_sources, primary_handler, primary_chapters, args, work=winner.work,
     )
 
 
@@ -1791,8 +1840,8 @@ def build_alternatives_from_payload(
     Takes an ALREADY-PARSED payload dict — the same shape the UI's
     --multi-source-prefetched file uses AND the shape aio-dl.py persists into
     run_params.json's `multi_source_cache` for resume:
-        {"title": str, "year": int|None,
-         "alternatives": [{"site", "url", "title"?, "cover"?}, ...]}
+        {"title": str, "year": int|None, "work"?: str,
+         "alternatives": [{"site", "url", "title"?, "cover"?, "admitted"?}, ...]}
     Fetches each alternative's chapter list in parallel, aligns against the
     user's primary chapters, and returns the alternatives_by_chap_num dict
     shape find_alternatives_for_direct_url produces — WITHOUT the expensive
@@ -1830,6 +1879,14 @@ def build_alternatives_from_payload(
         return _empty_result
 
     title = (payload.get("title") or "").strip() or "<prefetched>"
+    work = payload["work"] if isinstance(payload.get("work"), str) else ""
+    # The user may have taken a source out since this was found.
+    removed = _not_this_series(title, args, "comic")
+    out = removed("") | (removed(work) if work else set())
+    here = getattr(args, "comic_url", None)
+    if isinstance(here, str) and any(same_page(url, here) for _site, url in out):
+        alternatives = []
+    alternatives = [a for a in alternatives if (a.get("site"), a.get("url")) not in out]
     if on_status:
         on_status(
             f"[*] Multi-source: using {len(alternatives)} prefetched alternative "
@@ -1881,6 +1938,7 @@ def build_alternatives_from_payload(
                 title_match=1.0,
                 seed_quality=0.0,
                 composite_score=1.0,
+                by_name=alt.get("admitted") == "database",
             )
         )
 
@@ -1921,7 +1979,7 @@ def build_alternatives_from_payload(
     # the SKIP_MULTI_SOURCE / validity filter, so aio-dl.py re-persists a
     # cleaned resume cache.
     return build_alternatives_from_records(
-        source_records, alt_sources, primary_handler, primary_chapters, args,
+        source_records, alt_sources, primary_handler, primary_chapters, args, work=work,
     )
 
 

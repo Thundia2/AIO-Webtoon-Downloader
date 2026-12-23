@@ -42,6 +42,7 @@ from . import recipe as R
 from . import resumable
 from .queue import QueueModel, StartPlan
 from .run_log import RunLog
+from .search import write_not_this_series
 from .store.settings_schema import platform_default
 
 JOB_INLINE = 4000  # a novel's order longer than this goes in a file (novels/job.py)
@@ -154,7 +155,8 @@ class Downloads:
             parsed = parse_tmp_dir_name(os.path.basename(str(tmp)))
             kind = parsed[1] if parsed else "chapter"
             argv = A.build_resume_argv(url=item.get("url"), tmp_dir=tmp, kind=kind, fmt=item.get("format"),
-                                       epub_layout=item.get("epubLayout"), settings=s)
+                                       epub_layout=item.get("epubLayout"), settings=s,
+                                       not_this_series=write_not_this_series(s).get("notThisSeries"))
             # ui_meta.json's format for a resume: the old downloader.js wrote its
             # fallback ("pdf") here, not the resumed format; kept, per platform.
             return StartPlan(argv, kind, args=None, fmt=platform_default(s, "format"))
@@ -178,6 +180,8 @@ class Downloads:
             download_args = {**download_args, "novelJob": json.dumps({
                 "v": JOB_VERSION, "default_layout": R.novel_files(s),
                 **({"places": False} if (item["recipe"].get("input") or {}).get("fromBatch") else {})})}
+        if download_args.get("multiSource") is True:
+            download_args = {**download_args, **write_not_this_series(s)}
         argv = A.build_engine_argv(download_args, item.get("url"), s)
         kind = "volume" if download_args.get("downloadVolumes") is True else "chapter"
         return StartPlan(argv, kind, args=args, series_dir=download_args.get("seriesDir") or None,

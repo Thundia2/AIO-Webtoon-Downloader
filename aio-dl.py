@@ -1858,9 +1858,11 @@ def _pick_primary_switch(
 ) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
     """Choose the new primary from a discovery result.
 
-    `discovery` is {"resolved_sources": [...ranked {site, url, title, cover}],
+    `discovery` is {"resolved_sources": [...ranked {site, url, title, cover, admitted?}],
     "readable_sites": [site, ...]} (grep _ms_discovery_result). The target is
-    the best-ranked source whose list had readable chapters; the rest (minus
+    the best-ranked source whose list had readable chapters, one that only a
+    name of the title database brought in ("admitted": "database",
+    sites/search_join.py) after all others; the rest (minus
     the old primary's site) ride along as the new run's alternatives.
     Returns (None, []) when no source qualifies.
     """
@@ -1872,7 +1874,8 @@ def _pick_primary_switch(
         if isinstance(s, dict) and s.get("site") and s.get("url")
         and s.get("site") != primary_site
     ]
-    target = next((s for s in sources if s["site"] in readable), None)
+    able = [s for s in sources if s["site"] in readable]
+    target = next((s for s in able if s.get("admitted") != "database"), able[0] if able else None)
     if target is None:
         return None, []
     return target, [s for s in sources if s is not target]
@@ -7938,6 +7941,8 @@ def _build_multi_source_cache_payload(ms_result, title, saved_at, year=None):
             entry["title"] = s["title"]
         if s.get("cover"):
             entry["cover"] = s["cover"]
+        if s.get("admitted"):
+            entry["admitted"] = s["admitted"]
         clean.append(entry)
     if not clean:
         return None
@@ -7948,6 +7953,8 @@ def _build_multi_source_cache_payload(ms_result, title, saved_at, year=None):
     }
     if year:
         payload["year"] = year
+    if ms_result.get("work"):
+        payload["work"] = ms_result["work"]
     return payload
 
 
@@ -9606,10 +9613,11 @@ def main():
     p.add_argument(
         "--names-lookup",
         action="store_true",
-        help="In a search for novels, ask a title database (MangaBaka, then "
-             "AniList) for the series' other names, ask the sites again under "
-             "them, and show each series as one row. Without an answer in 3 "
-             "seconds the search goes on as without it.",
+        help="Ask a title database (MangaBaka, then AniList) for the series' "
+             "other names, ask the sites again under them, and show each series "
+             "as one row. Also where a --multi-source download looks for "
+             "alternatives. Without an answer in 3 seconds the search goes on as "
+             "without it.",
     )
     p.add_argument(
         "--names-max-age-hours",
@@ -9623,7 +9631,7 @@ def main():
         "--not-this-series",
         metavar="FILE",
         help="JSON list of search results to keep out of a series' row: "
-             "[{\"kind\": \"novel\", \"site\", \"url\", \"query\", \"work\"}]. Written by "
+             "[{\"kind\": \"novel\" | \"comic\", \"site\", \"url\", \"query\", \"work\"}]. Written by "
              "the app (aio_core/search.py).",
     )
     p.add_argument(

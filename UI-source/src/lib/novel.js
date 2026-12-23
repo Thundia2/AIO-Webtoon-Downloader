@@ -350,16 +350,6 @@ export function hitNotes(hit) {
   return { why: hit.why || [], lacks };
 }
 
-// settings.notThisSeries: what the user took out of a row. An entry holds for the series of the
-// database and for the search it was made in (aio_search_cli.py _not_this_series).
-export function notThisSeries(hit, query) {
-  return { kind: "novel", site: hit.site, url: hit.url, title: hit.title, query, work: hit.work || "" };
-}
-export function isTakenOut(entries, hit, query) {
-  return (Array.isArray(entries) ? entries : []).some((e) =>
-    e?.kind === "novel" && e.site === hit.site && e.url === hit.url && ((hit.work && e.work === hit.work) || e.query === query));
-}
-
 // The text check of one result (novels/search.py Hit.textcheck) in words, or null.
 export function textNote(check, siteLabel) {
   if (!check) return null;

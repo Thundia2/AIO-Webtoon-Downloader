@@ -278,6 +278,12 @@ def build_cli_args(args: dict) -> list[str]:
     if isinstance(disabled, list) and disabled:
         out.extend(["--disable-sites", js.string(disabled)])
 
+    # Read only where a multi-source download looks for alternatives itself.
+    if get("namesLookup") is True and get("multiSource") is True:
+        out.extend(["--names-lookup", "--names-max-age-hours", js.string(get("namesMaxAgeHours"))])
+    if isinstance(get("notThisSeries"), str) and get("multiSource") is True:
+        out.extend(["--not-this-series", get("notThisSeries")])
+
     # Valued knobs of the two master toggles: only when the toggle is on, the
     # mode is satisfiable, and the value differs from aio-dl.py's default.
     # Strict (===) comparisons, as in the JS: a string "85" is emitted.
@@ -357,7 +363,8 @@ def resume_format(tmp_dir: str, settings: Any = None) -> str:
 
 
 def build_resume_argv(
-    *, url: Any, tmp_dir: str, kind: str, fmt: Any, epub_layout: Any, settings: dict
+    *, url: Any, tmp_dir: str, kind: str, fmt: Any, epub_layout: Any, settings: dict,
+    not_this_series: Any = None
 ) -> list[str]:
     """argv that continues `tmp_dir` with --restore-parameters.
 
@@ -372,5 +379,7 @@ def build_resume_argv(
     if f == "epub" and js.truthy(epub_layout):
         argv.extend(["--epub-layout", js.string(epub_layout)])
     argv.extend(resume_throttle_flags(settings))
+    if isinstance(not_this_series, str):  # the run may have begun before there was one
+        argv.extend(["--not-this-series", not_this_series])
     argv.extend(["--verbose", js.string(url)])
     return argv

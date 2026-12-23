@@ -5,34 +5,30 @@
 // wait in a closed list at the end.
 //
 // props: novels (the payload's hits, not empty), names (the payload's, when a title database
-// knew the series), query, linked (the query is a link to this one novel), takenOut
-// (settings.notThisSeries), onTakenOut(entries), onOpen(hit), language and searchedAt (the
+// knew the series), query, linked (the query is a link to this one novel), taken
+// (hooks/useTakenOut.js), onOpen(hit), language and searchedAt (the
 // search's, for ChapterCompare)
 // ============================================================
 
-import React, { useEffect, useId, useMemo, useRef, useState } from "react";
+import React, { useId, useMemo, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { Badge, Button } from "@/components/ui/primitives";
 import { cn } from "@/lib/utils";
-import { isTakenOut, notThisSeries, novelRows, sourcesText, textNote } from "@/lib/novel";
+import { novelRows, sourcesText, textNote } from "@/lib/novel";
 import { CompareButton, ComparePanel } from "@/components/ChapterCompare";
+import NamesCredit from "@/components/NamesCredit";
 import NovelCard from "./NovelCard";
 
-export default function NovelResults({ novels, names, query, linked, takenOut, onTakenOut, onOpen, language, searchedAt }) {
-  const { main, loose } = useMemo(() => novelRows(novels, (h) => isTakenOut(takenOut, h, query)), [novels, takenOut, query]);
-  // The prop follows when the save is through; a second press may come before that.
-  const entries = useRef([]);
-  useEffect(() => { entries.current = Array.isArray(takenOut) ? takenOut : []; }, [takenOut]);
-  const save = (next) => { entries.current = next; onTakenOut(next); };
+export default function NovelResults({ novels, names, query, linked, taken, onOpen, language, searchedAt }) {
+  const { main, loose } = useMemo(() => novelRows(novels, (h) => taken.isOut("novel", h)), [novels, taken.entries, query]);
   const change = linked ? {} : {
     // The engine's "removed" is of the search; what was put back since counts from the next.
-    isOut: (h) => isTakenOut(takenOut, h, query),
-    onTakeOut: (h) => save([...entries.current, notThisSeries(h, query)]),
-    onPutBack: (h) => save(entries.current.filter((e) => !(e?.site === h.site && e?.url === h.url))),
+    isOut: (h) => taken.isOut("novel", h),
+    onTakeOut: (h) => taken.takeOut("novel", h),
+    onPutBack: taken.putBack,
   };
   const compare = { language, searchedAt };
   const labels = useMemo(() => Object.fromEntries(novels.map((h) => [h.site, h.label || h.site])), [novels]);
-  const work = names?.works?.[0];
   // Kept when the same search sends its novels again; another search unmounts this.
   const [open, setOpen] = useState(false);
   const id = useId();
@@ -60,15 +56,7 @@ export default function NovelResults({ novels, names, query, linked, takenOut, o
           <div id={id} hidden={!open}>{open && <Rows rows={loose} labels={labels} onOpen={onOpen} compare={compare} {...change} />}</div>
         </div>
       )}
-      {/* The credit is a condition of MangaBaka's licence (CC BY-NC-SA). */}
-      {work && (
-        <p className="text-[10px] text-muted-foreground">
-          Other names{names.via ? `, through "${names.via.title}",` : ""} from{" "}
-          <a href={work.url} target="_blank" rel="noopener noreferrer" className="underline decoration-dotted underline-offset-2 hover:text-foreground">
-            {names.sources.map((s) => ({ mangabaka: "MangaBaka (CC BY-NC-SA)", anilist: "AniList" }[s] || s)).join(", ")}
-          </a>
-        </p>
-      )}
+      <NamesCredit names={names} />
     </section>
   );
 }

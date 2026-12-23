@@ -68,7 +68,7 @@ def js(expr, *args):
     """lib/novel.js as N in bare node, `a` is the list of arguments."""
     if shutil.which("node") is None:
         pytest.skip("node not on PATH")
-    code = f"const N = await import({json.dumps(MODULE)}); const a = {json.dumps(args)}; process.stdout.write(JSON.stringify({expr}) ?? 'null');"
+    code = f"const N = await import({json.dumps(MODULE)}); const T = await import({json.dumps(MODULE.replace("novel.js", "takenOut.js"))}); const a = {json.dumps(args)}; process.stdout.write(JSON.stringify({expr}) ?? 'null');"
     r = subprocess.run(["node", "--input-type=module", "-"], input=code, capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout)
@@ -291,12 +291,12 @@ def test_what_was_taken_out_of_a_row_leaves_it_at_once():
     hits = search._arrange("lantern", [(site("one"), [search.Hit(site="one", url="u1", title="Lantern", count=9)]),
                                        (site("two"), [search.Hit(site="two", url="u2", title="Lantern", count=5)])])
     sent = [asdict(h) for h in hits]
-    entry = js("N.notThisSeries(a[0], 'lantern')", sent[0])
+    entry = js("T.takenOutEntry('novel', a[0], 'lantern')", sent[0])
     assert entry == {"kind": "novel", "site": "one", "url": "u1", "title": "Lantern", "query": "lantern", "work": ""}
-    rows = js("N.novelRows(a[0], (h) => N.isTakenOut(a[1], h, 'lantern'))", sent, [entry])
+    rows = js("N.novelRows(a[0], (h) => T.isTakenOut(a[1], 'novel', h, 'lantern'))", sent, [entry])
     assert [[(h["site"], h.get("removed")) for h in r["hits"]] for r in (*rows["main"], *rows["loose"])] == [[("two", False)], [("one", True)]]
     known = {**entry, "query": "other", "work": "db:1"}
-    assert js("[N.isTakenOut(a[0], a[1], 'x'), N.isTakenOut(a[0], {...a[1], work: 'db:1'}, 'x'), N.isTakenOut(null, a[1], 'x')]", [known], sent[0]) == [False, True, False]
+    assert js("[T.isTakenOut(a[0], 'novel', a[1], 'x'), T.isTakenOut(a[0], 'novel', {...a[1], work: 'db:1'}, 'x'), T.isTakenOut(null, 'novel', a[1], 'x'), T.isTakenOut(a[0], 'novel', {...a[1], removed: true}, 'x'), T.isTakenOut(a[0], 'comic', {...a[1], removed: true}, 'x')]", [known], sent[0]) == [False, True, False, True, False]
 
 
 def test_a_row_of_both_versions_is_no_light_novel():

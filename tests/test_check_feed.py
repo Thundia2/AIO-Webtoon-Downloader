@@ -725,7 +725,7 @@ def test_a_block_behind_a_novel_sites_check_is_named_while_others_still_answer(m
     monkeypatch.setattr(cf_pass, "needs_person", lambda url: False)
     monkeypatch.setattr(cli, "novel_sources", lambda: [(Site("walled"), Walled()), (Site("slow"), Slow())])
     novels = cli._NovelSearch(QUERY, types.SimpleNamespace(disable_sites=""), lambda h: None, None, 6.0,
-                              check_feed.CheckFeed())
+                              check_feed.CheckFeed(), None)
     novels.run()
     assert [(e["site"], e["kind"]) for e in novels.payload()["novel_errors"]] == [("walled", "blocked")]
 
@@ -951,7 +951,7 @@ def test_a_novel_site_that_refuses_a_persons_pass_is_reported(world, desk, monke
     monkeypatch.setattr("novels.search._probe", lambda *a: None)
     monkeypatch.setattr(cli, "novel_sources", lambda: [(Site("walled"), Walled())])
     feed = check_feed.CheckFeed(person=True)
-    novels = cli._NovelSearch(QUERY, types.SimpleNamespace(disable_sites=""), lambda h: None, None, 6.0, feed)
+    novels = cli._NovelSearch(QUERY, types.SimpleNamespace(disable_sites=""), lambda h: None, None, 6.0, feed, None)
     novels.run()
     until(lambda: states(feed) == {"walled": "person"})
     assert novels.payload()["novel_errors"][0]["page"] == "https://walled.test/n"

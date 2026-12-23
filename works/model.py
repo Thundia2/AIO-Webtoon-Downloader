@@ -28,6 +28,11 @@ class Work:
     def names(self) -> Tuple[str, ...]:
         return self.main + self.other
 
+    @property
+    def ref(self) -> str:
+        """Its name in results and in what the user took out of it: "mangabaka:86193"."""
+        return f"{self.source}:{self.id}"
+
 
 def to_json(work: Work) -> dict:
     return asdict(work)

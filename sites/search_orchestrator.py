@@ -36,8 +36,10 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+from collections import Counter
+from typing import Any, Callable, Collection, Dict, List, Optional, Sequence, Set, Tuple
 
+from urllib.parse import parse_qsl, urlparse
 from . import fuzzy_match
 from . import cf_pass as _cf_pass
 from . import cf_state
@@ -164,6 +166,9 @@ except (TypeError, ValueError):
 # for tuning + lets the offline regression test exercise the barrier without
 # a real 60s wait (tools/_test_search_perf_opts.py patches the module attr).
 _FANOUT_DEADLINE_S = 60.0
+# With a title look-up: how long, from the start, a site waits for the others' first answers before it
+# is asked again: they say which of the series' names the sites know.
+_NAMES_WAIT_S = 3.0
 try:
     _FANOUT_DEADLINE_S = max(
         1.0, float(os.environ.get("AIO_SEARCH_FANOUT_DEADLINE", "") or _FANOUT_DEADLINE_S)
@@ -251,6 +256,22 @@ _REACHABILITY_MAX_SITES = 16   # flagged sites probed per run (whole-connection-
 
 
 # --- Data shapes --------------------------------------------------------
+def same_page(hit_url: str, typed_url: str) -> bool:
+    """Whether a link that a person pasted is the series page that a search hit names. Browser links carry
+    more than the site's own: "www.", a query, and on MangaDex the title behind the id. A query that says
+    otherwise is another page: two series of one title on LINE Webtoon differ only in `title_no`."""
+    def parts(url: str) -> Tuple[str, List[str], Dict[str, str]]:
+        p = urlparse(url or "")
+        return p.netloc.lower().removeprefix("www."), [s for s in p.path.lower().split("/") if s], dict(parse_qsl(p.query))
+    try:
+        (host, path, asks), (typed_host, typed, typed_asks) = parts(hit_url), parts(typed_url)
+    except ValueError:
+        return False
+    if any(typed_asks.get(k, v) != v for k, v in asks.items()):
+        return False
+    return bool(host) and host == typed_host and (path == typed or len(path) >= 2 and typed[:len(path)] == path)
+
+
 @dataclass
 class SourceEntry:
     """One source's data for a particular SeriesCandidate.
@@ -314,6 +335,11 @@ class SourceEntry:
     tie_group: Optional[int] = None
     match_group: Optional[int] = None
     coverage: Optional[int] = None
+    # Only a name of the title database brought it in, not the query (search_join.py): its
+    # title_match is 0. In the JSON as `admitted: "database"`. While its row has a source that the query
+    # found, it is not made the download's source by itself (aio_search_cli.py _primary_of,
+    # aio-dl.py _pick_primary_switch).
+    by_name: bool = False
 
 
 def _source_sinks(s: "SourceEntry") -> bool:
@@ -424,9 +450,14 @@ class SeriesCandidate:
     canonical_title: str
     canonical_year: Optional[int]
     sources: List[SourceEntry] = field(default_factory=list)
+    # Sent only when set, the first two only with a title look-up that found the series.
+    work: str = ""         # that series: works/model.py Work.ref
+    unclear: bool = False  # two series have this name and nothing says which it is: one source, no fallback of another row
+    removed: bool = False  # the user took this one source out of its series ("Not this series")
 
     def to_json(self) -> Dict:
         return {
+            **{k: v for k in ("work", "unclear", "removed") if (v := getattr(self, k))},
             "canonical_title": self.canonical_title,
             "canonical_year": self.canonical_year,
             "sources": [
@@ -446,6 +477,7 @@ class SeriesCandidate:
                     "dmca_likely": s.dmca_likely,
                     "is_official": s.is_official,
                     "edition": s.edition,
+                    **({"admitted": "database"} if s.by_name else {}),
                 }
                 for s in self.sources
             ],
@@ -1503,6 +1535,9 @@ def search_all(
     diagnostics: Optional[dict] = None,
     title_variants: Optional[Sequence[str]] = None,
     check_feed: Optional[CheckFeed] = None,
+    names: Any = None,
+    removed: Optional[Callable[[str], Set[Tuple[str, str]]]] = None,
+    home: Optional[SearchHit] = None,
 ) -> List[SeriesCandidate]:
     """Fan out search across all search-capable handlers, dedupe, rank.
 
@@ -1582,6 +1617,16 @@ def search_all(
         is the caller's to fetch after this returns: check_feed.regroup() gives
         the whole list again with it, rated, and puts `diagnostics` right. None:
         checked sites are only reported.
+      names: a title look-up of `query` that was begun just now (works/resolve.py Ask).
+        When it finds the series, the curated sites that do not show it are asked again
+        under its other names (_ask_again) and the rows are search_join.py's: one per
+        series. When it finds nothing, or not in time, the result is the one without it.
+      removed: removed(work) -> the (site, url) that the user took out of this series
+        (Work.ref), "" for the query's. Each is a row of its own at the end
+        (SeriesCandidate.removed), which no caller may download from by itself.
+      home: the series that is being downloaded, for the search of its other sources. Read
+        only when `names` finds the series: its row is then the first candidate, the one that
+        is rated (search_join.rows). None: the first of seed_hits.
 
     Returns:
       List of SeriesCandidate, ranked best-first.
@@ -1758,6 +1803,72 @@ def search_all(
             + ", ".join(repr(v) for v in seed_query_variants)
         )
 
+    # ---- The title look-up ----
+    again_hits: Dict[str, List[SearchHit]] = {}  # by other names, apart from the first answers; lists are replaced
+    again_q: "queue.Queue" = queue.Queue()       # (handler, scraper, its hits, seconds they took)
+    again_pending: Set[str] = set()
+    all_asked = threading.Event()                # every site has answered the query
+
+    def _joined() -> Any:
+        """works/join.py Join once the look-up found the series, else None. Waits for the look-up,
+        3 s from its start as a rule; the same for every call."""
+        found = names.result() if names is not None else None
+        if found is None or not found.selected:
+            return None
+        from .search_join import join_of
+        return join_of(found)
+
+    def _taken_out(join: Any) -> Set[Tuple[str, str]]:
+        if removed is None:
+            return set()
+        return set().union(*(removed(w) for w in ("", *((w.ref for w in join.found.works) if join else ()))))
+
+    def _ask_again(handler: BaseSiteHandler, scraper: Any, hits: List[SearchHit], took: float,
+                   until: float = float("inf")) -> List[SearchHit]:
+        """What the site finds under the series' other names, until one finds the series. Without an
+        answer of the look-up: _search_other_names. Only the curated sites (quality_seed.json): the long
+        tail would cost hundreds of requests. No name is begun that would not end by `until`. A name
+        that fails ends it, without a strike: the first answer stands."""
+        join = _joined()
+        if join is None:
+            return _search_other_names(handler, scraper, hits, took)[len(hits):]
+        if took >= per_site_timeout_s or handler.name.lower() not in seed:
+            return []
+        from .search_join import comic_key, item
+        out = _taken_out(join)
+
+        def has_it(found: List[SearchHit]) -> bool:  # by the rule of the rows: a sequel is not it
+            return any(p.named for p in join.place([item(h) for h in found if (h.site, h.url) not in out]))
+        if has_it(hits):
+            return []
+        # Which names the sites know is in their first answers, and those come at once or late.
+        all_asked.wait(max(0.0, _fanout_started + _NAMES_WAIT_S - time.monotonic()))
+        with fanout_lock:
+            first = [item(h) for hs in fanout_results.values() for h in hs]
+        ask = {comic_key(n): n for n in join.ask_for(first) if n.isascii()}
+        for n in seed_query_variants:  # the page of a pasted link knows some too
+            ask.setdefault(comic_key(n), n)
+        more: List[SearchHit] = []
+        seen = {h.url for h in hits}
+        with fanout_lock:
+            variant_queried.add(handler.name)
+        # A browser of its own answers one question after the other.
+        for name in list(ask.values())[:1 if getattr(handler, "OWN_BROWSER", False) else _SEED_QUERY_MAX]:
+            if time.monotonic() + took > until:
+                break
+            try:
+                got = handler.search(name, scraper, make_request, language=language, limit=top_per_site)
+            except Exception:
+                break
+            new = [h for h in got if h.url not in seen] if isinstance(got, list) else []
+            seen.update(h.url for h in new)
+            more = more + new
+            if has_it(new):
+                with fanout_lock:
+                    variant_recovered.add(handler.name)
+                break
+        return more
+
     def _search_other_names(
         handler: BaseSiteHandler, scraper: Any, hits: List[SearchHit],
         primary_s: float,
@@ -1898,9 +2009,15 @@ def search_all(
                 left_out.pop(handler.name, None)  # _emit_site_health's word on a site not done yet
             if not hits and _left_out(handler, passed):
                 return []  # its other names would meet the same check
-            hits = _search_other_names(
-                handler, scraper, hits, time.monotonic() - _primary_t0,
-            )
+            took = time.monotonic() - _primary_t0
+            if names is None:
+                hits = _search_other_names(handler, scraper, hits, took)
+            elif passed:
+                hits = hits + _ask_again(handler, scraper, hits, took)
+            else:  # after every site was asked for the query (_fanout_worker)
+                with fanout_lock:
+                    again_pending.add(handler.name)
+                again_q.put((handler, scraper, hits, took))
             if cache and host and hits:
                 # Record success ONLY on a NON-EMPTY result — that's the sole
                 # proof we actually reached AND parsed the site. An empty list
@@ -1961,6 +2078,7 @@ def search_all(
     fanout_pending: Set[str] = {h.name for h in eligible}
     fanout_done = threading.Event()
     late_pending: Set[str] = set()
+    late_again: Set[str] = set()  # sites still at another name then
     if not fanout_pending:
         fanout_done.set()
 
@@ -1975,12 +2093,18 @@ def search_all(
         # attribution) is hoisted to function scope; populated here under
         # fanout_lock so the return-time health assembly can snapshot it.
 
+        def _ended() -> None:  # under fanout_lock
+            if not fanout_pending:
+                all_asked.set()
+                if not again_pending:
+                    fanout_done.set()
+
         def _fanout_worker() -> None:
             while True:
                 try:
                     h = fan_q.get_nowait()
                 except queue.Empty:
-                    return
+                    break
                 _t = time.monotonic()
                 # Saved check passes only: a search never waits on a hidden
                 # browser here, even inside a --multi-source download whose
@@ -1991,8 +2115,25 @@ def search_all(
                     fanout_times[h.name] = time.monotonic() - _t
                     fanout_results[h.name] = hits or []
                     fanout_pending.discard(h.name)
-                    if not fanout_pending:
-                        fanout_done.set()
+                    _ended()
+            # Other names only now, or they would delay a site's first answer. Whoever put one
+            # there comes by here, so none is left behind.
+            while True:
+                try:
+                    h, scraper, hits, took = again_q.get_nowait()
+                except queue.Empty:
+                    return
+                more: List[SearchHit] = []
+                try:
+                    with _cf_pass.no_quiet_pass():
+                        more = _ask_again(h, scraper, hits, took, _fanout_started + _FANOUT_DEADLINE_S)
+                    if more and not hits and cache and getattr(h, "domains", None):
+                        cache.record_success(h.domains[0])
+                finally:
+                    with fanout_lock:
+                        again_hits[h.name] = more
+                        again_pending.discard(h.name)
+                        _ended()
 
         # Wider than the probe phase's `parallelism`: fan-out tasks are 1-2
         # requests to DISTINCT hosts (politeness-safe), and at width 6 the
@@ -2007,6 +2148,7 @@ def search_all(
         fanout_done.wait(timeout=_FANOUT_DEADLINE_S)
         with fanout_lock:
             late_pending = set(fanout_pending)
+            late_again = set(again_pending)
             fanout_slowest = sorted(fanout_times.items(), key=lambda kv: -kv[1])[:5]
         if on_status and fanout_slowest:
             on_status(
@@ -2276,8 +2418,125 @@ def search_all(
                 late_pending.discard(name)
                 late_in.add(name)
             return [*(seed_hits or []),
-                    *(h for hits in list(fanout_results.values()) for h in hits),
+                    *(h for name, hits in fanout_results.items() for h in (*hits, *again_hits.get(name, ()))),
                     *(h for name in sorted(passed_in) for h in passed_hits.get(name, []))]
+
+    def _candidate_of(key: str, members: List[Tuple[float, SearchHit]], by_name: Collection[str] = ()) -> SeriesCandidate:
+        """The unrated candidate of one row. `key` names it when no member has a title; `by_name`: SourceEntry.by_name's urls."""
+        # canonical_title: most-common title across the bucket; shortest as
+        # tiebreaker. Length-as-primary biases toward edition variants like
+        # "One Piece - Digital Colored Comics" over the canonical "One Piece"
+        # when 3 of 4 sources agree on the short name.
+        title_counts = Counter((h.title or "") for _, h in members if (h.title or ""))
+        if title_counts:
+            max_freq = max(title_counts.values())
+            top_titles = [t for t, c in title_counts.items() if c == max_freq]
+            canonical_title = min(top_titles, key=len)
+        else:
+            canonical_title = ""
+        # Year: take the max non-None year (most recent edition).
+        year = max(
+            (h.year for _, h in members if isinstance(h.year, int)),
+            default=None,
+        )
+        sources: List[SourceEntry] = []
+        # Dedupe within the same site — keep the highest title-match per site.
+        per_site_best: Dict[str, Tuple[float, SearchHit]] = {}
+        for score, hit in members:
+            cur = per_site_best.get(hit.site)
+            if cur is None or score > cur[0]:
+                per_site_best[hit.site] = (score, hit)
+        for site, (score, hit) in per_site_best.items():
+            seed_q = seed.get(site.lower(), 0.5)
+            # is_official is the AND of site-level handler.OFFICIAL_PUBLISHER
+            # (set by class attr) AND per-hit SearchHit.is_official (set by
+            # the handler's search() method when a single handler legitimately
+            # serves both official + non-official content — e.g. linewebtoon
+            # for Originals (official) vs Canvas (user-uploaded, not
+            # publisher-curated). hit.is_official=None means the handler
+            # didn't differentiate per-hit, so site-level is the only signal.
+            site_level = site.lower() in official_sites
+            per_hit = hit.is_official
+            if per_hit is None:
+                src_is_official = site_level
+            else:
+                # AND ensures a rogue handler can't claim is_official without
+                # opting in via the class attribute.
+                src_is_official = bool(per_hit) and site_level
+            sources.append(
+                SourceEntry(
+                    site=site,
+                    url=hit.url,
+                    title=hit.title,
+                    cover=hit.cover,
+                    title_match=score,
+                    seed_quality=seed_q,
+                    composite_score=score,  # Phase 1a: composite = title_match
+                    chapter_count_hint=hit.chapter_count_hint,
+                    actual_chapter_count=hit.actual_chapter_count,
+                    dmca_likely=hit.dmca_likely,
+                    raw_score=hit.raw_score,
+                    is_official=src_is_official,
+                    by_name=hit.url in by_name,
+                )
+            )
+
+        # Cross-site chapter-count divergence detection. Two distinct
+        # failure modes share the same "actual << peers' max" signal:
+        #
+        # (a) DMCA-affected source: source's OWN chapter_count_hint claims
+        #     ~as many chapters as peers (so its metadata is intact) but
+        #     actual_chapter_count is far below — the hosted chapters were
+        #     hollowed by takedown. Originally caught:
+        #       - Witch Hat Atelier (MangaDex hint=96, actual=1, MF=96)
+        #       - One Piece (MangaDex hint=1181, actual=7, MF=1181)
+        #       - Eleceed (MangaDex hint=400+, actual=102 at 25.5%)
+        #     Flagged as dmca_likely → surfaced in to_json/UI.
+        #
+        # (b) Wrong-match / count outlier: source's OWN hint is missing or
+        #     also low — the source genuinely has those few chapters; it
+        #     just isn't the same series despite the union-find merge
+        #     (typically caused by short generic normalized titles like
+        #     "one piece" colliding with Canvas user uploads). Flagged as
+        #     count_outlier → ranking penalty WITHOUT the DMCA claim in
+        #     to_json (avoids users misreading a wrong-match for a
+        #     takedown).
+        #
+        # Both end up sinking to the back of the source list via
+        # source_rank_key's first element; the differentiator is purely semantic (which flag
+        # is surfaced in the JSON output).
+        #
+        # Threshold: actual < 50% of max peer hint. Tuned for Eleceed
+        # which slipped through at 25.5% under a 25% cap; 50% catches
+        # substantially-incomplete without false-positiving series where
+        # one source legitimately lags by a chapter or two.
+        max_other_count = 0
+        for s in sources:
+            if isinstance(s.chapter_count_hint, int) and s.chapter_count_hint > max_other_count:
+                max_other_count = s.chapter_count_hint
+        if max_other_count >= 10:
+            for s in sources:
+                if s.dmca_likely or s.count_outlier:
+                    continue
+                actual = s.actual_chapter_count
+                if not isinstance(actual, int) or actual >= max_other_count * 0.5:
+                    continue
+                own_hint = s.chapter_count_hint
+                if isinstance(own_hint, int) and own_hint >= max_other_count * 0.5:
+                    # Pattern (a): source claimed it has many, delivered few.
+                    s.dmca_likely = True
+                else:
+                    # Pattern (b): source either claims few or didn't expose
+                    # a hint at all — the union-find merge with the high-count
+                    # peer is almost certainly a false-positive driven by a
+                    # title-string collision (e.g. Canvas series titled
+                    # "One Piece" with 20 real episodes union-find-merged
+                    # with the actual 1100-chapter One Piece).
+                    s.count_outlier = True
+        # Sort now so output is deterministic even if the probe phase fails
+        # entirely; the same key re-sorts after it rates the sources.
+        sort_sources(sources)
+        return SeriesCandidate(canonical_title=canonical_title or key, canonical_year=year, sources=sources)
 
     def _assemble(all_hits: List[SearchHit]) -> Tuple[List[SeriesCandidate], Dict[str, SearchHit]]:
         """Score, group and order `all_hits` into unrated candidates, and the hits
@@ -2286,6 +2545,32 @@ def search_all(
         one the search would have given had it all answered in time (a late title
         can join two groups, vouch for a hit below the floor, or be a hollowed-out
         copy; user decision 2026-12-23, replacing a separate merge of late hits)."""
+        join = _joined()
+        out = _taken_out(join)
+        gone = {(h.site, h.url): h for h in all_hits if (h.site, h.url) in out}
+        mine = [h for h in all_hits if (h.site, h.url) not in out] if gone else all_hits
+        if join is None:
+            candidates, hit_by_url = _by_title(mine)
+        else:
+            from .search_join import rows
+            candidates, hit_by_url = [], {}
+            start = home or (seed_hits[0] if seed_hits else None)
+            if start is not None and any(site == start.site and same_page(url, start.url) for site, url in out):
+                start = None
+            for row in rows(join, [(_best_title_match(query, h, seed_title_variants), h) for h in mine], min_match, start):
+                c = _candidate_of(row.members[0][1].title, row.members, row.by_name)
+                c.work, c.unclear = "" if row.work is None else join.found.works[row.work].ref, row.unclear
+                candidates.append(c)
+                hit_by_url.update((h.url, h) for _m, h in row.members)
+        # Always shown, whatever its title: else it could never be put back.
+        for h in gone.values():
+            c = _candidate_of(h.title, [(_best_title_match(query, h, seed_title_variants), h)])
+            c.removed = True
+            candidates.append(c)
+        return candidates, hit_by_url
+
+    def _by_title(all_hits: List[SearchHit]) -> Tuple[List[SeriesCandidate], Dict[str, SearchHit]]:
+        """_assemble without a look-up: hits that share any title are one candidate."""
         # Score every hit against the query.
         scored: List[Tuple[float, SearchHit]] = []
         below_floor: List[SearchHit] = []
@@ -2402,129 +2687,11 @@ def search_all(
             groups.setdefault(root, []).append((score, hit))
 
         # Source order: source_rank_key (module level), shared with
-        # aio_search_cli's fallback ranking. Applied at build time below and after
+        # aio_search_cli's fallback ranking. Applied in _candidate_of and after
         # every rating.
-        from collections import Counter
-        candidates: List[SeriesCandidate] = []
-        for key, members in groups.items():
-            # canonical_title: most-common title across the bucket; shortest as
-            # tiebreaker. Length-as-primary biases toward edition variants like
-            # "One Piece - Digital Colored Comics" over the canonical "One Piece"
-            # when 3 of 4 sources agree on the short name.
-            title_counts = Counter((h.title or "") for _, h in members if (h.title or ""))
-            if title_counts:
-                max_freq = max(title_counts.values())
-                top_titles = [t for t, c in title_counts.items() if c == max_freq]
-                canonical_title = min(top_titles, key=len)
-            else:
-                canonical_title = ""
-            # Year: take the max non-None year (most recent edition).
-            year = max(
-                (h.year for _, h in members if isinstance(h.year, int)),
-                default=None,
-            )
-            sources: List[SourceEntry] = []
-            # Dedupe within the same site — keep the highest title-match per site.
-            per_site_best: Dict[str, Tuple[float, SearchHit]] = {}
-            for score, hit in members:
-                cur = per_site_best.get(hit.site)
-                if cur is None or score > cur[0]:
-                    per_site_best[hit.site] = (score, hit)
-            for site, (score, hit) in per_site_best.items():
-                seed_q = seed.get(site.lower(), 0.5)
-                # is_official is the AND of site-level handler.OFFICIAL_PUBLISHER
-                # (set by class attr) AND per-hit SearchHit.is_official (set by
-                # the handler's search() method when a single handler legitimately
-                # serves both official + non-official content — e.g. linewebtoon
-                # for Originals (official) vs Canvas (user-uploaded, not
-                # publisher-curated). hit.is_official=None means the handler
-                # didn't differentiate per-hit, so site-level is the only signal.
-                site_level = site.lower() in official_sites
-                per_hit = hit.is_official
-                if per_hit is None:
-                    src_is_official = site_level
-                else:
-                    # AND ensures a rogue handler can't claim is_official without
-                    # opting in via the class attribute.
-                    src_is_official = bool(per_hit) and site_level
-                sources.append(
-                    SourceEntry(
-                        site=site,
-                        url=hit.url,
-                        title=hit.title,
-                        cover=hit.cover,
-                        title_match=score,
-                        seed_quality=seed_q,
-                        composite_score=score,  # Phase 1a: composite = title_match
-                        chapter_count_hint=hit.chapter_count_hint,
-                        actual_chapter_count=hit.actual_chapter_count,
-                        dmca_likely=hit.dmca_likely,
-                        raw_score=hit.raw_score,
-                        is_official=src_is_official,
-                    )
-                )
-
-            # Cross-site chapter-count divergence detection. Two distinct
-            # failure modes share the same "actual << peers' max" signal:
-            #
-            # (a) DMCA-affected source: source's OWN chapter_count_hint claims
-            #     ~as many chapters as peers (so its metadata is intact) but
-            #     actual_chapter_count is far below — the hosted chapters were
-            #     hollowed by takedown. Originally caught:
-            #       - Witch Hat Atelier (MangaDex hint=96, actual=1, MF=96)
-            #       - One Piece (MangaDex hint=1181, actual=7, MF=1181)
-            #       - Eleceed (MangaDex hint=400+, actual=102 at 25.5%)
-            #     Flagged as dmca_likely → surfaced in to_json/UI.
-            #
-            # (b) Wrong-match / count outlier: source's OWN hint is missing or
-            #     also low — the source genuinely has those few chapters; it
-            #     just isn't the same series despite the union-find merge
-            #     (typically caused by short generic normalized titles like
-            #     "one piece" colliding with Canvas user uploads). Flagged as
-            #     count_outlier → ranking penalty WITHOUT the DMCA claim in
-            #     to_json (avoids users misreading a wrong-match for a
-            #     takedown).
-            #
-            # Both end up sinking to the back of the source list via
-            # source_rank_key's first element; the differentiator is purely semantic (which flag
-            # is surfaced in the JSON output).
-            #
-            # Threshold: actual < 50% of max peer hint. Tuned for Eleceed
-            # which slipped through at 25.5% under a 25% cap; 50% catches
-            # substantially-incomplete without false-positiving series where
-            # one source legitimately lags by a chapter or two.
-            max_other_count = 0
-            for s in sources:
-                if isinstance(s.chapter_count_hint, int) and s.chapter_count_hint > max_other_count:
-                    max_other_count = s.chapter_count_hint
-            if max_other_count >= 10:
-                for s in sources:
-                    if s.dmca_likely or s.count_outlier:
-                        continue
-                    actual = s.actual_chapter_count
-                    if not isinstance(actual, int) or actual >= max_other_count * 0.5:
-                        continue
-                    own_hint = s.chapter_count_hint
-                    if isinstance(own_hint, int) and own_hint >= max_other_count * 0.5:
-                        # Pattern (a): source claimed it has many, delivered few.
-                        s.dmca_likely = True
-                    else:
-                        # Pattern (b): source either claims few or didn't expose
-                        # a hint at all — the union-find merge with the high-count
-                        # peer is almost certainly a false-positive driven by a
-                        # title-string collision (e.g. Canvas series titled
-                        # "One Piece" with 20 real episodes union-find-merged
-                        # with the actual 1100-chapter One Piece).
-                        s.count_outlier = True
-            # Sort now so output is deterministic even if the probe phase fails
-            # entirely; the same key re-sorts after it rates the sources.
-            sort_sources(sources)
-            candidates.append(SeriesCandidate(
-                canonical_title=canonical_title or key,
-                canonical_year=year,
-                sources=sources,
-            ))
-        # Candidate order is pure title match, before and after any rating.
+        candidates = [_candidate_of(key, members) for key, members in groups.items()]
+        # Candidate order is pure title match, before and after any rating (with a
+        # look-up: search_join.rows).
         candidates.sort(key=_title_order, reverse=True)
         return candidates, {h.url: h for _, h in scored}
 
@@ -2549,6 +2716,7 @@ def search_all(
         # the top one (3 target chapters; others 1) and lets probe_candidate_limit
         # (2026-07-12) cut the scope: candidates outside it keep
         # img_quality_score=None -> seed, exactly like SKIP_QUALITY_PROBE sources.
+        candidates = [c for c in candidates if not c.removed]
         scope = candidates if probe_candidate_limit is None else candidates[: max(0, int(probe_candidate_limit))]
         cached_only = [c for c in candidates[len(scope):] if any(_src_key(s) in rated_keys for s in c.sources)]
         try:
@@ -2619,7 +2787,7 @@ def search_all(
     # so --auto-pick then picks on title match + seed. Passed sites wait for the
     # update, which rates them (check_feed.hold), unless the caller makes none.
     with fanout_lock:
-        _late = any(n in fanout_results for n in late_pending)
+        _late = any(n in fanout_results for n in late_pending) or any(again_hits.get(n) for n in late_again)
     if _late or (check_feed is not None and not check_feed.hold):
         _known = len(passed_in)
         candidates, hit_by_url = _assemble(_all_hits(take=check_feed is not None and not check_feed.hold))

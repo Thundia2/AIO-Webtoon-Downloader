@@ -51,10 +51,13 @@ import PassCheck from "./PassCheck";
 import ItemKindSwitch from "./ItemKindSwitch";
 import NovelDialog from "./novels/NovelDialog";
 import NovelResults from "./novels/NovelResults";
+import NamesCredit from "./NamesCredit";
 import SearchSourceCard from "./SearchSourceCard";
 import { isLocalFileUrl } from "@/lib/fileUrl";
 import SearchChapterMap from "./SearchChapterMap";
 import { CompareButton, ComparePanel } from "./ChapterCompare";
+import { useTakenOut } from "@/hooks/useTakenOut";
+import { comicRows } from "@/lib/takenOut";
 import FindBanner from "./sync/FindBanner";
 import { useBackHandler } from "@/hooks/useBackHandler";
 
@@ -1609,7 +1612,8 @@ const NOVEL_ERRORS = {
 };
 
 function SearchResults({ results, novelErrors, waiting, opts, searchedAt, officialBySite, onQueue, onNovel, takenOut, onTakenOut }) {
-  const candidates = results?.candidates || [];
+  const taken = useTakenOut(takenOut, onTakenOut, results?.query);
+  const candidates = comicRows(results?.candidates, (s) => taken.isOut("comic", s));
   const novels = results?.novels || [];
   const comicsSearched = (opts?.searchKind || "comics") !== "novels";
   // A site that did not answer is said, or "no novel" would read as a fact.
@@ -1660,7 +1664,7 @@ function SearchResults({ results, novelErrors, waiting, opts, searchedAt, offici
       {novels.length > 0 && (
         <NovelResults
           novels={novels} names={results.names} query={results.query} linked={novelOnly}
-          takenOut={takenOut} onTakenOut={onTakenOut} onOpen={onNovel}
+          taken={taken} onOpen={onNovel}
           language={opts?.searchLanguage} searchedAt={searchedAt}
         />
       )}
@@ -1680,7 +1684,12 @@ function SearchResults({ results, novelErrors, waiting, opts, searchedAt, offici
       )}
 
       {results.winner_chapter_map && (
-        <SearchChapterMap chapterMap={results.winner_chapter_map} />
+        <>
+          <SearchChapterMap chapterMap={results.winner_chapter_map} />
+          {candidates[0] !== results.candidates?.[0] && (
+            <p className="text-[10px] text-muted-foreground">Still counts what you took out of the first row. The next search leaves it out.</p>
+          )}
+        </>
       )}
 
       {/* Candidate list */}
@@ -1690,6 +1699,8 @@ function SearchResults({ results, novelErrors, waiting, opts, searchedAt, offici
             kind: "comic", title: candidate.canonical_title, language: opts?.searchLanguage || "en",
             sources: candidate.sources.map((s) => ({ site: s.site, url: s.url })),
           };
+          const one = { ...candidate.sources[0], removed: candidate.removed };
+          const back = !!candidate.removed && !taken.isOut("comic", one);
           return (
           <div
             key={`${candidate.canonical_title}-${ci}`}
@@ -1709,6 +1720,8 @@ function SearchResults({ results, novelErrors, waiting, opts, searchedAt, offici
               <span className="text-[10px] text-muted-foreground">
                 · {candidate.sources.length} source{candidate.sources.length !== 1 && "s"}
               </span>
+              {candidate.unclear && <Badge variant="secondary" className="shrink-0 text-[10px]" title="Several series have this name, and nothing here says which one this is">Same name, series unclear</Badge>}
+              {candidate.removed && <Badge variant="secondary" className="shrink-0 text-[10px]">{back ? "Back in its series from the next search" : "Taken out by you"}</Badge>}
               <CompareButton row={compared} searchedAt={searchedAt} />
             </div>
 
@@ -1721,7 +1734,11 @@ function SearchResults({ results, novelErrors, waiting, opts, searchedAt, offici
                   <SearchSourceCard
                     source={source}
                     officialPublisher={officialBySite[source.site] || null}
-                    multiSourceUsed={!!opts?.multiSource}
+                    /* A download that looks for other sources itself would find those of
+                       the series this one may not be. */
+                    multiSourceUsed={!!opts?.multiSource && !candidate.unclear && !candidate.removed}
+                    onTakeOut={candidate.sources.length > 1 ? (s) => taken.takeOut("comic", { ...s, work: candidate.work }) : undefined}
+                    onPutBack={candidate.removed && !back ? taken.putBack : undefined}
                     /* covers saved on this machine first: those are sure to load */
                     otherCovers={candidate.sources
                       .filter((s) => s.url !== source.url && s.cover)
@@ -1743,6 +1760,7 @@ function SearchResults({ results, novelErrors, waiting, opts, searchedAt, offici
           );
         })}
       </div>
+      <NamesCredit names={results.comic_names} />
     </div>
   );
 }

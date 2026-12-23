@@ -3,15 +3,16 @@
     join = Join(resolution, key)
     join.ask_for(items)       # under which other names a site should be asked again
     places = join.place(items)
+    keys = join.rows(items, places)  # which of them share a row
 
 Every result goes to at most one series (`Place.work`), so two series that the database lists
 apart can never share a row. Its own title decides before its other names do: fan works and
 sequels carry the original's name among theirs. A name is compared by the caller's `key`
-(novels/titles.py for novels); "" is a name that compares with nothing.
+(novels/titles.py name_key, sites/search_join.py comic_key); "" is a name that compares with nothing.
 
 Pure: no requests, no state; the order of the items changes nothing. The rules and their figures
 were measured on recorded answers, 2026-12 (plan search-other-names.md 3.3; tools/_test_join_replay.py
-repeats it). Reader: novels/search.py.
+repeats it). Readers: novels/search.py, sites/search_join.py.
 """
 
 from __future__ import annotations
@@ -86,6 +87,11 @@ class Join:
     def _keys(self, names: Sequence[str]) -> Set[str]:
         return {self._key(n) for n in names} - {""}
 
+    def is_name(self, title: str) -> bool:
+        """The whole title is a name of a selected series."""
+        own = self._key(title)
+        return any(own in names for names in (*self._main, *self._other))
+
     # -- asking again --
     def ask_for(self, items: Sequence[Item] = ()) -> List[str]:
         """The names to search for, best first: main names, then those that a result of the series
@@ -136,6 +142,28 @@ class Join:
                 taken[at] = min(taken.get(at, mine), mine)
         for (_site, work), (*_order, n) in taken.items():
             out[n] = Place(work, True)
+        return out
+
+    def rows(self, items: Sequence[Item], places: Sequence[Place]) -> List[tuple]:
+        """The key of each item's row: ("series", index of the work), ("unclear", site, url) alone, or
+        ("title", ...) by its own title. What belongs to no series still goes to the one whose items
+        have that very title."""
+        titled: Dict[str, Set[int]] = {}
+        for i, p in zip(items, places):
+            if p.work is not None:
+                titled.setdefault(self._key(i.title), set()).add(p.work)
+        out: List[tuple] = []
+        for i, p in zip(items, places):
+            own = self._key(i.title)
+            owners = titled.get(own, set()) if own and not (p.unclear or i.fan) else set()
+            if p.work is not None:
+                out.append(("series", p.work))
+            elif p.unclear:
+                out.append(("unclear", i.site, i.url))
+            elif len(owners) == 1:
+                out.append(("series", *owners))
+            else:
+                out.append(("title", own or i.url, i.fan or own.endswith("(fan)")))
         return out
 
     def _which(self, item: Item) -> Tuple[Optional[int], int]:

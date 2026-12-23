@@ -15,7 +15,7 @@
 
 import React from "react";
 import { Button, Badge } from "@/components/ui/primitives";
-import { Download, Image as ImageIcon, AlertTriangle, Clock } from "lucide-react";
+import { Download, Image as ImageIcon, AlertTriangle, Clock, Undo2, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { buildPrefetchedAlts } from "@/lib/prefetchedAlts";
 import { editionNote, measuredRating, measuredTitle, qualityStatus, sameNote } from "@/lib/qualityDisplay";
@@ -63,6 +63,8 @@ export default function SearchSourceCard({
                      // for back-compat (older callers that don't pass it just
                      // skip the prefetch path and trigger a re-search like before).
   onQueue,           // (url, opts) => void — pushes to dl.queueDownload
+  onTakeOut,         // (source) => void — "Not this series"; absent where it means nothing
+  onPutBack,         // (source) => void — its undoing
   index,             // for staggered slide-up animation delay
 }) {
   const cover = useCover(source.cover, otherCovers);
@@ -78,6 +80,11 @@ export default function SearchSourceCard({
   const tier = qualityTier(final);
   const status = qualityStatus(basis, m?.reason);
   const same = sameNote(m);
+  // A row that a title database made (candidate.work) holds sites under different names. Pages that
+  // match no other source's are then the sign that this name led to another series; a rating group
+  // of one says it (sites/match_session.py "unmatched").
+  const otherName = !!candidate?.work && !!source.title && source.title !== candidate.canonical_title;
+  const doubtful = !!candidate?.work && basis === "unmatched";
   const edition = editionNote(source.edition ?? m?.edition, m?.colored);
   const fetches =
     m?.samples_attempted
@@ -121,7 +128,7 @@ export default function SearchSourceCard({
     // writes it to a JSON file under ~/.aio-dl/cache/, and replaces it with
     // `multiSourcePrefetched` (a path) which aio_core/argv.py's _VALUED_FLAGS
     // turns into the CLI arg.
-    const alts = buildPrefetchedAlts(candidate?.sources, source, candidate?.canonical_title, candidate?.canonical_year);
+    const alts = buildPrefetchedAlts(candidate?.sources, source, candidate?.canonical_title, candidate?.canonical_year, candidate?.work);
     if (alts) args.prefetchedAlts = alts;
 
     onQueue?.(source.url, args, { source, candidate });
@@ -256,6 +263,23 @@ export default function SearchSourceCard({
           </span>
         </div>
 
+        {otherName && (
+          <div
+            className="truncate text-[10px] leading-tight text-muted-foreground"
+            title={`On this site: ${source.title}${source.admitted === "database" ? ". Found by another name of the series, not by what you typed" : ""}`}
+          >
+            {source.title}
+          </div>
+        )}
+        {doubtful && (
+          <div
+            className="flex items-start gap-1 text-[10px] leading-tight text-warning"
+            title="None of its sampled pages matched another site's. It can be a different series, a different cut or other chapters. If it is not this series, take it out."
+          >
+            <AlertTriangle className="mt-px h-3 w-3 shrink-0" aria-hidden="true" /> May be another series
+          </div>
+        )}
+
         {/* Same file / same scan note (match_session rate_sources
             same_file / same_scan): which other sites serve this copy. */}
         {same && (
@@ -274,6 +298,18 @@ export default function SearchSourceCard({
           <Download className="w-3 h-3" />
           Download
         </Button>
+        {(onTakeOut || onPutBack) && (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-6 w-full gap-1 text-[11px] text-muted-foreground"
+            aria-label={`${onPutBack ? "Put back into its series" : "Not this series"}: ${source.title || source.url} from ${source.site}`}
+            title={onPutBack ? (candidate?.justNow ? "Puts it back into its row" : "Counts from the next search on") : "Takes it out of this row, now and in later searches"}
+            onClick={() => (onPutBack || onTakeOut)(source)}
+          >
+            {onPutBack ? <><Undo2 className="h-3 w-3" /> Put back</> : <><X className="h-3 w-3" /> Not this series</>}
+          </Button>
+        )}
       </div>
     </div>
   );

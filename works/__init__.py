@@ -8,7 +8,8 @@ A leaf: it imports neither `sites` nor `novels` (sites/__init__.py imports novel
 both need cannot live in either) and nothing here is imported until someone looks a name up.
 What makes two names equal is the caller's (resolve.py Resolver `keys`).
 Readers: aio_core/resumable.py (cache folder), aio_core/downloads.py (pruning),
-sites/external_metadata.py (the AniList transport), aio_search_cli.py (_look_up starts the look-up of
-a novel search), novels/search.py (join.py). The comic search does not use it yet.
+sites/external_metadata.py (the AniList transport), aio_search_cli.py (_names_of; starts the look-up of
+a search and of a download that looks for fallback sites), novels/search.py and sites/search_join.py
+(join.py).
 Packaged by UI-source/scripts/prepare-src.js and android/app/build.gradle.kts.
 """

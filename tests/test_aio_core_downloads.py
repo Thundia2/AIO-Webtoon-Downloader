@@ -136,6 +136,23 @@ def test_waiting_items_start_with_settings_saved_after_they_were_queued(tmp_path
         call(svc, "core.shutdown")
 
 
+def test_a_download_that_looks_for_other_sources_knows_what_was_taken_out(tmp_path, monkeypatch):
+    from works import store
+    monkeypatch.setattr(store, "cache_root", lambda: str(tmp_path))
+    entries = [{"kind": "comic", "site": "a", "url": "u", "query": "lamp", "work": "db:1"}]
+    for multi in (True, False):
+        svc, host, _data = make(tmp_path / str(multi), settings={"namesLookup": True, "notThisSeries": entries, "defaults": {"multiSource": multi}})
+        try:
+            call(svc, "core.queue.enqueue", {"url": "u1", "recipe": NEW_TAB})
+            argv = host.starts[0]["argv"]
+            assert ("--names-lookup" in argv, "--not-this-series" in argv) == (multi, multi)
+            if multi:
+                with open(argv[argv.index("--not-this-series") + 1], encoding="utf-8") as f:
+                    assert json.load(f) == entries
+        finally:
+            call(svc, "core.shutdown")
+
+
 def test_unreadable_head_recipe_is_dropped_and_the_next_starts(tmp_path):
     snapshot = {"queue": [
         {"id": "q1", "type": "download", "url": "bad", "displayUrl": "bad", "queuedAt": 1,

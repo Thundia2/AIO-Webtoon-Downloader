@@ -462,6 +462,9 @@ class SearchHit:
     dmca_likely: bool = False
     raw_score: float = 0.0
     is_official: Optional[bool] = None
+    # Where the search answer has them: they tell two series of one name apart, as `year`
+    # does (works/join.py, with a title look-up only).
+    authors: List[str] = field(default_factory=list)
 
 
 @dataclass

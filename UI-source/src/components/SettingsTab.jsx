@@ -2600,10 +2600,11 @@ export default function SettingsTab({ settings, settingsLoaded = true, onSave, o
             className="mt-0.5"
           />
           <div className="flex-1">
-            <Label htmlFor="settings-names-lookup" className="text-xs cursor-pointer">Look up other names in novel searches</Label>
+            <Label htmlFor="settings-names-lookup" className="text-xs cursor-pointer">Look up other names</Label>
             <p className="text-[10px] text-muted-foreground mt-0.5">
               Sends what you type to MangaBaka, and to AniList when MangaBaka does not know it. Sites are then also asked for the
-              series' other names, and each series is one row. Without an answer in 3 seconds the search goes on without it.
+              series' other names, and each series is one row. A download with Multi-source looks for its other sources the same
+              way. Without an answer in 3 seconds the search goes on without it.
             </p>
           </div>
         </div>

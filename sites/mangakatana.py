@@ -325,7 +325,7 @@ class MangaKatanaSiteHandler(BaseSiteHandler):
                     src = img.get("data-src") or img.get("src")
                     if src:
                         cover = src if src.startswith("http") else urljoin(self._BASE_URL, src)
-                alt_node = container.select_one(".text, .alt_name")
+                alt_node = container.select_one(".alt_name")  # ".text" is the whole card
                 if alt_node:
                     txt = alt_node.get_text(" ", strip=True)
                     if txt and txt != title:
