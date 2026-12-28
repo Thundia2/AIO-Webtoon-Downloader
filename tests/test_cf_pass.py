@@ -331,6 +331,9 @@ def test_a_refused_fresh_pass_stops_relaunches_in_every_job(browser):
         assert session_for(site).get(URL, timeout=5).status_code == 403
     assert len(browser.calls) == 1
     assert cf_pass.refuses_fresh_passes(HOST)
+    # ... and it is told apart from a check nobody passed: no button, another message.
+    assert cf_pass.pass_refused(["other.test", HOST]) and not cf_pass.pass_refused(["other.test"])
+    assert not cf_pass.person_may_pass(URL)
     assert cf_pass.stored(HOST) is None
     cf_pass.reset_for_tests()  # a new process: the memo is gone, the stored verdict is not
     cf_pass.allow_quiet_passes()
@@ -702,6 +705,40 @@ def test_no_button_for_what_a_browser_met_instead_of_the_check(browser, ending):
     browser.results = [ending]
     assert cf_pass.obtain(URL) is None and not cf_pass.person_may_pass(URL)
     assert cf_pass.page_for_person([HOST, "other.test"]) == "https://other.test/"
+
+
+def test_the_search_says_when_a_site_refused_its_pass(browser):
+    """What the app's left-out line is written from (aio_search_cli._with_page): a page for a
+    check a person may pass, `pass_refused` for a pass the site refused, neither otherwise."""
+    import aio_search_cli
+
+    handler = types.SimpleNamespace(name="x", base_url=URL, domains=[HOST])
+    entry = {"site": "x", "status": cf_state.NEEDS_CHECK}
+    cf_state.note_check(URL)
+    assert aio_search_cli._with_page(entry, handler).get("page")
+    cf_pass.note_refused(cf_pass.Pass(HOST, passed("x")["cookies"], "UA", time.time(), "quiet", fresh=True), "refused")
+    assert aio_search_cli._with_page(entry, handler) == {**entry, "pass_refused": True}
+    assert aio_search_cli._with_page(entry, None) == entry
+
+
+def test_no_answer_behind_the_check_is_not_a_refused_pass(browser):
+    """Tablet, 2026-12-25: the check was passed, the request sent again with the pass timed
+    out at the site's own server, and the site was closed for hours as "refuses its pass"."""
+    class Slow(Site):
+        def send(self, request, **kwargs):
+            if "cf_clearance" in request.headers.get("Cookie", ""):
+                self.seen.append({"timed_out": True})
+                raise requests.exceptions.ReadTimeout("read timed out")
+            return super().send(request, **kwargs)
+
+    browser.results = [passed("good")]
+    site = Slow({"cf_clearance": "good"})
+    with pytest.raises(requests.exceptions.ReadTimeout):
+        session_for(site).get(URL, timeout=5)
+    assert site.seen[-1] == {"timed_out": True}
+    assert not cf_state.pending_check(URL)  # what the feed calls a refusal by
+    assert cf_pass.refuses_fresh_passes(HOST) is None and not cf_pass.pass_refused([HOST])
+    assert cf_pass.stored(HOST) is not None  # kept for when the site answers again
 
 
 def test_a_pass_for_another_address_is_not_called_refused(browser):

@@ -33,6 +33,7 @@ import os
 from typing import Any
 
 from . import jsval as js
+from . import reference
 from .store.settings_schema import platform_default
 
 # ── Resource Limits (Settings → Resource Limits) ──
@@ -273,6 +274,8 @@ def build_cli_args(args: dict) -> list[str]:
 
     if get("collapseSplits") is True:
         out.append("--collapse-splits")
+        # The reference sources are one more peer list of the collapse (reference.py).
+        out.extend(reference.chapter_flags(a))
 
     disabled = get("disabledSites")
     if isinstance(disabled, list) and disabled:

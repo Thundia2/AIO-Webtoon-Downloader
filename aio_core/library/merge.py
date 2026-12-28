@@ -487,6 +487,20 @@ def merge_series_meta_objects(target_meta: Any, source_metas: list, collate: Opt
     downloaded = set(merged["chapters_downloaded"])
     merged["chapters_skipped_fragments"] = [c for c in _union_labels(all_, "chapters_skipped_fragments")
                                             if c not in downloaded]
+    # What a download dropped on other lists' evidence, {label: "YYYY-MM-DD"} (aio-dl.py
+    # PEER_SKIPS_KEY; no JS ancestor, the key is newer than series-merge.js): per label the
+    # latest day, never a downloaded label, and no key when nothing is left, as it is written.
+    peer_skips: dict = {}
+    for m in all_:
+        record = _prop(m, "chapters_skipped_by_peers")
+        for label, day in (record.items() if isinstance(record, dict) else ()):
+            label = chapter_label(label)
+            if isinstance(day, str) and label not in downloaded and day > peer_skips.get(label, ""):
+                peer_skips[label] = day
+    if peer_skips:
+        merged["chapters_skipped_by_peers"] = peer_skips
+    else:
+        merged.pop("chapters_skipped_by_peers", None)
     ignored = [c for c in _union_labels(all_, "chapters_ignored") if c not in downloaded]
     if ignored:
         merged["chapters_ignored"] = ignored

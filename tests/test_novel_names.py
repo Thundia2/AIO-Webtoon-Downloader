@@ -41,6 +41,9 @@ def item(title, *alts, site="a", **kw):
     ("蛾の王外伝", ["Ga no Ou"], False, None),
     ("Moth King's Lamp", ["Ga no Ou"], False, 0),           # "King's" is another word
     ("Moth King (Fan Fiction)", ["Ga no Ou"], False, None), ("Lord of Lamps", ["Ga no Ou"], True, None), ("Moth King", [], True, None),
+    ("Lamp Realm", ["Ga no Ou", "Blue Elm", "Stone Bird"], False, None),  # a crossover lists the series it borrows from
+    ("Lamp Realm", ["Ga no Ou", "Blue Elm"], False, 0), ("Moth King", ["Ga no Ou", "Blue Elm", "Stone Bird"], False, 0),
+    ("Lamp Realm", ["Ga no Ou", "蛾の王", "Blue Elm", "Stone Bird"], False, 0), ("Lamp Realm", ["蛾の王", "Blue Elm", "Stone Bird"], False, 0),
     ("Mothkings", [], False, None), ("Something Else", [], False, None)])
 def test_which_results_are_of_the_series(title, alts, fan, work):
     (p,) = Join(found(KING), name_key).place([item(title, *alts, fan=fan)])
@@ -200,6 +203,51 @@ def test_a_site_that_answers_after_the_deadline_is_not_asked_again():
     a = Late("a")
     _hits, errors = S.search("moth king", [(a, None)], 0.1, Names(found(KING)))
     assert done.wait(10) and a.names == [] and [e["kind"] for e in errors] == ["slow"]
+
+
+def test_what_a_site_answers_too_late_is_in_the_last_result(monkeypatch):
+    """Without a site past its check no other round would run."""
+    import aio_search_cli as cli
+    done = threading.Event()
+
+    class Late(Asked):
+        def search(self, query, net):
+            assert done.wait(10)
+            return super().search(query, net)
+    late = Late("late", hit("late", "Moth King", 9))
+    monkeypatch.setattr(cli, "novel_sources", lambda: [(types.SimpleNamespace(name=s.site), s) for s in (Asked("a", hit("a", "Moth King", 3)), late)])
+    n = cli._NovelSearch("moth king", types.SimpleNamespace(disable_sites=None, blog_search=False), lambda h: None, None, 0.3, None, None)
+    n.run()
+    before = n.payload()
+    n.update()
+    assert n.payload() == before and [e["site"] for e in before["novel_errors"]] == ["late"]
+    done.set()
+    (a,) = [a for a in n._search._asked if a.source is late]
+    assert a.first.wait(10)
+    n.update()
+    assert {h["site"] for h in n.payload()["novels"]} == {"a", "late"} and n.payload()["novel_errors"] == [] and not n._search.late()
+
+
+def test_a_late_answer_that_cannot_be_read_loses_nothing(monkeypatch, capsys):
+    """With --search-kind both the comics are printed after it."""
+    import aio_search_cli as cli
+    done = threading.Event()
+
+    class Late(Asked):
+        def search(self, query, net):
+            assert done.wait(10)
+            return super().search(query, net)
+    late = Late("late", hit("late", "Moth King", "9"))  # a count that is no number
+    monkeypatch.setattr(cli, "novel_sources", lambda: [(types.SimpleNamespace(name=s.site), s) for s in (Asked("a", hit("a", "Moth King", 3)), late)])
+    n = cli._NovelSearch("moth king", types.SimpleNamespace(disable_sites=None, blog_search=False), lambda h: None, None, 0.3, None, None)
+    n.run()
+    before = n.payload()
+    done.set()
+    (a,) = [a for a in n._search._asked if a.source is late]
+    assert a.first.wait(10) and n._search.late()
+    n.update()
+    assert "could not be added: TypeError" in capsys.readouterr().err
+    assert n.payload() == before and [h["site"] for h in before["novels"]] == ["a"] and [e["site"] for e in before["novel_errors"]] == ["late"]
 
 
 def test_which_names_come_first_waits_for_the_other_sites():

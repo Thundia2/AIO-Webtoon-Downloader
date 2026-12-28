@@ -206,7 +206,8 @@ class Search:
         """The hits in display order, after `timeout`, NAMES_SECONDS and PROBE_SECONDS at the latest,
         however many sites hang. Never raises for a site. The first round asks every site; a later one
         asks those that `passed` their check (site -> its new Net), each from where the check stopped it,
-        and takes in what came too late. Not to be called while another runs."""
+        and takes in what came too late. Not to be called while another runs. After an exception the last
+        round's result still stands."""
         begin = [a for a in self._asked if passed is None or a.source.site in passed]
         for a in begin if passed else ():
             a.thread.join(5.0)  # it met the check, so it makes no more requests
@@ -224,15 +225,19 @@ class Search:
             if a.first.is_set():
                 a.thread.join(max(0.0, turn.end - time.monotonic()))
         view = [a for a in self._asked if a.hits()]
-        self._shown = {a.source.site for a in view}
+        before, self._shown = self._shown, {a.source.site for a in view}
         for e in self.errors():
             if (e["site"], e["kind"]) not in self._said:
                 self._said.add((e["site"], e["kind"]))
                 print(f"[!] {e['site']}: novels could not be searched{' under every name' if e.get('answered') else ''}: {e['message']}", file=sys.stderr)
         # Copies: _arrange writes into the hits, and the next round starts from what the sites said.
-        hits = _arrange(self.query, [(a.source, deepcopy(a.answer)) for a in view], join,
-                        {a.source.site: deepcopy(a.more) for a in view} if join else None, self._taken_out(join))
-        _probe(hits, self._asked, PROBE_SECONDS, join, self._verdicts)
+        try:
+            hits = _arrange(self.query, [(a.source, deepcopy(a.answer)) for a in view], join,
+                            {a.source.site: deepcopy(a.more) for a in view} if join else None, self._taken_out(join))
+            _probe(hits, self._asked, PROBE_SECONDS, join, self._verdicts)
+        except Exception:
+            self._shown = before
+            raise
         for h in hits if not join else ():
             h.fan = False
         return [_sent(h) for h in hits]
@@ -253,6 +258,10 @@ class Search:
             else:
                 out.append({**error(site, TimeoutError()), "kind": "slow", "message": f"no answer in {self.timeout:.0f} seconds"})
         return out
+
+    def late(self) -> bool:
+        """A site answered with hits after the last round had ended: round({}) shows them."""
+        return any(a.hits() and a.answer and a.source.site not in self._shown for a in self._asked)
 
     def refused(self, site: str) -> bool:
         """It showed its check again before it answered anything: its new pass is worth nothing."""

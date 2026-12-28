@@ -46,6 +46,7 @@ from typing import Any
 from novels import job as novel_job
 
 from . import jsval as js
+from . import reference
 from .store.settings_schema import platform_default
 
 U = js.UNDEFINED
@@ -403,6 +404,8 @@ def global_args(s: Any) -> dict:
         hours = g("namesMaxAgeHours")
         ok = isinstance(hours, (int, float)) and not isinstance(hours, bool) and hours >= 0
         out.update(namesLookup=True, namesMaxAgeHours=hours if ok else 24)
+    # Chapter-number references, only beside collapseSplits (reference.py).
+    out.update(reference.chapter_options(s))
     return out
 
 

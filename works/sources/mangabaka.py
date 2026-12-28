@@ -14,6 +14,7 @@ from ..model import COMIC, NOVEL, Work
 from ..rate import Bucket
 
 _API = "https://api.mangabaka.org/v1/series"
+_BY_ID = "https://api.mangabaka.org/v1/source"
 _KINDS = {"novel": NOVEL, "manga": COMIC, "manhwa": COMIC, "manhua": COMIC, "oel": COMIC}
 
 
@@ -32,6 +33,16 @@ class MangaBaka:
         rows = _rows(http.ask("GET", f"{_API}/{work.id}/relationships", params={"limit": 50}))
         found = http.parsed(lambda r: (str(r.get("relation_type") or ""), _work(r.get("series"))), rows)
         return [(label, w) for label, w in found if w]
+
+    def by_anilist(self, anilist_id: Any) -> List[Work]:
+        """The active entries that carry this AniList id: one for 141 of 141 series measured
+        2026-12. Counts against related_bucket (it is not a search). Reader:
+        works/reference.py, for the entry's MangaUpdates id."""
+        d = http.ask("GET", f"{_BY_ID}/anilist/{int(anilist_id)}")
+        rows = (d.get("data") or {}).get("series") if isinstance(d, dict) and isinstance(d.get("data"), dict) else None
+        if not isinstance(rows, list):
+            raise http.Failed("an answer without series")
+        return [w for w in http.parsed(_work, rows) if w]
 
 
 def _rows(d: Any) -> list:

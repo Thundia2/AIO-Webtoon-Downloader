@@ -393,6 +393,7 @@ function FindRow({ row, cover, busy, result, initialOpen, onPatch, onUnlink, onC
           ) : (
             <RowState row={row} />
           )}
+          {row.namesFailed && <span className="text-[11.5px] text-muted-foreground">Its other names couldn't be looked up. After 15 minutes, "Search again" tries once more.</span>}
           {!linked && pinOpen && (
             <div className="flex items-center gap-1.5">
               <Input value={pin} onChange={(e) => setPin(e.target.value)} placeholder="https://…" aria-label={`URL for ${row.folder}`} className="h-7 font-mono text-xs" />

@@ -453,6 +453,11 @@ def test_the_look_up_of_both_kinds_is_one(monkeypatch, tmp_path, capsys):
     assert out["comic_names"] == {"works": [{"id": "fixture:c", "title": "X", "year": None, "url": "https://db/c"}], "via": None, "sources": ["fixture"]}
 
 
+@pytest.mark.parametrize("status, said", [("failed", {"comic_names_failed": True}), ("late", {"comic_names_failed": True}), ("ok", {}), ("cached", {})])
+def test_the_app_is_told_when_a_database_could_not_be_asked(status, said):
+    assert cli._names_payload(Resolution("x", COMIC, notes=[{"source": "db", "status": status}]), "comic_names") == said
+
+
 @pytest.mark.parametrize("sweep, waited", [(True, True), (False, False)])
 def test_a_sweep_has_its_answer_before_the_sites_are_asked(monkeypatch, sweep, waited):
     asked = []

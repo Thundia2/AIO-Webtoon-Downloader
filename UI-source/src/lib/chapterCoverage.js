@@ -125,8 +125,8 @@ export function buildBuckets(breakdown, collapseApplied) {
       color: collapseApplied ? "text-rose-400/75" : "text-rose-400/40",
       strikethrough: collapseApplied,
       tooltip: collapseApplied
-        ? `${breakdown.fragments_dropped} source-only .1/.2/.3/.4 fragment${breakdown.fragments_dropped === 1 ? "" : "s"} dropped — peers don't carry them, treated as duplicate uploads of the integer parent. Toggle collapse off in Settings to keep them.`
-        : `${breakdown.fragments_dropped} source-only .1/.2/.3/.4 fragment${breakdown.fragments_dropped === 1 ? "" : "s"} (collapse is OFF — these are KEPT in the download). Toggle collapse on to drop them as duplicates.`,
+        ? `${breakdown.fragments_dropped} row${breakdown.fragments_dropped === 1 ? "" : "s"} dropped: pieces of a chapter this source also lists whole (X.1, X.2 beside X), and extra decimals of a chapter that fewer than two other lists carry. Turn Collapse split chapters off in Settings to keep them.`
+        : `${breakdown.fragments_dropped} row${breakdown.fragments_dropped === 1 ? "" : "s"} that collapsing would drop: split pieces and unconfirmed extra decimals. Collapse split chapters is off, so they are kept in the download.`,
     });
   }
   return out;
@@ -415,6 +415,75 @@ export function novelScales(compared) {
   });
 }
 
+// Why a database shows nothing: its answer's status, or the note of an answer that has no
+// place here (novels/reference.py beside, which has the shape).
+const NO_ANSWER = {
+  no_match: "could not be matched to this novel for certain", limited: "asks to wait",
+  failed: "gave no answer", late: "gave no answer in time",
+};
+const NO_PLACE = {
+  nothing: (r) => (r.source === "ranobedb" ? "lists no volume in English" : "lists no numbered chapter"),
+  one_record: (r) => `has a single record for all its chapters (${r.note.text})`,
+  no_chapters: () => "has chapters, but no source here lists any",
+  by_volume: () => "begins again at 1 in every volume, the sources here don't",
+  through: () => "counts through the whole story, the sources here begin again in every book",
+  elsewhere: () => "numbers its chapters differently",
+};
+
+/**
+ * What the databases know of a compared novel, for showing beside `scales` (novelScales of
+ * the same answer) and never as one of their strips, which are counted and can be downloaded:
+ * {onScale: [strip, ...] per scale, own: [{name, text, notes}], silent: [{text, title?}]}.
+ * strip: {name, site, count, label, notes}, `site` in the shape the strips draw.
+ */
+export function novelReferences(compared, scales) {
+  const onScale = scales.map(() => []);
+  const own = [];
+  const silent = [];
+  for (const r of compared?.references || []) {
+    const coming = r.coming?.length ? `Announced: ${r.coming.join(", ")}` : null;
+    const about = [
+      r.status === "stale" && { text: "From an older answer", title: r.detail },
+      coming && { text: coming },
+      r.extras && { text: `+${things(r.extras, "other book")}`, title: (r.extra_names || []).join("\n") },
+    ].filter(Boolean);
+    for (const c of r.columns || []) {
+      const one = c.kind === "volumes" ? "volume" : "chapter";
+      if (c.scale == null) {
+        // A list of its own: no line of the sources takes it. For chapters r.note says why.
+        const why = r.note && NO_PLACE[r.note.kind]?.(r);
+        own.push({ name: r.label, text: `${things(c.count, one)}${one === "volume" ? " in English" : ""}: ${c.lists.join(", ")}${c.more_cut ? ` and ${c.more_cut} more` : ""}`,
+          notes: [
+            why && { text: `Not on a line: it ${why}` },
+            c.lists.some((l) => l.includes(":")) && { text: one === "volume" ? "2:5 means part 2, volume 5" : "2:5 means volume 2, chapter 5" },
+            ...about,
+          ].filter(Boolean) });
+        continue;
+      }
+      const labels = compared.scales[c.scale].scale;
+      const present = new Set(c.runs.flatMap(([from, to]) => labels.slice(from, to + 1)));
+      const site = { site: r.label, present, official: new Set(), locked: new Map(), ch: present.size, off: 0 };
+      const { labels: gaps, more } = gapLabels(scales[c.scale].model, site, 6);
+      const lacks = gaps.length ? `Not in it: ${gaps.join(", ")}${more ? ` and ${things(more, "more gap")}` : ""}` : null;
+      onScale[c.scale].push({
+        name: r.label, site, count: things(c.count, one),
+        label: `${r.label}, for comparison: ${things(c.count, one)}${lacks ? `. ${lacks}` : ""}`,
+        notes: [
+          lacks && { text: lacks },
+          c.more_count && { text: `Not on this line: ${c.more.join(", ")}${c.more_cut ? ` and ${c.more_cut} more` : ""}`, title: `${things(c.more_count, one)} it lists that ${c.more_count === 1 ? "has" : "have"} no place among those of the sources here.` },
+          one === "chapter" && { text: "Matched by number only", title: "It gives no chapter names, so equal numbers are taken for equal chapters." },
+          ...about,
+        ].filter(Boolean),
+      });
+    }
+    if (!r.columns?.length) {
+      const why = r.note ? NO_PLACE[r.note.kind]?.(r) : NO_ANSWER[r.status];
+      silent.push({ text: `${r.label} ${why || "gave an answer that is not understood"}${coming ? ` (${coming.toLowerCase()})` : ""}.`, title: r.detail });
+    }
+  }
+  return { onScale, own, silent };
+}
+
 // Why a list is not in the comparison (aio_search_cli.py _unread, novels/search.py error).
 const UNREAD = {
   check: "shows a browser check", rate_limited: "asks to wait", blocked: "refuses the app",
@@ -422,8 +491,9 @@ const UNREAD = {
   unnumbered: "its chapters have no numbers",
 };
 
-/** Whether asking again could bring one of them. */
-export const canReadAgain = (unread) => (unread || []).some((u) => u.kind !== "empty" && u.kind !== "unnumbered");
+/** Whether asking again could bring one of them, or a database that gave no answer. */
+export const canReadAgain = (unread, references) =>
+  (unread || []).some((u) => u.kind !== "empty" && u.kind !== "unnumbered") || (references || []).some((r) => ["limited", "failed", "late"].includes(r.status));
 
 /** coverageLabel for a novel's strip: "2 of 5 volumes, missing or not placed 3-5". */
 export function stripLabel(scale, strip) {

@@ -7,6 +7,33 @@ const SOURCES = { mangabaka: "MangaBaka (CC BY-NC-SA)", anilist: "AniList" };
 const HOMES = { mangabaka: "https://mangabaka.org", anilist: "https://anilist.co" };
 const LINK = "underline decoration-dotted underline-offset-2 hover:text-foreground";
 
+const REFERENCES = {
+  mangaupdates: ["MangaUpdates", "https://www.mangaupdates.com"],
+  atsumaru: ["Atsumaru", "https://atsu.moe"],
+  mangadex: ["MangaDex", "https://mangadex.org"],
+  ranobedb: ["RanobeDB (ODbL)", "https://ranobedb.org"],
+};
+const ANSWERED = new Set(["ok", "cached", "stale"]);
+
+/** Which chapter-number references answered for a chapter map or a comparison: notes = its
+ *  `reference` ([{source, status}], sites/chapter_reference.py Reference.notes). Nothing when
+ *  none did. The credit is a condition of RanobeDB's licence. */
+export function ReferenceCredit({ notes }) {
+  const sources = (notes || []).filter((n) => ANSWERED.has(n.status) && REFERENCES[n.source]).map((n) => n.source);
+  if (!sources.length) return null;
+  return (
+    <p className="text-[10px] text-muted-foreground">
+      Chapter numbers also from{" "}
+      {sources.map((s, i) => (
+        <React.Fragment key={s}>
+          {i > 0 && ", "}
+          <a href={REFERENCES[s][1]} target="_blank" rel="noopener noreferrer" className={LINK}>{REFERENCES[s][0]}</a>
+        </React.Fragment>
+      ))}
+    </p>
+  );
+}
+
 /** The same for many searches at once, without a series to link to (sync/FindSourcesSheet.jsx). */
 export function NameSources({ sources }) {
   if (!sources?.length) return null;

@@ -24,8 +24,10 @@ this, and compares): JS truthiness, String(), parseFloat, Set insertion order,
 and V8's sort for `(a, b) => parseFloat(a) - parseFloat(b)`, which is not a
 consistent order once a label is not a number (jsval.sort explains).
 
-Two deliberate changes. A recorded skipped fragment numbered below 1 no longer
-hides its chapter (see diff()). And diff() re-reads the ledgers AFTER the
+Two deliberate changes. The old JS hid the ledger's `chapters_skipped_fragments`;
+that record belongs to collapse rules that are gone, so it is not read. What
+hides a chapter now is `chapters_skipped_by_peers` (see peer_skipped()). And
+diff() re-reads the ledgers AFTER the
 listing (the old code used the copy read before spawning), so a chapter crossed
 out or downloaded while the check ran counts (plan §15.6, D-P3-6's addition).
 
@@ -37,11 +39,10 @@ loaded from git 1d8e8b5, vs this, on a fixture library and on recorded real list
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 from typing import Any, Callable, Optional
-
-from item_kinds import is_below_first_chapter
 
 from .. import jsval
 from .chapters import extract_chapters_from_files, get_chapters_on_device, get_image_chapters_on_device
@@ -53,8 +54,17 @@ LEDGER = ".aio_series.json"
 LIST_TIMEOUT_MS = 60_000  # main.js: "chapter listing should be fast"
 # A novel's check also reads the folder, and opens a book that another program changed.
 NOVEL_LIST_TIMEOUT_MS = 180_000
+# A listing that also asks the chapter-number references: they may take 45 s of their own
+# (sites/chapter_reference.py DEADLINE_S) before the list is printed.
+REFERENCE_LIST_TIMEOUT_MS = 120_000
 NOVEL_ITEMS = 50  # chapters named in a row; the dialog that shows them all asks the site
 _OUTPUT_EXTS = frozenset({"pdf", "epub", "cbz"})
+# How long a download's "other lists do not have this chapter" is believed
+# (peer_skipped). After it the chapter is offered again, and the download it
+# starts decides again: with fresh site lists, and with the references' kept
+# answers until those are older than settings.chapterReferenceMaxAgeHours (a
+# week by default, so about the same day). User decision, 2026-12-25.
+PEER_SKIP_DAYS = 7
 
 
 # ── small JS idioms ──
@@ -153,8 +163,12 @@ def read_members(folder_path: str, peer_folders: Any) -> Any:
 
 
 def prepare(folder_path: str, *, peer_folders: Any = None, include_volumes: bool = False,
-            collapse_splits: bool = False) -> dict:
+            collapse_splits: bool = False, reference_flags: Any = None) -> dict:
     """The runs one check needs, or {"error": …} when it cannot start.
+
+    reference_flags: aio_core/reference.py chapter_flags of the settings (the chapter-number
+    references of --collapse-splits), or nothing. A listing they are sent with gets the longer
+    time limit ("timeoutMs").
 
     {"meta", "members", "kinds": [...], "runs": [(role, argv | TypeError)], "plan":
     chapters|volumes|with-volumes|split}. Roles: "chapters" (the listing whose
@@ -189,7 +203,7 @@ def prepare(folder_path: str, *, peer_folders: Any = None, include_volumes: bool
         # old code threw it only when it got to that spawn (a two-run check
         # then still reports its chapter half).
         try:
-            return list_argv(meta, extra, language, collapse_splits)
+            return list_argv(meta, extra, language, collapse_splits, folder_path, reference_flags)
         except TypeError as e:
             return e
 
@@ -202,12 +216,19 @@ def prepare(folder_path: str, *, peer_folders: Any = None, include_volumes: bool
     else:
         plan, runs = "split", [("chapters", argv([], chapter_lang)),
                                ("volumes", argv(["--download-volumes"], volume_lang))]
+    asked = any(isinstance(a, list) and "--chapter-reference" in a for _, a in runs)
     return {"meta": meta, "members": members, "kinds": list(kinds), "runs": runs, "plan": plan,
-            "wantChapters": want_chapters, "wantVolumes": want_volumes}
+            "wantChapters": want_chapters, "wantVolumes": want_volumes,
+            **({"timeoutMs": REFERENCE_LIST_TIMEOUT_MS} if asked else {})}
 
 
-def list_argv(meta: Any, extra: list, language: Any, collapse_splits: bool) -> list:
+def list_argv(meta: Any, extra: list, language: Any, collapse_splits: bool,
+              folder_path: Any = None, reference_flags: Any = None) -> list:
     """main.js runList's args after `-u aio-dl.py` (the host adds those).
+
+    reference_flags (prepare) ride only with --collapse-splits on an English chapter list,
+    which is where the engine reads them, and bring --series-dir: the listing finds the
+    series' AniList id in that folder's ledger (aio-dl.py _ask_chapter_reference).
 
     A ledger value that is not text (a numeric site, a list url) raises the
     TypeError Node's spawn threw for it, so the check fails as it did, rather
@@ -223,6 +244,9 @@ def list_argv(meta: Any, extra: list, language: Any, collapse_splits: bool) -> l
     # fragments, and the engine forces collapse off in volume mode anyway.
     if collapse_splits and "--download-volumes" not in extra:
         args.append("--collapse-splits")
+        english = not jsval.truthy(language) or jsval.strict_eq(language, "en")
+        if reference_flags and english and isinstance(folder_path, str) and folder_path:
+            args += ["--series-dir", folder_path, *reference_flags]
     args.append(_get(meta, "url"))
     for i, v in enumerate(args):
         if not isinstance(v, str):
@@ -269,17 +293,23 @@ _UNREAD = {
 }
 # ... of a check the user can pass (its line has a "page"): the UI puts its button beside it.
 _PASSABLE = "{} is showing a browser check, so its {} could not be read. Pass the check to read them."
+# ... of a check that WAS passed, and the site refused the pass (sites/cf_pass.py
+# pass_refused): no button, a person's pass would be refused the same way.
+_PASS_REFUSED = ("{} let this app past its browser check and then refused it all the same, so its {} "
+                 "could not be read. It is tried again in a few hours.")
 # In a --list-chapters line that is news, not the result (aio-dl.py _say_rate_limit).
 PENDING_KEY = "pending"
 
 
-def unread_row(kind: Any, host: Any, page: Any = None, what: str = "chapters") -> dict:
+def unread_row(kind: Any, host: Any, page: Any = None, what: str = "chapters", pass_refused: Any = False) -> dict:
     """The check result for a site that answered with something else than its chapters.
     `page` (sites/cf_pass.py page_for_person) becomes checkPage: what "Pass the check"
     opens, and what updates.py check_passed finds the row by."""
     kind = kind if kind in _UNREAD else "needs_check"
     if kind == "needs_check" and isinstance(page, str) and page:
         return {"error": kind, "message": _PASSABLE.format(jsval.string(host), what), "checkPage": page}
+    if kind == "needs_check" and pass_refused is True:
+        return {"error": kind, "message": _PASS_REFUSED.format(jsval.string(host), what)}
     return {"error": kind, "message": _UNREAD[kind].format(jsval.string(host), what)}
 
 
@@ -299,7 +329,7 @@ def listing_needs_check(reply: dict, what: str = "chapters") -> Optional[dict]:
         return None
     parsed = parse_listing(reply.get("stdout") or "")
     if isinstance(parsed, dict) and parsed.get("error") in _UNREAD:
-        return unread_row(parsed["error"], parsed.get("host"), parsed.get("page"), what)
+        return unread_row(parsed["error"], parsed.get("host"), parsed.get("page"), what, parsed.get("pass_refused"))
     if reply.get("timedOut") and isinstance(parsed, dict) and parsed.get(PENDING_KEY) in _UNREAD:
         return unread_row(parsed[PENDING_KEY], parsed.get("host"), what=what)
     if isinstance(parsed, dict) and parsed.get("error") == "unreadable":
@@ -328,13 +358,39 @@ def run_error(reply: dict, timeout_ms: int = LIST_TIMEOUT_MS) -> Optional[str]:
 
 # ── the diff ──
 
+def peer_skipped(members: list, today: Optional[datetime.date] = None) -> dict:
+    """The labels (a JS Set) the update check does not offer because a download
+    dropped them on other lists' evidence: the ledgers' `chapters_skipped_by_peers`,
+    {label: "YYYY-MM-DD"}, written by aio-dl.py (grep PEER_SKIPS_KEY) for a kept
+    X.1-X.4 that no other list of the series has. The listing this check gets is a
+    list read alone, which keeps such a chapter, so without the record it would be
+    "+1 new" after every download. An entry older than PEER_SKIP_DAYS, or without a
+    readable date, hides nothing: the chapter is offered, and the download it starts
+    decides again."""
+    today = today or datetime.datetime.now(datetime.timezone.utc).date()
+    out: dict = {}
+    for m in members:
+        record = _get(m["meta"], "chapters_skipped_by_peers")
+        if not isinstance(record, dict):
+            continue
+        for label, day in record.items():
+            try:
+                age = (today - datetime.date.fromisoformat(day)).days
+            except (TypeError, ValueError):
+                continue
+            if age < PEER_SKIP_DAYS:
+                out.setdefault(jsval.string(label), None)
+    return out
+
+
 def diff(prepared: dict, result: Any, volume_list: Optional[list], volumes_error: Optional[str], *,
-         file_based: bool, reread: bool = True) -> dict:
+         file_based: bool, reread: bool = True, today: Optional[datetime.date] = None) -> dict:
     """main.js _checkSeriesUpdates after its runs: the listing (`result`, the
     chapter listing's JSON) and the volume labels against the library.
 
     reread: read the ledgers again now (see the header) instead of using the
-    copies prepare() read; a ledger that no longer reads keeps the old copy."""
+    copies prepare() read; a ledger that no longer reads keeps the old copy.
+    today: the day peer_skipped() counts from (tests); default today, UTC."""
     meta = prepared["meta"]
     members = prepared["members"]
     if reread:
@@ -375,16 +431,8 @@ def diff(prepared: dict, result: Any, volume_list: Optional[list], volumes_error
                 downloaded.setdefault(jsval.string(c), None)
         check_mode = "json"
 
-    # Fragments the download path merged away under multi-source consensus
-    # (aio-dl.py _skipped_fragment_labels): never on disk, never "new". Labels
-    # below 1 in the record are from before collapse stopped touching those
-    # numbers: real chapters the folder lacks, so they are offered.
-    skipped: dict = {}
-    for m in members:
-        for c in _iter(_get(m["meta"], "chapters_skipped_fragments")):
-            if is_below_first_chapter(jsval.parse_float(c)):
-                continue
-            skipped.setdefault(jsval.string(c), None)
+    # Dropped by a download on other lists' evidence: never on disk, not "new".
+    skipped = peer_skipped(members, today)
     # Crossed out: reported (struck through, with an undo) but never "new".
     ignored: dict = {}
     for m in members:

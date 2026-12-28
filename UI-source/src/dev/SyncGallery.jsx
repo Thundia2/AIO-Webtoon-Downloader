@@ -171,7 +171,7 @@ const TAB_CASES = [
         const unclear = match("The Lamp Eater", [src("mangahub", "The Lamp Eater", 1)], { unclear: true });
         const states = [
           { candidates: [known, match("Lamps", [src("dynasty", "Lamps", 0.85)])], nameSources: ["mangabaka"] },
-          { candidates: [unclear], nameSources: ["mangabaka"] },
+          { candidates: [unclear], nameSources: ["mangabaka"], namesFailed: true },
           { candidates: [match("Old result", [src("mangapill", "Old result", 0.9)])], state: "error", error: "no connection" },
         ];
         return rows.map((r, i) => ({ ...r, state: "done", error: null, pickUrl: null, pinnedUrl: null, skip: false, multiSource: true, ...states[i % 3] }));

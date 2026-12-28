@@ -970,8 +970,42 @@ def test_a_pass_is_not_blamed_for_another_hosts_check(world, desk):
     for host in ("one.test", "two.test", "moved.test"):
         feed._sites[("novel", host)] = {"site": host, "label": host, "state": check_feed.COMPARING, "pages": [f"https://{host}/"],
                                         "pass": cf_pass.Pass(host, [], "", 0.0, "quiet", fresh=True, answered="new.test" if host == "moved.test" else "")}
-    feed.finish("novel", still_checked=["one.test", "two.test", "moved.test"])
+    feed.finish("novel")
+    for _ in range(2):  # reported once
+        for host in ("one.test", "two.test", "moved.test", "never.test"):
+            feed.refuse("novel", host)
     assert REFUSED == ["two.test", "moved.test"] and not feed.sites()
+
+
+def test_a_pass_that_is_refused_after_the_search_gave_up_on_the_site_is_reported(world, desk, monkeypatch):
+    from novels.sources import Check, Source
+
+    slow = threading.Event()
+
+    class Walled(Source):
+        site, asked = "walled", 0
+
+        def search(self, query, net):
+            Walled.asked += 1
+            if Walled.asked > 1:
+                assert slow.wait(10)
+            cf_state.note_check("https://walled.test/n")
+            raise Check("behind a check")
+
+    monkeypatch.setattr("novels.search._probe", lambda *a: None)
+    monkeypatch.setattr(cli, "novel_sources", lambda: [(Site("walled"), Walled())])
+    feed = check_feed.CheckFeed(person=True)
+    novels = cli._NovelSearch(QUERY, types.SimpleNamespace(disable_sites=""), lambda h: None, None, 0.5, feed, None)
+    novels.run()
+    until(lambda: states(feed) == {"walled": "person"})
+    desk.click("walled.test")
+    feed.look()
+    until(lambda: feed.found("novel"))
+    novels.update()
+    assert REFUSED == [] and novels.payload()["novel_errors"][0]["kind"] == "slow"
+    feed.close()
+    slow.set()
+    until(lambda: REFUSED == ["walled.test"])
 
 
 def test_auto_pick_searches_no_novels_beside_the_comics(world, monkeypatch):

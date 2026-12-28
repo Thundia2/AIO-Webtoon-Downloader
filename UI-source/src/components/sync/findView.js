@@ -6,7 +6,7 @@
 // Rows come from the batch runner (electron/sync/find-sources.js, persisted
 // per target; the hook keeps them in findRows[targetId] by folder):
 //   {folder, query, include, state, candidates[≤5], pickUrl, multiSource,
-//    pinnedUrl, skip, error, searchedAt, nameSources?}
+//    pinnedUrl, skip, error, searchedAt, nameSources?, namesFailed?}
 //   candidate {title, canonicalTitle, year, best, sources[every site],
 //              work?, unclear?, onlyMatch?}
 //   source {site, url, title, cover, rating, chapters, qualityBasis,
@@ -256,6 +256,8 @@ export function findRows(items, rowsByFolder, target, takenOut) {
       pinnedUrl: (r && r.pinnedUrl) || null,
       error: (r && r.error) || null,
       nameSources: (r && r.nameSources) || null,
+      // Of use only while the row can be searched again (searchableAgain).
+      namesFailed: !!(r && r.namesFailed) && r.state === "done" && !confirmed && !skip && !alias,
       skip,
       url,
       linked: alias ? alias.url || alias.identityKey || alias.pcFolder || "" : null,

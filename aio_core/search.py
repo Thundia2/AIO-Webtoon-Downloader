@@ -65,7 +65,7 @@ from typing import Any, Callable, Optional
 
 from works import store as names_store
 
-from . import jsval
+from . import jsval, reference
 from .argv import NETWORK_PRESETS, norm_level
 from .engine import SERIAL_PROFILE_SITES, Engine, Op, failure_text, last_json_line
 from .ops import LongOps
@@ -79,7 +79,8 @@ LOG_CAP = 500
 TAB_OWNER = "search-tab"
 SYNC_OWNER = "sync"
 COMPARE_OWNER = "compare"
-# aio_search_cli.py stops waiting for sites after _COMPARE_LIMIT_S (75 s); the rest is its start.
+# aio_search_cli.py stops waiting for sites after _COMPARE_LIMIT_S (75 s) and for a comic's chapter
+# references after another _REFERENCE_LIMIT_S (20 s); the rest is its start.
 COMPARE_TIMEOUT_MS = 150_000
 
 _IDLE = {"searchId": None, "status": "idle", "query": "", "opts": {}, "results": None, "error": None, "waiting": []}
@@ -143,7 +144,8 @@ def tab_options(stored: dict, opts: Any) -> dict:
     settings every search honours, then the tab's own opts, which win. Was
     useSearch.js runSearch's finalOpts. The tab's "Disable & re-search" passes
     its own disabledSites, so a settings save racing the search cannot drop it."""
-    return {"collapseSplits": stored.get("collapseSplits") is True, **_blogs(stored), **names_options(stored), **_disabled(stored), **jsval.spread(opts)}
+    return {"collapseSplits": stored.get("collapseSplits") is True, **reference.chapter_options(stored), **_blogs(stored),
+            **names_options(stored), **_disabled(stored), **jsval.spread(opts)}
 
 
 def tab_argv_options(stored: dict, shown: dict) -> dict:
@@ -156,7 +158,9 @@ def tab_argv_options(stored: dict, shown: dict) -> dict:
 def sync_options(stored: dict) -> dict:
     """Device Sync's find-sources options: the saved Search-tab options
     (seeded-only unless turned off), the global settings, the network cap.
-    Was sync/find-sources.js _searchOptions, which knew no title look-up."""
+    Was sync/find-sources.js _searchOptions, which knew no title look-up.
+    The chapter-number references are asked here too (user decision: the Find sources
+    button asks them): every search of this path is one the user started from the sheet."""
     so_raw = stored.get("searchOpts")
     # searchKind: a comic on the device must not be linked to a novel.
     so = {k: v for k, v in jsval.spread(so_raw).items() if k != "searchKind"} if jsval.truthy(so_raw) else {}
@@ -165,7 +169,7 @@ def sync_options(stored: dict) -> dict:
     if names:  # in the background, over many folders: a name is asked for at most once a day (works/resolve.py sweep)
         names = {**names, "namesMaxAgeHours": max(24, names["namesMaxAgeHours"]), "namesSweep": True}
     return {**so, **names, "seededOnly": so.get("seededOnly") is not False,
-            "collapseSplits": stored.get("collapseSplits") is True, **_disabled(stored),
+            "collapseSplits": stored.get("collapseSplits") is True, **reference.chapter_options(stored), **_disabled(stored),
             "searchParallelism": capped_parallelism(current, stored.get("networkLimit"))}
 
 
@@ -206,6 +210,7 @@ def build_search_args(query: str, opts: dict) -> list:
         args.append("--multi-source")
     if g("collapseSplits") is True:
         args.append("--collapse-splits")
+        args += reference.chapter_flags(opts)  # for the best match's chapter map
     disabled = g("disabledSites")
     if isinstance(disabled, list) and disabled:
         args += ["--disable-sites", _join(disabled)]
@@ -524,8 +529,13 @@ class Search:
                                     if isinstance(s, str) and s in SERIAL_PROFILE_SITES})))
         path = os.path.join(names_store.cache_root(), f"{op.op_id}.json")
         names_store.write(path, {k: row.get(k) for k in ("kind", "title", "language", "sources")})
-        op.argv = ["--compare-chapters", path,
-                   *(["--collapse-splits"] if self._stored().get("collapseSplits") is True else [])]
+        # A comic's lists are collapsed with the chapter references as one more peer; a novel's
+        # panel shows its own references beside the sites (reference.py; never a download's).
+        stored = self._stored()
+        collapse = stored.get("collapseSplits") is True
+        op.argv = ["--compare-chapters", path, *(["--collapse-splits"] if collapse else []),
+                   *(reference.novel_flags(stored) if row.get("kind") == "novel"
+                     else reference.chapter_flags({"collapseSplits": collapse, **reference.chapter_options(stored)}))]
 
         def done(reply: dict) -> None:
             self.post(lambda: self._compares.pop(key, None) if self._compares.get(key) == op.op_id else None)

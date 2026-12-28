@@ -72,6 +72,8 @@ import time
 import weakref
 from typing import Any, Dict, List, Optional
 
+import requests
+
 from . import cf_state
 
 STORE_ENV = "AIO_CF_PASS_STORE"
@@ -617,6 +619,15 @@ def page_for_person(hosts) -> str:
     return next((page for page in map(cf_state.check_page, hosts) if person_may_pass(page)), "")
 
 
+def pass_refused(hosts) -> bool:
+    """Did one of these checked hosts refuse a pass this app had just earned (so there is
+    no button: person_may_pass)? Then the app must not say the check could not be passed:
+    it was, and the site turned the connection away all the same. Consumers: grep
+    pass_refused (aio_search_cli.py, aio-dl.py, aio_core/library/update_check.py,
+    UI-source/src/lib/checks.js)."""
+    return any(refuses_fresh_passes(host) is not None for host in hosts)
+
+
 def ask_person(pages: List[str], on_result) -> None:
     """The "Pass the check" button: every page in a tab of one window, at once; any
     order, and closing a tab skips that site. on_result(page, pass or None, why) as each
@@ -679,50 +690,76 @@ def _is_check(response: Any, stream: bool) -> bool:
 
 def _on_response(session_ref, response, *args, **kwargs):
     """requests response hook. Returns a replacement response, or None to keep
-    `response`. Never raises: a broken pass must not break a fetch."""
+    `response`. A broken pass must not break a fetch, so nothing of the pass's own is
+    raised. One thing is: the request sent again WITH the pass getting no answer
+    (_NoAnswer). Kept as "still the check", that read as the site refusing its pass and
+    closed the site for REFUSES_TTL_S (tablet, 2026-12-25: manhuaus's server timed out
+    behind its check). The caller gets the timeout it would have got without a check."""
     try:
-        request = response.request
-        if getattr(request, _RESEND_MARK, False):
-            return None
-        stream = bool(kwargs.get("stream"))
-        if not _is_check(response, stream):
-            _accepted_by(response)
-            return None
-        cf_state.note_check(response.url)
-        session = session_ref()
-        if session is None:
-            return None
-        sent_ua = request.headers.get("User-Agent", "")
-        for _ in range(2):  # a saved pass refused -> one fresh one
-            saved = stored(response.url)
-            rejected = (saved.token if saved is not None and saved.sent_in(request.headers.get("Cookie", ""))
-                        and sent_ua == saved.user_agent else None)
-            p = obtain(response.url, rejected=rejected)
-            if p is None:
-                return None
-            p.apply(session.cookies)
-            if _session_default_ua(session) and p.user_agent:
-                session.headers["User-Agent"] = p.user_agent
-            new = _resend(session, request, p, kwargs)
-            if new is None:
-                return None
-            if not _is_check(new, stream):
-                _close(response)
-                _accepted_by(new)
-                kind = cf_state.response_kind(new, stream)
-                if kind:  # past the check, and refused behind it
-                    cf_state.note(new.url, kind)
-                return new
-            _close(new)
-            if not p.sent_in(new.request.headers.get("Cookie", "")):
-                return None  # its cookies are not for this address: nothing was refused
-            note_refused(p, f"refused a fresh pass (sent as {sent_ua[:60]!r})" if p.fresh
-                         else "refused its saved pass")
-            if p.fresh:
-                return None
-        return None
+        return _answer_with_pass(session_ref, response, kwargs)
+    except _NoAnswer as gone:
+        raise gone.error from None
     except Exception:
         return None
+
+
+class _NoAnswer(Exception):
+    """The request sent again with a pass raised `error` (a timeout, a dropped connection)."""
+
+    def __init__(self, error: BaseException) -> None:
+        super().__init__(str(error))
+        self.error = error
+
+
+def _answer_with_pass(session_ref, response, kwargs):
+    """_on_response's work. Raises _NoAnswer; anything else it raises is swallowed there."""
+    request = response.request
+    if getattr(request, _RESEND_MARK, False):
+        return None
+    stream = bool(kwargs.get("stream"))
+    if not _is_check(response, stream):
+        _accepted_by(response)
+        return None
+    cf_state.note_check(response.url)
+    session = session_ref()
+    if session is None:
+        return None
+    sent_ua = request.headers.get("User-Agent", "")
+    for _ in range(2):  # a saved pass refused -> one fresh one
+        saved = stored(response.url)
+        rejected = (saved.token if saved is not None and saved.sent_in(request.headers.get("Cookie", ""))
+                    and sent_ua == saved.user_agent else None)
+        p = obtain(response.url, rejected=rejected)
+        if p is None:
+            return None
+        p.apply(session.cookies)
+        if _session_default_ua(session) and p.user_agent:
+            session.headers["User-Agent"] = p.user_agent
+        try:
+            new = _resend(session, request, p, kwargs)
+        except requests.RequestException as exc:
+            # Not a verdict on the pass, and no longer "behind a check": the site
+            # did not answer. Off the record as a check, or the search's feed
+            # (sites/check_feed.py _one, refuse) calls the pass refused.
+            cf_state.note_failed(response.url, f"no answer behind its check: {type(exc).__name__}")
+            raise _NoAnswer(exc)
+        if new is None:
+            return None
+        if not _is_check(new, stream):
+            _close(response)
+            _accepted_by(new)
+            kind = cf_state.response_kind(new, stream)
+            if kind:  # past the check, and refused behind it
+                cf_state.note(new.url, kind)
+            return new
+        _close(new)
+        if not p.sent_in(new.request.headers.get("Cookie", "")):
+            return None  # its cookies are not for this address: nothing was refused
+        note_refused(p, f"refused a fresh pass (sent as {sent_ua[:60]!r})" if p.fresh
+                     else "refused its saved pass")
+        if p.fresh:
+            return None
+    return None
 
 
 def _accepted_by(response) -> None:

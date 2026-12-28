@@ -20,6 +20,7 @@ queue/dismiss and cross-outs patch it, restore after a core restart).
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import random
@@ -157,8 +158,7 @@ def fixture(tmp_path):
 
     plain = j(root, "Plain")
     ledger(plain, {"url": "https://www.site.com/plain/", "site": "asura", "title": "Plain", "status": "Completed",
-                   "chapters_downloaded": [1, "2", "3.5"], "chapters_ignored": ["5", 6],
-                   "chapters_skipped_fragments": ["4.1"]})
+                   "chapters_downloaded": [1, "2", "3.5"], "chapters_ignored": ["5", 6]})
     for name in ["Plain Ch 1.pdf", "Plain Ch 2~5.cbz", "Plain Ch 3-4.pdf", "Ch.006 - x.cbz", ".hidden Ch 7.pdf",
                  "notes.txt", "Plain Ch extra.epub", "Plain Ch 10a.PDF"]:
         write(j(plain, name))
@@ -223,7 +223,7 @@ def fixture(tmp_path):
     ledger(main, {"url": "https://x/fk", "site": "s", "hid": "h", "chapters_downloaded": ["1", "2"],
                   "chapters_ignored": ["9"]})
     ledger(fork, {"url": "https://x/fk", "site": "s", "hid": "h", "title": "Forked", "chapters_downloaded": ["3"],
-                  "chapters_ignored": ["8"], "chapters_skipped_fragments": ["4.5"]})
+                  "chapters_ignored": ["8"]})
     write(j(fork, "Forked Ch 4.cbz"))
     ledger(junk, b"{not json")
     ledger(arr, [1, 2])
@@ -806,21 +806,64 @@ def test_cancel_between_a_series_two_listings_starts_no_second_one(tmp_path):
     upd.stop()
 
 
+# What a download dropped on other lists' evidence (aio-dl.py PEER_SKIPS_KEY). The old JS knew
+# only the list `chapters_skipped_fragments`, which is no longer read, so the fixture above
+# has neither key and these cases stand apart from the JS comparison.
+
+_TODAY = datetime.date(2026, 12, 25)
+
+
+def _peer_skip_folder(tmp_path, record, **more):
+    folder = str(tmp_path / "Series")
+    ledger(folder, {"url": "https://x/s", "chapters_downloaded": ["1", "99"], **record, **more})
+    for n in ("1", "99"):
+        write(os.path.join(folder, f"Series Ch {n}.cbz"))
+    return folder
+
+
 @pytest.mark.parametrize("file_based", [False, True])
-def test_openers_collapse_used_to_drop_are_offered(tmp_path, file_based):
-    """A folder downloaded while collapse still treated 0.x as fragments kept one
-    opener and recorded the others as skipped. The record must not hide them;
-    recorded fragments from 1 up stay hidden."""
-    folder = str(tmp_path / "Berserk")
-    ledger(folder, {"url": "https://x/berserk", "chapters_downloaded": ["0.16", "1", "52"],
-                    "chapters_skipped_fragments": ["0.01", "0.1", "52.1"]})
-    for n in ("0~16", "1", "52"):
-        write(os.path.join(folder, f"Berserk Ch {n}.cbz"))
-    prep = U.prepare(folder, collapse_splits=True)
-    got = U.diff(prep, {"chapters": ["0.01", "0.02", "0.1", "0.16", "1", "52", "52.1"]}, None, None,
-                 file_based=file_based)
-    assert got["newChapters"] == ["0.01", "0.02", "0.1"]
-    assert got["total"] == 6
+@pytest.mark.parametrize("day, offered", [
+    ("2026-12-25", False),   # dropped today
+    ("2026-12-19", False),   # six days ago: still believed
+    ("2026-12-18", True),    # a week ago: looked at again
+    ("2025-01-01", True),
+    ("2026-12-30", False),   # a clock that ran ahead does not expire the record
+    ("yesterday", True),     # no readable date: hides nothing
+    (None, True),
+])
+def test_a_chapter_dropped_by_peers_is_hidden_for_a_week(tmp_path, file_based, day, offered):
+    folder = _peer_skip_folder(tmp_path, {"chapters_skipped_by_peers": {"99.4": day}})
+    got = U.diff(U.prepare(folder, collapse_splits=True), {"chapters": ["1", "99", "99.4", "100"]}, None, None,
+                 file_based=file_based, today=_TODAY)
+    assert got["newChapters"] == (["99.4", "100"] if offered else ["100"])
+    assert got["total"] == (4 if offered else 3)
+
+
+def test_the_record_of_the_old_collapse_rules_hides_nothing(tmp_path):
+    """`chapters_skipped_fragments` listed what the rules before 2026-12 dropped. Under the
+    present rules a list read alone no longer shows most of those labels, and what it does
+    show is a chapter the folder lacks."""
+    folder = _peer_skip_folder(tmp_path, {"chapters_skipped_fragments": ["0.01", "52.1"]})
+    got = U.diff(U.prepare(folder, collapse_splits=True), {"chapters": ["0.01", "1", "52.1", "99"]}, None, None,
+                 file_based=False, today=_TODAY)
+    assert got["newChapters"] == ["0.01", "52.1"]
+
+
+@pytest.mark.parametrize("record", [["99.4"], "99.4", 7, {"99.4": 20261225}])
+def test_a_peer_record_of_another_shape_is_ignored(tmp_path, record):
+    folder = _peer_skip_folder(tmp_path, {"chapters_skipped_by_peers": record})
+    got = U.diff(U.prepare(folder), {"chapters": ["1", "99", "99.4"]}, None, None, file_based=False, today=_TODAY)
+    assert got["newChapters"] == ["99.4"]
+
+
+def test_peer_records_of_every_folder_of_a_series_count(tmp_path):
+    main, fork = str(tmp_path / "S"), str(tmp_path / "S (2)")
+    ledger(main, {"url": "https://x/s", "site": "s", "hid": "h", "chapters_downloaded": ["1"]})
+    ledger(fork, {"url": "https://x/s", "site": "s", "hid": "h", "chapters_downloaded": ["2"],
+                  "chapters_skipped_by_peers": {"2.4": "2026-12-24"}})
+    got = U.diff(U.prepare(main, peer_folders=[fork]), {"chapters": ["1", "2", "2.4", "3"]}, None, None,
+                 file_based=False, today=_TODAY)
+    assert got["newChapters"] == ["3"]
 
 
 # A site showing a Cloudflare check must never read as "up to date"
@@ -847,6 +890,17 @@ def test_a_listing_stopped_by_a_check_is_an_error_row(sweep_lib):
     row = one_row(sweep_lib, "T (hid=x)\n" + BLOCKED, 1)
     assert (row["state"], row["error"]) == ("error", "needs_check")
     assert "x.org" in row["errorMessage"] and "cannot get past" in row["errorMessage"] and "checkPage" not in row
+
+
+def test_a_refused_pass_is_not_called_a_check_nobody_can_pass():
+    """Tablet, 2026-12-25: the check was passed and the site refused the pass; the row said
+    "cannot get past"."""
+    said = json.dumps({"error": "needs_check", "host": "x.org", "pass_refused": True})
+    row = U.listing_needs_check({"stdout": said})
+    assert row["error"] == "needs_check" and "checkPage" not in row
+    assert "refused it all the same" in row["message"] and "cannot get past" not in row["message"]
+    assert "cannot get past" in U.unread_row("needs_check", "x.org", pass_refused="yes")["message"]  # only a real True
+    assert "checkPage" in U.unread_row("needs_check", "x.org", "https://x.org/", pass_refused=True)  # a page wins
 
 
 @pytest.mark.parametrize("kind,says", [("rate_limited", "x.org is rate limited by the site"),

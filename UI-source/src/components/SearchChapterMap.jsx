@@ -22,6 +22,7 @@ import { cn } from "@/lib/utils";
 import { ChevronDown, Info } from "lucide-react";
 import { coverageModel } from "@/lib/chapterCoverage";
 import { CoverageHeadline, CoverageSummary, CoverageGrid } from "@/components/ChapterCoverage";
+import { ReferenceCredit } from "@/components/NamesCredit";
 
 export default function SearchChapterMap({ chapterMap }) {
   const [expanded, setExpanded] = useState(false);
@@ -58,6 +59,8 @@ export default function SearchChapterMap({ chapterMap }) {
         <div className="px-4 pb-4 pt-2 border-t bg-background/50 animate-slide-up">
           <CoverageSummary model={model} sites={sites} />
           <CoverageGrid model={model} sites={sites} />
+          {/* The references that were one more list of the collapse (aio_search_cli.py build_chapter_map). */}
+          <ReferenceCredit notes={chapterMap.reference} />
         </div>
       )}
     </div>

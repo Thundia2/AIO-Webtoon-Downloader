@@ -579,6 +579,23 @@ def test_a_comparison_ends_with_its_panel_or_a_new_search(rig, end):
     assert not os.path.exists(path)
 
 
+def test_a_comparison_asks_the_references_of_its_kind(rig):
+    """A comic's: one more list of the collapse. A novel's: shown beside the sites (aio_core/reference.py)."""
+    host, _, svc, _, stored = rig
+    stored.update(chapterReference={"mangadex": True}, novelReference={"ranobedb": True})
+
+    def tail(n, row):
+        call(svc, "core.search.compare", opId=f"o{n}", key=f"k{n}", row=row)
+        params = host.wait_exec(n)
+        host.finish(params["opId"], {"stdout": json.dumps({"compare": {"kind": row["kind"], "map": None, "unread": []}})})
+        return params["argv"][2:]
+
+    assert tail(1, ROW) == ["--collapse-splits", "--chapter-reference", "mangadex"]
+    assert tail(2, {**ROW, "kind": "novel"}) == ["--collapse-splits", "--novel-reference", "ranobedb"]
+    stored["collapseSplits"] = False
+    assert tail(3, ROW) == []
+
+
 def test_a_comparison_that_fails_says_why(rig):
     host, ev, svc, _, _ = rig
     call(svc, "core.search.compare", opId="o", key="k", row=ROW)

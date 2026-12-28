@@ -65,6 +65,9 @@ out.again2 = C.againOptions({ multiSource: true, disabledSites: ["x"], collapseS
 out.partly = C.leftOutChecks({ novelErrors: [{ site: "a", kind: "check", page: "https://a.test", answered: true }, { site: "b", kind: "check", answered: true }], checks: state(), startedAt: 100 });
 const again = (at) => C.leftOutChecks({ novelErrors: [{ site: "a", kind: "check", page: "https://a.test", at }], checks: state({ host: "a.test", state: "passed", at: 200 }), startedAt: 100 });
 out.checkedAgain = [names(again(300)), names(again(150))];
+// A pass the site refused is not a check nobody can pass (sites/cf_pass.py pass_refused).
+out.refused = C.leftOutChecks({ health: [{ site: "r", status: "needs_check", pass_refused: true }, { site: "s", status: "needs_check" }],
+  novelErrors: [{ site: "n", kind: "check", pass_refused: true }], checks: state(), startedAt: 100 });
 out.hosts = ["https://WWW.A.test:8080/x", "file:///a", "nonsense", undefined].map(C.hostOf);
 const row = (page, more) => ({ state: "error", checkPage: page, ...more });
 out.blocked = C.blockedSites([row("https://b.test/1"), row("https://a.test/1"), row("https://www.b.test/2"),
@@ -82,7 +85,8 @@ console.log(JSON.stringify(out));
         "hosts": ["a.test", "", "", ""],
         "rest": ["https://www.b.test", "https://c.test"], "again2": {"multiSource": True},
         "checkedAgain": [{"stuck": [], "todo": ["a"], "again": []}, {"stuck": [], "todo": [], "again": ["a"]}],
-        "partly": {"stuck": [], "todo": [{"name": "a", "page": "https://a.test", "listening": False, "answered": True}], "again": []},
+        "refused": {"stuck": ["s"], "refused": ["r", "n"], "todo": [], "again": []},
+        "partly": {"stuck": [], "refused": [], "todo": [{"name": "a", "page": "https://a.test", "listening": False, "answered": True}], "again": []},
         "blocked": [["b.test", 3], ["a.test", 1]],
     }
 

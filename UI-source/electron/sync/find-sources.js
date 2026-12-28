@@ -39,7 +39,7 @@
 // for shutdownNow().
 //
 // Row: {folder, query, include, state, candidates[≤5], pickUrl, multiSource,
-//       pinnedUrl, skip, error, searchedAt, nameSources?}
+//       pinnedUrl, skip, error, searchedAt, nameSources?, namesFailed?}
 //   state: queued | searching | done | error | cancelled
 //   candidate: {title, canonicalTitle, year, best, sources:[source, all sites],
 //               chapterMap?, work?, unclear?, onlyMatch?}
@@ -64,6 +64,8 @@
 //     their title scores.
 //   nameSources: the title databases that knew the name (["mangabaka"]): the
 //     sheet credits them, a condition of MangaBaka's licence.
+//   namesFailed: a title database could not be asked, so the search ran under
+//     the folder's name alone; asked again after works/resolve.py _FAILED_AGE_S.
 //   source: {site, url, title, cover, rating, chapters, qualityBasis,
 //            qualityReason, edition, titleMatch, admitted?}
 //     admitted "database": another name of the series found it, not the query.
@@ -374,6 +376,7 @@ class FindSources {
           row.candidates = found;
           row.multiSource = multiSource === true;
           row.nameSources = _nameSources(json);
+          row.namesFailed = !!(json && json.comic_names_failed === true);
           row.state = "done";
           if (row.pickUrl && !_listsUrl(row.candidates, row.pickUrl)) row.pickUrl = null;
         } catch (e) {
@@ -446,6 +449,7 @@ class FindSources {
         row.pickUrl = null;
         row.multiSource = null;
         row.nameSources = null;
+        row.namesFailed = false;
         row.error = null;
       }
     }

@@ -144,6 +144,11 @@ def test_a_failure_is_no_answer_and_only_sweeps_remember_it(make):
     assert not r.selected and r.notes == [{"source": "fake", "status": "failed", "detail": "status 500"}]
     make(src, sweep=True).ask("Elm", NOVEL).result()
     assert len(src.calls) == 1
+    later = make(src, sweep=True)
+    later._store._now = lambda: time.time() + 16 * 60  # not for long: a short outage must not cost a day
+    later.ask("Elm", NOVEL).result()
+    assert len(src.calls) == 2
+    src.calls.pop()
     src.fail = None
     assert ids(make(src).ask("Elm", NOVEL).result()) == ["1"]
     assert ids(make(src, sweep=True).ask("Elm", NOVEL).result()) == ["1"] and len(src.calls) == 2

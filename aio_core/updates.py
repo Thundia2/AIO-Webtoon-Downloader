@@ -53,7 +53,7 @@ import traceback
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Callable, Optional
 
-from . import checks, jsval
+from . import checks, jsval, reference
 from .engine import Engine, Op
 from .library import update_check as U
 from .ops import LongOps
@@ -225,7 +225,10 @@ class _Check:
             settings = self._svc.settings()
             self._file_based = jsval.truthy(settings.get("useFileBasedChapterCheck"))
             prepared = U.prepare(self.folder, peer_folders=self._peers, include_volumes=self._include_volumes,
-                                 collapse_splits=settings.get("collapseSplits") is True)
+                                 collapse_splits=settings.get("collapseSplits") is True,
+                                 reference_flags=reference.chapter_flags(
+                                     {"collapseSplits": settings.get("collapseSplits") is True,
+                                      **reference.chapter_options(settings)}))
         except Exception as e:  # noqa: BLE001 - one odd ledger must not stop a sweep
             prepared = {"error": "check_failed", "message": str(e) or type(e).__name__}
         if "error" in prepared:
@@ -335,7 +338,8 @@ class _Check:
             check = jsval.get(self._listing, "check_pending")
             if jsval.truthy(check) and U.result_row({}, r)["state"] == "uptodate":
                 # Nothing new in a list that may be short: not known to be up to date.
-                r = U.unread_row(jsval.get(self._listing, "check_kind"), check, jsval.get(self._listing, "check_page"))
+                r = U.unread_row(jsval.get(self._listing, "check_kind"), check, jsval.get(self._listing, "check_page"),
+                                  pass_refused=jsval.get(self._listing, "check_pass_refused"))
         except Exception as e:  # noqa: BLE001 - the old handler's catch → check_failed
             r = {"error": "check_failed", "message": str(e) or type(e).__name__}
         self._begin()

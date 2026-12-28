@@ -3,9 +3,11 @@
 What this module owns
 ---------------------
 1. **The namespaces.** Chapter state stays where it has always been, at the top
-   level: ``chapters_downloaded``, ``chapters_skipped_fragments``,
-   ``chapters_ignored``, ``final_file_chapters``, ``format``, ``language`` and
-   ``total_available_at_download``. Volume state lives in one optional
+   level: ``chapters_downloaded``, ``chapters_skipped_by_peers`` (what a
+   download dropped on other lists' evidence, {label: day}; aio-dl.py
+   PEER_SKIPS_KEY), ``chapters_skipped_fragments`` (its predecessor, carried
+   but no longer read), ``chapters_ignored``, ``final_file_chapters``,
+   ``format``, ``language`` and ``total_available_at_download``. Volume state lives in one optional
    sub-object::
 
        "volumes": {"schema": 1, "downloaded": [...], "ignored": [...],
@@ -385,7 +387,7 @@ def merge_volume_run(
     """
     chapter_owned = {
         "format", "language", "chapters_downloaded", "chapters_ignored",
-        "chapters_skipped_fragments", "final_file_chapters",
+        "chapters_skipped_fragments", "chapters_skipped_by_peers", "final_file_chapters",
         "total_available_at_download", "last_downloaded_at", "download_volumes",
     }
     bad = chapter_owned.intersection(shared)

@@ -10,6 +10,7 @@ What makes two names equal is the caller's (resolve.py Resolver `keys`).
 Readers: aio_core/resumable.py (cache folder), aio_core/downloads.py (pruning),
 sites/external_metadata.py (the AniList transport), aio_search_cli.py (_names_of; starts the look-up of
 a search and of a download that looks for fallback sites), novels/search.py and sites/search_join.py
-(join.py).
+(join.py), sites/chapter_reference.py (the chapter-number references: sources/mangaupdates.py and
+sources/mangadex_numbers.py, which are clients only and not in sources._SOURCES).
 Packaged by UI-source/scripts/prepare-src.js and android/app/build.gradle.kts.
 """

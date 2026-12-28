@@ -186,6 +186,18 @@ class AtsumaruSiteHandler(BaseSiteHandler):
                 for s in (manga.get("scanlators") or [])
                 if isinstance(s, dict) and s.get("id")
             },
+            # This entry's ids at the title databases, as text, those it has
+            # (measured 2026-12: mangaUpdatesId is the base-36 form). They ride
+            # the same payload. Reader: sites/chapter_reference.py, which takes
+            # an Atsumaru entry as the same series only when an id agrees.
+            "_database_ids": {
+                name: str(manga[field])
+                for name, field in (
+                    ("anilist", "anilistId"), ("manga_updates", "mangaUpdatesId"),
+                    ("mangabaka", "mangaBakaId"), ("my_anime_list", "malId"),
+                )
+                if manga.get(field)
+            },
         }
 
         authors = self._parse_people(manga.get("authors"))
@@ -225,6 +237,18 @@ class AtsumaruSiteHandler(BaseSiteHandler):
             return payload.get("chapters") or []
         except Exception:
             return []
+
+    def reference_numbers(self, context: SiteComicContext, scraper) -> List[Any]:
+        """The chapter text of EVERY row of the series, for sites/chapter_reference.py. Unlike
+        get_chapters it raises when the full list cannot be read and never falls back to the
+        partial lists: a reference with holes reads as "these chapters do not exist". [] when
+        the site gives no full list for the series (adult titles without a login)."""
+        slug = context.identifier
+        payload = self._api_get(scraper, "/api/manga/allChapters", params={"mangaId": slug}).json()
+        entries = payload.get("chapters") if isinstance(payload, dict) else None
+        if not isinstance(entries, list):
+            raise RuntimeError("Atsumaru: an answer without a chapter list")
+        return [self._parse_chapter_entry(slug, e, fallback_index=i).get("chap") for i, e in enumerate(entries, 1)]
 
     def _fetch_chapter_batch(self, slug: str, page: int, scraper) -> Dict:
         response = self._api_get(

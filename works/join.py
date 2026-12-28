@@ -29,6 +29,7 @@ _NAMED_ENOUGH = 3        # letters of a name that may be found inside a title, 2
 
 # Scripts that write no spaces around a name, Hangul for its particles.
 _NO_SPACES = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af\u0e00-\u0e7f]")
+_LATIN = re.compile(r"[A-Za-z]")
 _ARTICLE = re.compile(r"^(?:the|an?)\s+", re.I)
 _EDITION = re.compile(r"\s*[(\[]\s*(?:volume|vol|ln|wn|light novel|web ?novel(?: [a-z]{2})?|novel|official)\s*[)\]]\s*$", re.I)
 # In parentheses and no author: "(Official)", "(Season 2)".
@@ -109,6 +110,18 @@ class Join:
         return [n for k, n in out.items() if k and k != self._key(self.found.query)]
 
     # -- placing --
+    def _of_several(self, item: Item) -> bool:
+        """Its other names are names of several series: a crossover ("One Piece, Harry Potter, Naruto")
+        whose site does not call it a fan's work. Only names in Latin letters say so: those of one
+        series are few there, while a novel's native and translated names are many. Among 71 recorded
+        novel searches none is hit by it; without the limit to Latin letters two right ones are. For
+        comics there is no such evidence: hardly any site sends three other names."""
+        keys = {self._key(a): a for a in item.alts}
+        keys = {k: a for k, a in keys.items() if k and k != self._key(item.title)}
+        mine = [a for k, a in keys.items() if any(k in names for names in (*self._main, *self._other))]
+        others = [a for a in keys.values() if a not in mine and _LATIN.search(a) and not _NO_SPACES.search(a)]
+        return len(mine) == 1 and bool(_LATIN.search(mine[0])) and len(others) >= 2
+
     def extends(self, title: str) -> bool:
         """The title is a name of the series and something more: a sequel, a fan's work."""
         title = _EDITION.sub("", _plain(title))
@@ -127,7 +140,7 @@ class Join:
             own = self._key(i.title)
             mine = {w for w, names in enumerate(self._main) if own in names} or {w for w, names in enumerate(self._other) if own in names}
             fits = set() if i.fan else set(mine)
-            if not i.fan and (mine or not self.extends(i.title)):
+            if not i.fan and (mine or not (self.extends(i.title) or self._of_several(i))):
                 others = self._keys(i.alts)
                 fits |= {w for w, names in enumerate(self._main) if others & names}
             out.append(Place(min(fits), True) if len(fits) == 1 else Place(None, bool(fits), bool(fits)))

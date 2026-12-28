@@ -13,7 +13,7 @@ manga's name finds the novel. The rules and their figures: measured on recorded 
 
 One request per (source, question) at a time, whoever asks: a search for comics and novels
 together would otherwise take two places in the queue for one answer. Only answers are
-stored. A failure leaves a mark that background sweeps respect for a day and a person's
+stored. A failure leaves a mark that background sweeps respect for 15 minutes and a person's
 search ignores.
 """
 
@@ -38,7 +38,7 @@ SWEEP_WAIT_S = 60.0   # a sweep may wait for its turn; a person's search never d
 WAIT_SWEEP_S = 300.0  # from ask() on, for a sweep: two sources with a turn to wait for at each request
 _SWEEP_LEAVES = 2     # places of a burst a sweep leaves to people
 _SHARED_S = 10.0      # how long an answer or a failure serves the other half of the same search
-_FAILED_AGE_S = 86400.0
+_FAILED_AGE_S = 900.0  # the sheet names it (UI-source/src/components/sync/FindSourcesSheet.jsx, grep namesFailed)
 
 
 def select(works: Sequence[Work], query: str, kind: str, key: Key) -> Tuple[Tuple[Work, ...], Tuple[Work, ...]]:
@@ -112,7 +112,7 @@ class Resolver:
     def __init__(self, keys: Dict[str, Key], sources: Optional[Sequence[Any]] = None, *, max_age_h: float = 24.0,
                  sweep: bool = False, store: Optional[Store] = None, rate: Optional[Rate] = None) -> None:
         """sweep: a background run over many titles. It waits for its turn at a database, and
-        does not ask again about what failed within a day."""
+        does not ask again within _FAILED_AGE_S about what failed."""
         self._keys, self._max_age_s, self._sweep = keys, max_age_h * 3600.0, sweep
         self._sources = _sources.configured() if sources is None else list(sources)
         self._store, self._rate = store or Store("names"), rate or Rate()
@@ -177,7 +177,7 @@ class Resolver:
         if isinstance(rows, list):
             return rows, "cached", ""
         if self._sweep and self._store.get(f"failed|{key}", _FAILED_AGE_S):
-            return None, "failed", "not asked again today"
+            return None, "failed", "failed a moment ago, not asked again yet"
         if not self._rate.take(bucket, *((SWEEP_WAIT_S, _SWEEP_LEAVES) if self._sweep else ())):
             return None, "limited", ""
         try:

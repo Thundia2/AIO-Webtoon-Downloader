@@ -66,7 +66,9 @@ import series_ledger
 # packaging lists as above.
 import atomic_io
 from sites import get_handler_by_name, get_handler_for_url
-from sites.chapter_merger import group_chapters_for_download, _extract_chapter_num
+from sites.chapter_merger import (
+    UNCONFIRMED_KEEPER, PeerEvidence, collapse_chapters, group_chapters_for_download, _extract_chapter_num,
+)
 from sites.base import (
     SiteComicContext,
     ChapterPageUnavailableError,
@@ -1773,6 +1775,49 @@ def _split_listable_and_locked(
     return by_label, locked_labels
 
 
+def _collapsed_listing(
+    readable: List[Dict[str, Any]],
+    pool: List[Dict[str, Any]],
+    choose: Callable[[List[Dict[str, Any]]], Optional[Dict[str, Any]]],
+    peers: Optional[PeerEvidence] = None,
+) -> List[str]:
+    """--list-chapters' labels under --collapse-splits: those a download with the
+    same `peers` would save (None: a list read alone, which is what the app's
+    update check gets). `readable`: the version chosen for each number;
+    `choose`: the selector that chose it, or None for a number to skip.
+
+    The placeholders of `pool` go through the grouping too, as they do in the
+    download (grep _drop_placeholder_chapters): a chapter with a locked part is
+    dropped whole there, so listing its readable part (5.1 of 5.1 + locked 5.2)
+    would show "+1 new" forever. The selector decides about a number without a
+    chosen readable version: under --no-group-fallback the download skips one
+    that --group does not have, and then it takes no part in the grouping.
+    """
+    groups = group_chapters_for_download(
+        _listing_rows(readable, pool, choose), collapse_splits=True, peers=peers,
+    )
+    return [g.label for g in groups if not any(is_placeholder_chapter(p) for p in g.parts)]
+
+
+def _listing_rows(
+    readable: List[Dict[str, Any]],
+    pool: List[Dict[str, Any]],
+    choose: Callable[[List[Dict[str, Any]]], Optional[Dict[str, Any]]],
+) -> List[Dict[str, Any]]:
+    """The rows _collapsed_listing groups: `readable` plus the placeholder chosen
+    for each number that has no readable version. Also what the listing asks the
+    chapter references by (grep _ask_chapter_reference): asked by the readable
+    rows alone, a locked 3 beside readable 3.2 and 3.4 would not ask, and the
+    download, which does, would then keep or drop another set than was listed."""
+    have = {_chap_as_float(c.get("chap")) for c in readable}
+    rest: Dict[float, List[Dict[str, Any]]] = {}
+    for ch in pool:
+        num = _chap_as_float(ch.get("chap"))
+        if num is not None and num not in have:
+            rest.setdefault(num, []).append({**ch, "chap": f"{num:g}"})
+    return [*readable, *(c for c in map(choose, rest.values()) if c and is_placeholder_chapter(c))]
+
+
 def _drop_placeholder_chapters(
     chapters: List[Dict[str, Any]],
 ) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
@@ -1920,6 +1965,62 @@ def _argv_for_primary_switch(
         "--primary-switched-from", from_site,
         new_url,
     ]
+
+
+# Ledger key: {label: "YYYY-MM-DD"} of the chapters a run's peer data dropped
+# and a list read alone keeps (sites/chapter_merger.py UNCONFIRMED_KEEPER, the
+# only such drop). The app's update check reads lists alone, so without this
+# record it would offer each as "+1 new" forever. Reader:
+# aio_core/library/update_check.py diff, which ignores an entry older than a
+# week so a chapter that peers start to list is looked at again.
+PEER_SKIPS_KEY = "chapters_skipped_by_peers"
+
+
+def _chapter_reference_arg(text: str) -> Tuple[str, ...]:
+    """argparse type of --chapter-reference: the sources, validated
+    (sites/chapter_reference.py parse_sources)."""
+    from sites.chapter_reference import parse_sources
+    try:
+        return parse_sources(text)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e))
+
+
+def _novel_reference_arg(text: str) -> Tuple[str, ...]:
+    """argparse type of --novel-reference (novels/reference.py parse_sources)."""
+    from novels.reference import parse_sources
+    try:
+        return parse_sources(text)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e))
+
+
+def _merge_peer_skips(
+    existing_meta: Dict[str, Any],
+    dropped_labels: Iterable[str],
+    floors_seen: Optional[Set[int]],
+    downloaded: Set[str],
+) -> Dict[str, str]:
+    """The ledger's PEER_SKIPS_KEY after this run.
+
+    `floors_seen` is None for a run without an opinion (collapse off, or no peer
+    data): the old record is carried over. Otherwise it holds every whole number
+    the run's list showed, and for those the record is REPLACED by this run's
+    `dropped_labels`, dated today: a decimal peers have started to list leaves
+    the record, and whole numbers a partial list did not show keep theirs. A
+    label that is downloaded is never in the record.
+    """
+    prev = existing_meta.get(PEER_SKIPS_KEY)
+    out: Dict[str, str] = {}
+    if isinstance(prev, dict):
+        for label, day in prev.items():
+            num = _chap_as_float(label)
+            if isinstance(day, str) and num is not None and (floors_seen is None or int(num) not in floors_seen):
+                out[_chap_label_str(label)] = day
+    if floors_seen is not None:
+        today = time.strftime("%Y-%m-%d", time.gmtime())
+        out.update((_chap_label_str(x), today) for x in dropped_labels)
+    return {k: out[k] for k in sorted(out, key=lambda x: _chap_as_float(x) or 0.0) if k not in downloaded}
 
 
 def _chap_label_str(chap) -> str:
@@ -7291,7 +7392,7 @@ _RESUME_TRANSIENT_DESTS = frozenset({
     # transient and the multi-source path re-runs the lookup.
     "multi_source_prefetched", "list_chapters", "build_final_file",
     # Listing / capability modes (no download, so nothing to resume).
-    "with_volumes", "site_capabilities", "compare_chapters",
+    "with_volumes", "site_capabilities", "compare_chapters", "novel_reference",
     "prompt_urls",
     # Internal re-entry guard set by the placeholder-only primary switch
     # (grep _argv_for_primary_switch); describes one spawn, never a setting.
@@ -7417,6 +7518,14 @@ def _save_download_params(out_dir: str, url: str, args, title: str) -> None:
         # method default 4 uses `is not None` (0 is a valid libwebp method);
         # quality min is 1 so plain `or` would be safe but is kept symmetric.
         "collapse_splits": bool(getattr(args, "collapse_splits", False)),
+        # The reference sources change which decimals collapse keeps, so an
+        # --update-all child asks the same ones.
+        "chapter_reference": list(getattr(args, "chapter_reference", ()) or ()),
+        "chapter_reference_max_age_hours": float(
+            getattr(args, "chapter_reference_max_age_hours", 168.0)
+            if getattr(args, "chapter_reference_max_age_hours", 168.0) is not None
+            else 168.0
+        ),
         "komikku": bool(getattr(args, "komikku", False)),
         "webtoon_recompress": bool(getattr(args, "webtoon_recompress", False)),
         "webtoon_recompress_quality": int(
@@ -7562,6 +7671,17 @@ def _append_saved_update_options(child_cmd: List[str], params: Dict[str, Any]) -
     ):
         if params.get(key):
             child_cmd.append(flag)
+    # --chapter-reference rides with --collapse-splits (it does nothing alone).
+    # A saved name this build does not know is dropped, not passed: argparse
+    # would end the child on it.
+    if params.get("collapse_splits") and isinstance(params.get("chapter_reference"), list):
+        from sites.chapter_reference import SOURCES as _REFERENCE_SOURCES
+        _refs = [s for s in params["chapter_reference"] if s in _REFERENCE_SOURCES]
+        if _refs:
+            child_cmd.extend(["--chapter-reference", ",".join(_refs)])
+            _age = params.get("chapter_reference_max_age_hours")
+            if isinstance(_age, (int, float)) and not isinstance(_age, bool) and _age != 168.0:
+                child_cmd.extend(["--chapter-reference-max-age-hours", f"{_age:g}"])
     # LINE Webtoon WebP recompression + its quality/method knobs (store_true +
     # two ints). Emit non-default sub-values only, mirroring the modernize block
     # below. Without this, newly downloaded webtoon chapters ship as full-size
@@ -8564,7 +8684,7 @@ def _start_image_prefetch(
     from pre-Phase-B for callsite back-compat; internals are now queue+pool.
 
     Honors split-cluster collapse: if next_chapter carries `_merged_parts`
-    (set by group_chapters_for_download for rule-5 clusters), the worker
+    (set at the grouping site for a run merged into one chapter), the worker
     fetches each part's media_entries and concatenates them in order —
     matching what _process_chapter_impl would have done synchronously.
 
@@ -9632,7 +9752,7 @@ def main():
         action="store_true",
         help="With --names-lookup, for one of many searches in the background: "
              "wait for a turn at the database instead of searching without it, "
-             "and do not ask again within a day about what failed. For the "
+             "and do not ask again within 15 minutes about what failed. For the "
              "app's Device Sync.",
     )
     p.add_argument(
@@ -9782,24 +9902,72 @@ def main():
         dest="collapse_splits",
         action="store_true",
         default=False,
-        help="Enable split-fragment + cross-source-duplicate chapter collapse. "
-             "Default OFF. "
-             "When ON, the following are merged or dropped: "
-             "(a) sequential X.1/X.2/X.3 splits with no integer X "
-             "(MangaDex-style upload fragments) → merged into one chapter X; "
-             "(b) integer X + scattered decimals like {X, X.1, X.5} → X kept, "
-             ".5 kept as side story, .1 dropped as fragment; "
-             "(c) integer X + single fragment-shaped decimal "
-             "(.1/.2/.3/.4) with no peer source confirming it → "
-             "the decimal is dropped as a duplicate upload of X. "
-             "Decimals at .5 or higher, peer-confirmed decimals of any "
-             "shape, and source-only integer chapters are ALWAYS kept. "
-             "Chapters numbered below 1 (0, 0.1, 0.16) are never merged "
-             "or dropped: they are a series' opening chapters. "
-             "The cross-source duplicate signal only fires under --multi-source / "
-             "--multi-source-prefetched; direct-URL runs fall back to "
-             "the in-source heuristics (current Rule 3a / 3b / 6 "
-             "behavior with no consensus refinement).",
+        help="Collapse the rows a site lists under one chapter number "
+             "(X, X.1, X.5 ...). Default OFF. Per whole number X from 1 up: "
+             "(1) X.1, X.2, X.3 ... running from .1 with no gap (or X.01, "
+             "X.02 ...) are one chapter uploaded in pieces: merged into one "
+             "chapter X when the site lists no X, dropped when it does; "
+             "(2) of the other decimals a single one is always kept, and of "
+             "two or more X.5 is kept (the highest when there is no X.5) and "
+             "the rest are dropped; "
+             "(3) with no X and no such sequence every decimal is kept under "
+             "its own number; "
+             "(4) X, X.2, X.3 ... with no X.1 are all kept. "
+             "Other sites' lists mainly KEEP: a decimal that two of them list "
+             "as a chapter of its own is kept whatever (1) and (2) say. The "
+             "one thing they drop is a kept X.1-X.4 that none of them lists. "
+             "They are known only when --multi-source found them before the "
+             "download starts (not with --multi-source-lazy, and not in "
+             "--list-chapters); --chapter-reference adds lists that are there "
+             "without it. With neither the list is collapsed as read alone. "
+             "Chapters numbered below 1 (0, 0.1, 0.16) are never merged or "
+             "dropped: they are a series' opening chapters. "
+             "--update-all continues after the last downloaded chapter, so a "
+             "decimal in the middle of the list that starts to be kept is "
+             "offered by the app's update check, not fetched by --update-all.",
+    )
+    p.add_argument(
+        "--chapter-reference",
+        dest="chapter_reference",
+        type=_chapter_reference_arg,
+        default=(),
+        metavar="SOURCES",
+        help="With --collapse-splits: databases to ask which chapter numbers "
+             "of the series exist in English, as a comma list of mangaupdates, "
+             "atsumaru, mangadex. Default: none. Those that answer count "
+             "together as ONE more list beside the other sites' (see "
+             "--collapse-splits), and as two when no other site's list is "
+             "known, so that alone they can keep a decimal. They overrule "
+             "nothing. The series is found by id, never by title alone: by the "
+             "AniList id of the series folder (--metadata-source anilist), "
+             "else by a title look-up that names exactly one comic; a source "
+             "that cannot be sure says nothing. Asked only for a list where "
+             "the answer can change something, and only for --language en. "
+             "Not used with --download-volumes.",
+    )
+    p.add_argument(
+        "--chapter-reference-max-age-hours",
+        dest="chapter_reference_max_age_hours",
+        type=float,
+        default=168.0,
+        metavar="HOURS",
+        help="How long an answer of --chapter-reference is reused from the "
+             "disk before the source is asked again. Default 168 (a week). "
+             "An older answer still serves when asking again fails.",
+    )
+    p.add_argument(
+        "--novel-reference",
+        dest="novel_reference",
+        type=_novel_reference_arg,
+        default=(),
+        metavar="SOURCES",
+        help="With --compare-chapters on a novel: databases whose chapters "
+             "(mangaupdates) and English volumes (ranobedb) are shown beside "
+             "the sites', as a comma list. Default: none. Only shown: no "
+             "download, search or update check reads them. The novel is found "
+             "by id, through a title look-up that must name exactly one novel; "
+             "a database that cannot be sure says so. An answer is reused for "
+             "a week. Independent of --chapter-reference.",
     )
     # Hidden deprecated alias — old --no-collapse-splits is now a no-op
     # (the new default IS "no collapse"), but keep parsing it so any script
@@ -9851,8 +10019,8 @@ def main():
              "adds this to EVERY multi-source download by default — it is an "
              "opt-out nested in the multi-source opt-in (untick it under "
              "Settings → Multi-source Fallback or per-job in the "
-             "New tab). Tradeoffs vs eager: (a) the collapse-splits "
-             "cross-source consensus refinement can't apply — the chapter "
+             "New tab). Tradeoffs vs eager: (a) under --collapse-splits "
+             "the other sites cannot vouch for a decimal — the chapter "
              "list is grouped before any failure can fire discovery; "
              "(b) ghost-chapter classification runs without the "
              "primary-only corroboration signal until discovery has "
@@ -11023,11 +11191,84 @@ def main():
     # (aio_search_cli._catalog_from_records), --search --auto-pick included.
     # Read by _rescue_search and _place.
     _ms_catalog: List[Any] = []
-    # consensus_set for the refined collapse-splits Rule 2 / 3b / 6 drops at
-    # group_chapters_for_download (2026-05-27). Populated alongside
-    # _multi_source_alternatives by the same discovery. None = no peer signal; the
-    # group helper falls through to original in-source-only heuristics.
-    _multi_source_consensus_set: Optional[Set[float]] = None
+    # {site: every row's chapter number} of the alternatives that listed
+    # anything (aio_search_cli.build_alternatives_from_records `peer_numbers`),
+    # set by the same discovery. Under --collapse-splits they are the peers of
+    # the primary's list (_peer_evidence); the ghost classifier reads whether
+    # any other site lists a number at all (_primary_only). Empty: no peer data
+    # (multi-source off, discovery deferred or failed, nothing found).
+    _ms_peer_numbers: Dict[str, List[float]] = {}
+
+    # What --chapter-reference's sources said (sites/chapter_reference.py
+    # Reference), or None while not asked. Asked at most once a run, by
+    # _ask_chapter_reference, right before the list is collapsed.
+    _chapter_reference: Optional[Any] = None
+
+    def _reference_disabled() -> set:
+        from aio_search_cli import parse_disable_sites
+        return parse_disable_sites(args)
+
+    def _ask_chapter_reference(rows: List[Dict[str, Any]], series_folder: Optional[str]) -> None:
+        """Ask the reference sources about this series, when the answer can
+        matter: --collapse-splits with sources named, a chapter list (volumes
+        have no split parts), English (the references count English releases)
+        and a list in which other lists could change a decision. `rows`: the
+        list about to be collapsed. `series_folder`: where the series' ledger
+        is, for its AniList id; an id the enrichment found in this run wins.
+        Never raises: without an answer the list is collapsed without it."""
+        nonlocal _chapter_reference
+        _sources = tuple(getattr(args, "chapter_reference", ()) or ())
+        if (
+            _chapter_reference is not None
+            or not _sources
+            or not getattr(args, "collapse_splits", False)
+            or getattr(args, "download_volumes", False)
+            or (getattr(args, "language", "en") or "en").lower() != "en"
+        ):
+            return
+        try:
+            from sites import chapter_reference as _cr
+            from sites.chapter_merger import asks_for_evidence as _asks
+            if not _asks(rows):
+                return
+            _al = comic_data.get("anilist_id") or (
+                _load_cached_anilist_id(series_folder) if series_folder and os.path.isdir(series_folder) else None
+            )
+            _age = getattr(args, "chapter_reference_max_age_hours", None)
+            _chapter_reference = _cr.load(
+                _sources,
+                title=title,
+                anilist_id=_al,
+                # The site being read is no second opinion on its own list, and a
+                # site the user disabled is not contacted as a reference either.
+                skip=(handler.name, *_reference_disabled()),
+                max_age_h=_cr.DEFAULT_MAX_AGE_H if _age is None else float(_age),
+                make_request=make_request,
+            )
+        except Exception as e:
+            print(f"[!] Chapter reference not asked: {type(e).__name__}: {e}", file=sys.stderr)
+
+    def _peer_evidence() -> Optional[PeerEvidence]:
+        """What other lists of this series say about decimals, for the collapse
+        rules (sites/chapter_merger.py decide_floor), or None for a list read
+        alone. Read at grouping time and by --list-chapters. The reference
+        sources are one more list; one that is also a site peer here is left
+        out of it (one site, one count)."""
+        _ref = (
+            _chapter_reference.numbers(exclude=(handler.name, *_ms_peer_numbers))
+            if _chapter_reference is not None else None
+        )
+        if not _ms_peer_numbers and _ref is None:
+            return None
+        return PeerEvidence.from_lists(_ms_peer_numbers, reference=_ref)
+
+    def _primary_only(chap_float: float) -> bool:
+        """True when discovery found no other site with this chapter: none the
+        aligner paired it with, and none that lists the number at all (a site
+        can list a decimal that its own collapsed list does not keep)."""
+        return not _multi_source_alternatives.get(chap_float) and not any(
+            chap_float in _nums for _nums in _ms_peer_numbers.values()
+        )
 
     # Persistable multi-source resume cache (run_params.json `multi_source_cache`).
     # Set by _discover_multi_source_alternatives on a successful discovery. The
@@ -11382,9 +11623,12 @@ def main():
                 else {"error": kind, "host": host}
             if kind == cf_state.NEEDS_CHECK and (page := _cf_pass.page_for_person([host])):
                 said["page"] = page  # the app offers its "Pass the check" button
+            elif kind == cf_state.NEEDS_CHECK and _cf_pass.pass_refused([host]):
+                said["pass_refused"] = True  # the check was passed; the site refused the pass
             print(json.dumps(said))
             print(f"[!] {host} " + {
-                cf_state.NEEDS_CHECK: "is behind a Cloudflare check that did not clear by itself.",
+                cf_state.NEEDS_CHECK: "let this app past its check and then refused it all the same."
+                if said.get("pass_refused") else "is behind a Cloudflare check that did not clear by itself.",
                 cf_state.RATE_LIMITED: "is rate limited. Try again later.",
                 cf_state.REFUSED: "refuses this connection.",
             }.get(kind, f"could not be read: {why}"), file=sys.stderr)
@@ -11745,10 +11989,10 @@ def main():
     # wrapper's alt-swap happens after, and its finally restores primary),
     # and `pool` is never reassigned after get_chapters.
     def _discover_multi_source_alternatives() -> None:
-        """Populate _multi_source_alternatives / _multi_source_consensus_set
+        """Populate _multi_source_alternatives / _ms_peer_numbers / _ms_catalog
         for a direct-URL --multi-source run. Never raises: any discovery
         failure degrades to standard single-source behavior."""
-        nonlocal _multi_source_alternatives, _multi_source_consensus_set
+        nonlocal _multi_source_alternatives, _ms_peer_numbers
         nonlocal _ms_resume_cache_payload, _ms_discovery_result, _ms_catalog
         nonlocal _ms_search_state
         # Source of alternatives, in priority order:
@@ -11829,16 +12073,16 @@ def main():
                     record_rate_limit=_record_rate_limit,
                     on_status=lambda m: print(m, file=sys.stderr),
                 )
-            # New return shape (2026-05-27): both helpers now return a dict
-            # with alts + consensus. Tolerate the legacy bare-dict shape too
-            # in case some downstream call path bypassed the update.
+            # Every builder returns a dict with the alternatives and the peers'
+            # numbers. Tolerate the legacy bare-dict shape too in case some
+            # call path bypassed the update.
             if isinstance(_ms_result, dict) and "alternatives_by_chap_num" in _ms_result:
                 _ms_alts = _ms_result.get("alternatives_by_chap_num") or {}
-                _ms_consensus = _ms_result.get("consensus_set")
+                _ms_peers = _ms_result.get("peer_numbers") or {}
             else:
                 # Legacy / unexpected shape — treat the whole thing as the alts dict.
                 _ms_alts = _ms_result if isinstance(_ms_result, dict) else {}
-                _ms_consensus = None
+                _ms_peers = {}
             # Guard-filter (2026-07-13): drop the user's disabled sites from the
             # assembled alternatives. This is the CORRECTNESS net for the
             # download-scope disable — it catches prefetched/disk-cached alts
@@ -11859,6 +12103,13 @@ def main():
                     ]
                     if not _ms_alts[_cf]:
                         del _ms_alts[_cf]
+            # A disabled site is no peer either. Not nested in `if _ms_alts`:
+            # sites that number differently pair nothing by label and still say
+            # which decimals they list.
+            _ms_peer_numbers = {
+                _site: list(_nums) for _site, _nums in _ms_peers.items()
+                if _nums and (_site or "").lower() not in _disable_set
+            }
             if isinstance(_ms_result, dict):
                 _ms_discovery_result = {
                     "resolved_sources": [
@@ -11880,7 +12131,6 @@ def main():
                     )
             if _ms_alts:
                 _multi_source_alternatives = _ms_alts
-                _multi_source_consensus_set = _ms_consensus
                 n_alts = sum(len(v) for v in _multi_source_alternatives.values())
                 n_chapters_with_alts = len(_multi_source_alternatives)
                 print(
@@ -11996,32 +12246,31 @@ def main():
         # The winner choice never changes which NUMBERS exist, so the UI's
         # update diff is unaffected — only the per-chapter group metadata below.
         _list_policy = _build_group_selection_policy(handler, list_chapters_by_num, args)
-        for num in sorted(list_chapters_by_num.keys(), key=float):
-            best = handler.select_best_chapter_version(
-                list_chapters_by_num[num],
+
+        def _list_choice(versions: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+            return handler.select_best_chapter_version(
+                versions,
                 args.group,
                 args.mix_by_upvote,
                 allow_group_fallback=not getattr(args, "no_group_fallback", False),
                 selection_policy=_list_policy,
             )
+
+        for num in sorted(list_chapters_by_num.keys(), key=float):
+            best = _list_choice(list_chapters_by_num[num])
             if best:
                 deduped_pool.append(best)
 
         collapse_splits_enabled = bool(getattr(args, "collapse_splits", False))
         if collapse_splits_enabled:
-            # Same function the actual download path uses. consensus_set is
-            # None for single-URL --list-chapters mode (no multi-source peer
-            # data); group_chapters_for_download falls through to its
-            # in-source-only Rule 2 / 3b / 6 heuristics in that case — same
-            # behavior the download would produce. Cross-file: see
-            # sites/chapter_merger.py:group_chapters_for_download for the
-            # full cluster-rule table.
-            groups = group_chapters_for_download(
-                deduped_pool,
-                collapse_splits=True,
-                consensus_set=_multi_source_consensus_set,
-            )
-            unique_chapters = [g.label for g in groups]
+            # The download's own grouping. A listing never runs discovery (see
+            # the gate above), so its peers are the reference sources or none;
+            # the rules are in sites/chapter_merger.py above decide_floor.
+            # --series-dir is where the update check says the series lives
+            # (aio_core/library/update_check.py list_argv): its ledger has the
+            # AniList id the references are asked by.
+            _ask_chapter_reference(_listing_rows(deduped_pool, pool, _list_choice), getattr(args, "series_dir", None))
+            unique_chapters = _collapsed_listing(deduped_pool, pool, _list_choice, _peer_evidence())
         else:
             unique_chapters = [ch["chap"] for ch in deduped_pool]
 
@@ -12097,6 +12346,10 @@ def main():
             "locked_chapters": locked_chapters,
             "collapse_applied": collapse_splits_enabled,
             "groups": group_rows,
+            # One {source, status, ...} per reference source asked for this
+            # list (sites/chapter_reference.py Reference.notes). Absent when
+            # none was asked.
+            **({"reference": _chapter_reference.notes} if _chapter_reference is not None else {}),
         }
         # The list came, but the site's last answer was a check or a rate limit: it
         # may be short, so the update check will not call the series up to date on it.
@@ -12111,6 +12364,8 @@ def main():
             result["check_kind"] = _unread.kind
             if _unread.kind == _cf_state.NEEDS_CHECK and (_page := _cf_pass.page_for_person([_unread.host])):
                 result["check_page"] = _page
+            elif _unread.kind == _cf_state.NEEDS_CHECK and _cf_pass.pass_refused([_unread.host]):
+                result["check_pass_refused"] = True
         # --with-volumes: the update check of a series that tracks BOTH kinds
         # lists both in one spawn (one context fetch, one signer boot on
         # MangaFire). A volume-listing failure must not cost the chapter
@@ -12434,75 +12689,57 @@ def main():
     # that delivers {1.1, 1.2, 1.3, 1.4} (no integer 1) would filter to
     # empty BEFORE the cluster could collapse into a "Ch 1" group.
     #
-    # See sites/chapter_merger.py:group_chapters_for_download for the full
-    # cluster table:
-    #   - Rule 0: anything numbered below 1 → kept as is
-    #   - Rule 5: sequential X.1/X.2/.../X.n cluster → combined Ch X
-    #   - Rule 3: integer X + splits → keep only X
-    #   - Rule 6: scattered decimals → keep one labeled X
-    #   - Rules 1/2/4: integers and true partials preserved
+    # The rules are written out in sites/chapter_merger.py above decide_floor.
+    # In short, per whole number X: a run X.1, X.2, X.3 ... is one chapter in
+    # pieces (merged into X when the site has no X, dropped when it has); of the
+    # other decimals a single one is kept, and of several X.5 (else the
+    # highest); with no X and no run every decimal is kept under its own number.
+    # Other sites' lists mainly KEEP decimals.
     #
-    # Multi-part groups (rule 5 only) get a synthesized chapter dict
-    # carrying `_merged_parts`; _process_chapter_impl detects this and
-    # fetches each part's images in order. Output filename uses
-    # group.label so the user sees "Title Ch 1.pdf".
-    # Default flipped to False (opt-in) as of 2026-05-27. The new collapse
-    # logic drops source-only .1/.2/.3/.4 fragments under --multi-source,
-    # which is more aggressive than the old behavior — explicit user buy-in
-    # is required to avoid surprise drops. Both --collapse-splits and the
-    # deprecated --no-collapse-splits set this same dest.
+    # A merged run gets a synthesized chapter dict carrying `_merged_parts`;
+    # _process_chapter_impl fetches each part's pages in order, and the file is
+    # named by group.label, so the user sees "Title Ch 1.pdf".
+    # Opt-in (--collapse-splits; the deprecated --no-collapse-splits sets the
+    # same dest).
     collapse_splits_enabled = bool(getattr(args, "collapse_splits", False))
-    # consensus_set is sourced from whichever multi-source path populated it
-    # (auto-pick search, prefetched JSON, or direct-URL discovery). None when
-    # no peer data is available — group_chapters_for_download then falls
-    # through to the original in-source-only Rule 2 / 3b / 6 behavior.
-    # When non-None, Rule 2's lone source-only .1 fragment gets dropped
-    # (the user's Shangri-La Frontier 52.1 / 75.1 / etc. case).
-    groups = group_chapters_for_download(
-        chapters,
-        collapse_splits=collapse_splits_enabled,
-        consensus_set=_multi_source_consensus_set,
+    # Site peers exist only when discovery ran BEFORE this point (eager
+    # --multi-source, --search, the prefetched file). A lazy run has the
+    # reference sources, when they are on, or groups its list as read alone.
+    # Discovery aligned the lists without the reference (it ran before the
+    # series folder and its AniList id were known), so a decimal that only the
+    # reference keeps is downloaded from the primary and has no alternative.
+    _ask_chapter_reference(chapters, out_dir)
+    _peers = _peer_evidence() if collapse_splits_enabled else None
+    _collapsed = collapse_chapters(chapters, _peers) if collapse_splits_enabled else None
+    groups = (
+        _collapsed.groups if _collapsed is not None
+        else group_chapters_for_download(chapters, collapse_splits=False)
     )
-    # Skip-set for the UI update-check (Option 2, 2026-07-07). A consensus-armed
-    # collapse DROPS source-only fragment-shaped decimals (mangafire's duplicate
-    # 52.1 next to 52, this series' lone .3 == its integer counterpart) via Rule
-    # 2/3b/6. But the Library update-check spawns `--list-chapters` with NO peer
-    # data — discovery is skipped there (grep the list_chapters gate above
-    # _discover_multi_source_alternatives), so its consensus-free collapse KEEPS
-    # those labels, and the update check's diff (site chapters − chapters_downloaded)
-    # flags them as a perpetual "+N new" that a "Download Missing" click then
-    # refetches as duplicates. Record exactly the labels THIS run dropped-under-
-    # consensus so the UI can subtract them. free_labels ⊇ consensus_labels
-    # always (consensus only ever removes more), so the difference is precisely
-    # the consensus-gated drops — Rule 3a/5 sequential-split merges collapse
-    # identically with or without consensus and never appear here. Empty unless
-    # collapse is ON and consensus actually fired (single-source / lazy runs
-    # contribute nothing; the UNION at the .aio_series.json write below preserves
-    # an earlier eager run's set). Cross-file: aio_core/library/update_check.py
-    # diff (grep chapters_skipped_fragments).
-    _skipped_fragment_labels: Set[str] = set()
-    if collapse_splits_enabled and _multi_source_consensus_set:
-        _consensus_labels = {g.label for g in groups}
-        _free_labels = {
-            g.label
-            for g in group_chapters_for_download(
-                chapters, collapse_splits=True, consensus_set=None,
-            )
+    # For the ledger (grep PEER_SKIPS_KEY): what this run's peers dropped that a
+    # list read alone keeps, and the whole numbers the run looked at. None = no
+    # opinion (collapse off or no peer data), which leaves the record alone.
+    _peer_dropped_labels: Set[str] = set()
+    _peer_floors_seen: Optional[Set[int]] = None
+    if _collapsed is not None and _peers is not None and _peers.known():
+        _peer_dropped_labels = {
+            _chap_label_str(_label) for _ch, _label, _why in _collapsed.dropped
+            if _why == UNCONFIRMED_KEEPER
         }
-        _skipped_fragment_labels = _free_labels - _consensus_labels
+        _peer_floors_seen = {
+            int(_n) for _n in (_chap_as_float(c.get("chap")) for c in chapters)
+            if _n is not None and _n >= 1
+        }
     grouped_chapters: List[Dict[str, Any]] = []
     for group in groups:
         if len(group.parts) == 1:
             ch = group.parts[0]
-            # Override chap label only when the group label differs from the
-            # part's original (rule 6 case: scattered decimals labeled as
-            # the integer floor for filename consistency). Other rules where
-            # len(parts)==1 already match by construction (rules 1, 2, 4).
+            # Override chap only where the group label differs from the row's
+            # own text ("08" becomes "8").
             if str(ch.get("chap")) != group.label:
                 ch = {**ch, "chap": group.label}
             grouped_chapters.append(ch)
         else:
-            # Rule 5: combined cluster. Synthesize a chapter dict from
+            # A merged run. Synthesize a chapter dict from
             # parts[0]'s metadata (scanlator/group/upload date all carry
             # over) but with chap=group.label and _merged_parts set so
             # _process_chapter_impl pre-fetches every part's image stream.
@@ -12594,6 +12831,26 @@ def main():
             )
 
     if not chapters:
+        # The end-of-run ledger write is never reached from here. An update that
+        # asked for exactly the chapter the peers dropped ends here, so the drop
+        # is recorded now, or the update check would offer it again at once.
+        # Only into a ledger that exists: this is not the place to create one.
+        if _peer_floors_seen is not None:
+            def _note_peer_skips(_meta):
+                if not _meta:
+                    return None
+                _new = _merge_peer_skips(
+                    _meta, _peer_dropped_labels, _peer_floors_seen,
+                    {_chap_label_str(x) for x in _meta.get("chapters_downloaded", [])},
+                )
+                if _new == (_meta.get(PEER_SKIPS_KEY) or {}):
+                    return None
+                _meta.pop(PEER_SKIPS_KEY, None)
+                return {**_meta, **({PEER_SKIPS_KEY: _new} if _new else {})}
+            try:
+                series_ledger.update_series_meta(out_dir, _note_peer_skips)
+            except Exception as e:
+                log_verbose(f"  Warning: Failed to update .aio_series.json: {e}")
         # "No chapters selected" / "No volumes selected": --update-all's child
         # classifier reads both as "nothing new" (grep _classify_update_result).
         sys.exit(f"No {_noun_pl} selected.")
@@ -13281,7 +13538,7 @@ def main():
             _t0_imageurls = time.monotonic()
             # Phase 8 (2026-05-08): split-cluster collapse — when this chapter
             # was synthesized by group_chapters_for_download from multiple
-            # parts (rule 5: X.1/X.2/X.3/X.4 with no integer X), `_merged_parts`
+            # parts (a run X.1/X.2/X.3 merged into chapter X), `_merged_parts`
             # carries the original chapter dicts. Fetch each part's media
             # entries in order and concatenate, so downstream processing sees
             # ONE long chapter with all parts' pages stitched together. The
@@ -13793,15 +14050,13 @@ def main():
                 # wrapper re-derives primary_only afterwards for the
                 # ChapterGhostError it raises.
                 primary_only_for_ghost: Optional[bool] = None
-                if _multi_source_alternatives:
+                if _multi_source_alternatives or _ms_peer_numbers:
                     # CL-1: use the canonical extractor the aligner keyed the
                     # alternatives_by_chap_num dict with (grep _extract_chapter_num)
                     # so the float lookup can't drift from an inline regex reimpl.
                     _cf = _extract_chapter_num(ch.get("chap"))
                     if _cf is not None:
-                        primary_only_for_ghost = (
-                            not _multi_source_alternatives.get(_cf)
-                        )
+                        primary_only_for_ghost = _primary_only(_cf)
                 if _is_ghost_chapter_signature(
                     pages_ok=pages_ok,
                     pages_total=pages_total,
@@ -15725,14 +15980,12 @@ def main():
         # neighbour's.
         if primary_err.reason == "ghost_chapter":
             primary_only_for_ghost: Optional[bool] = None
-            if _multi_source_alternatives:
+            if _multi_source_alternatives or _ms_peer_numbers:
                 # CL-1: canonical extractor (matches the aligner's dict keys) —
                 # grep _extract_chapter_num.
                 _cf = _extract_chapter_num(ch.get("chap"))
                 if _cf is not None:
-                    primary_only_for_ghost = (
-                        not _multi_source_alternatives.get(_cf)
-                    )
+                    primary_only_for_ghost = _primary_only(_cf)
             raise ChapterGhostError(
                 chap=n_for_log,
                 host=primary_err.host,
@@ -16563,24 +16816,19 @@ def main():
                 key=lambda x: (_chap_as_float(x) is None, _chap_as_float(x) or 0.0),
             )
 
-            # Fragment labels this (or a prior eager) run dropped under multi-source
-            # consensus — the UI update-check subtracts these so duplicate .1-.4
-            # fragments don't show as a perpetual "+N new" (see _skipped_fragment_labels
-            # at the group_chapters_for_download site). UNION with any prior set so a
-            # later lazy "Download Missing" run (no consensus → empty THIS run) can't
-            # wipe an eager run's set; MINUS merged_downloaded so a force-downloaded
-            # fragment counts as present rather than skipped (the two on-disk sets stay
-            # disjoint). Same normalized :g labels as chapters_downloaded so the update
-            # check's diff matches (aio_core/library/update_check.py). grep
-            # chapters_skipped_fragments.
-            prev_skipped = set(
-                _chap_label_str(x)
-                for x in existing_meta.get("chapters_skipped_fragments", [])
-            )
+            # The record of the collapse rules before 2026-12 (the labels an eager
+            # multi-source run dropped). Nothing adds to it and the update check no
+            # longer reads it; it is carried, minus what is downloaded, because
+            # this writer rebuilds the ledger from scratch and older builds (the
+            # synced Android engine) still read the key.
             merged_skipped = sorted(
-                (prev_skipped | {_chap_label_str(x) for x in _skipped_fragment_labels})
+                {_chap_label_str(x) for x in existing_meta.get("chapters_skipped_fragments", [])}
                 - set(merged_downloaded),
                 key=lambda x: (_chap_as_float(x) is None, _chap_as_float(x) or 0.0),
+            )
+            # What this run's peer data dropped (grep PEER_SKIPS_KEY).
+            merged_peer_skips = _merge_peer_skips(
+                existing_meta, _peer_dropped_labels, _peer_floors_seen, set(merged_downloaded),
             )
 
             # Chapters the USER crossed out in the Library update-check panel.
@@ -16591,7 +16839,7 @@ def main():
             # scratch rather than merging over existing_meta, so a key it does not
             # name is silently dropped on the next download.
             #
-            # DISTINCT FROM chapters_skipped_fragments, which is machine-owned and
+            # DISTINCT FROM chapters_skipped_by_peers, which is machine-owned and
             # subtracted from the update-check's chapter list entirely. These stay
             # VISIBLE in the panel (struck through) so the user can undo them; they
             # are only excluded from what the download buttons queue. grep
@@ -16672,10 +16920,10 @@ def main():
                 "cover": comic_data.get("cover"),
                 "genres": comic_data.get("genres", []),
                 "chapters_downloaded": merged_downloaded,
-                # Consensus-dropped duplicate fragments; subtracted by the update
-                # check (aio_core/library/update_check.py diff). Empty for single-source
-                # / lazy / collapse-off series. grep chapters_skipped_fragments.
+                # Legacy, carried only (see merged_skipped above).
                 "chapters_skipped_fragments": merged_skipped,
+                # Absent when empty, like chapters_ignored. grep PEER_SKIPS_KEY.
+                **({PEER_SKIPS_KEY: merged_peer_skips} if merged_peer_skips else {}),
                 # User-crossed-out chapters, carried forward from existing_meta (see
                 # merged_ignored above). Written only when non-empty: it is opt-in
                 # per series, and an always-present empty list would add a key to

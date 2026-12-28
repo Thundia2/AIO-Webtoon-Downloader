@@ -56,6 +56,7 @@ import SearchSourceCard from "./SearchSourceCard";
 import { isLocalFileUrl } from "@/lib/fileUrl";
 import SearchChapterMap from "./SearchChapterMap";
 import { CompareButton, ComparePanel } from "./ChapterCompare";
+import { comicOptionsOf } from "@/lib/compareStore";
 import { useTakenOut } from "@/hooks/useTakenOut";
 import { comicRows } from "@/lib/takenOut";
 import FindBanner from "./sync/FindBanner";
@@ -667,10 +668,10 @@ export default function SearchTab({
                 Collapse split chapters
               </Label>
               <p className="text-[10px] text-muted-foreground mt-0.5">
-                Merge X.1/X.2/X.3 splits and drop source-only .1/.2/.3/.4
-                fragment uploads (multi-source only). Chapters below 1 are
-                never touched. Default off — opt in if
-                aggregators inflate your chapter counts.
+                Merge X.1/X.2/X.3 splits into one chapter and drop the pieces
+                of a chapter that is also listed whole. Extra decimals other
+                lists carry are kept. Chapters below 1 are never touched.
+                Default off — opt in if aggregators inflate your chapter counts.
               </p>
             </div>
             <Switch
@@ -916,6 +917,7 @@ export default function SearchTab({
             onQueue={openDownloadDialog}
             onNovel={setNovelHit}
             takenOut={settings?.notThisSeries}
+            novelReference={settings?.novelReference} compareOptions={comicOptionsOf(settings)}
             onTakenOut={(entries) => onSaveSettings?.({ notThisSeries: entries })}
           />
         )}
@@ -993,7 +995,7 @@ function SkippedSitesNotice({ health }) {
 // Sites behind a browser check, comics and novels together (lib/checks.js leftOutChecks).
 // While the search listens (10 minutes after its last pass), a passed site joins the results
 // by itself; after that the pass is kept and the user searches again (user decision 2026-12-23).
-function LeftOutChecks({ stuck, todo, again, onSearchAgain }) {
+function LeftOutChecks({ stuck, refused, todo, again, onSearchAgain }) {
   const names = todo.map((t) => t.name);
   const joins = todo.every((t) => t.listening);
   return (
@@ -1013,6 +1015,12 @@ function LeftOutChecks({ stuck, todo, again, onSearchAgain }) {
               <Search className="h-3.5 w-3.5" /> Search again
             </Button>
           </span>
+        </SkippedLine>
+      )}
+      {refused.length > 0 && (
+        <SkippedLine title={refused.join(", ")}>
+          Left out {shortList(refused)}: the browser check was passed, but the site still refused this app.
+          It is tried again in a few hours.
         </SkippedLine>
       )}
       {stuck.length > 0 && (
@@ -1611,7 +1619,7 @@ const NOVEL_ERRORS = {
   unsupported: (names) => `Novels from ${names} can't be downloaded yet.`,
 };
 
-function SearchResults({ results, novelErrors, waiting, opts, searchedAt, officialBySite, onQueue, onNovel, takenOut, onTakenOut }) {
+function SearchResults({ results, novelErrors, waiting, opts, searchedAt, officialBySite, onQueue, onNovel, takenOut, onTakenOut, novelReference, compareOptions }) {
   const taken = useTakenOut(takenOut, onTakenOut, results?.query);
   const candidates = comicRows(results?.candidates, (s) => taken.isOut("comic", s));
   const novels = results?.novels || [];
@@ -1665,7 +1673,7 @@ function SearchResults({ results, novelErrors, waiting, opts, searchedAt, offici
         <NovelResults
           novels={novels} names={results.names} query={results.query} linked={novelOnly}
           taken={taken} onOpen={onNovel}
-          language={opts?.searchLanguage} searchedAt={searchedAt}
+          language={opts?.searchLanguage} searchedAt={searchedAt} reference={novelReference}
         />
       )}
 
@@ -1697,7 +1705,7 @@ function SearchResults({ results, novelErrors, waiting, opts, searchedAt, offici
         {candidates.map((candidate, ci) => {
           const compared = {
             kind: "comic", title: candidate.canonical_title, language: opts?.searchLanguage || "en",
-            sources: candidate.sources.map((s) => ({ site: s.site, url: s.url })),
+            sources: candidate.sources.map((s) => ({ site: s.site, url: s.url })), options: compareOptions,
           };
           const one = { ...candidate.sources[0], removed: candidate.removed };
           const back = !!candidate.removed && !taken.isOut("comic", one);

@@ -401,6 +401,24 @@ def test_meta_skipped_and_ignored_disjoint_from_downloaded():
     assert merged["chapters_ignored"] == ["3"]
 
 
+def test_meta_peer_skips_keep_the_latest_day_and_no_downloaded_chapter():
+    """`chapters_skipped_by_peers` ({label: day}; aio-dl.py PEER_SKIPS_KEY) is newer than
+    series-merge.js, so this merge has no JS ancestor."""
+    merged = mg.merge_series_meta_objects(
+        {"chapters_downloaded": ["1", "2.4"],
+         "chapters_skipped_by_peers": {"2.4": "2026-12-01", "3.2": "2026-12-01", "4.10": "2026-12-03"}},
+        [{"chapters_downloaded": ["5"], "chapters_skipped_by_peers": {"3.2": "2026-12-20", "9.1": "2026-12-02"}},
+         {"chapters_skipped_by_peers": ["7.1"]}, {"chapters_skipped_by_peers": {"8.1": 5}}])
+    assert merged["chapters_skipped_by_peers"] == {"3.2": "2026-12-20", "4.1": "2026-12-03", "9.1": "2026-12-02"}
+
+
+def test_meta_peer_skips_are_absent_when_none_is_left():
+    merged = mg.merge_series_meta_objects(
+        {"chapters_downloaded": ["1"], "chapters_skipped_by_peers": {"2.4": "2026-12-01"}},
+        [{"chapters_downloaded": ["2.4"]}])
+    assert "chapters_skipped_by_peers" not in merged
+
+
 def test_meta_emptied_ignored_drops_the_key():
     merged = mg.merge_series_meta_objects({"chapters_downloaded": ["1"], "chapters_ignored": ["1"]}, [{}])
     assert "chapters_ignored" not in merged

@@ -64,7 +64,7 @@ from sites import get_handler_by_name, get_handler_for_url, novel_sources
 from sites.base import (
     NovelNotSupportedError, SearchHit, SiteBusyError, is_placeholder_chapter, locked_kind, readable_chapters,
 )
-from sites.chapter_merger import _classify_main_chapters, _extract_chapter_num, align_chapter_lists, group_chapters_for_download
+from sites.chapter_merger import _extract_chapter_num, align_chapter_lists, group_chapters_for_download
 from sites.fetch_memo import FetchMemo
 from sites import cf_pass as _cf_pass
 from sites import cf_state, check_feed
@@ -489,6 +489,10 @@ def _fetch_chapters_for_winner(
         return {
             "site": source.site, "url": source.url, "locked": _locked_numbers(listed, bool(getattr(args, "collapse_splits", False))),
             "chapters": chapters, "scraper": scraper, "handler": handler, "context": ctx,
+            # Every row's number, the locked ones too: what this site says as a PEER of
+            # another list under --collapse-splits (a chapter it lists but cannot serve
+            # still exists). Reader: _evidence_numbers.
+            "numbers": _row_numbers(listed),
         }
 
     # Per-source durations so the summary line can NAME what dominated the
@@ -550,6 +554,23 @@ def _fetch_chapters_for_winner(
     return results
 
 
+def _row_numbers(chapters: list) -> list:
+    """The chapter number of every numbered row, ascending, each once."""
+    return sorted({n for n in (_extract_chapter_num(c.get("chap")) for c in chapters or []) if n is not None})
+
+
+def _evidence_numbers(source_records: list) -> dict:
+    """{site: numbers} for align_chapter_lists' ``evidence_numbers``, from the records of
+    _fetch_chapters_for_winner. A record made before "numbers" existed (a test stub) is left
+    out: the aligner then reads that site's numbers off its chapter rows. Two records of one
+    site are one list."""
+    out: dict = {}
+    for rec in source_records:
+        if isinstance(rec.get("numbers"), list):
+            out[rec["site"]] = sorted(set(out.get(rec["site"], ())) | set(rec["numbers"]))
+    return out
+
+
 def _locked_numbers(chapters: list, collapse_splits: bool = False) -> list:
     """[{chapter_num, kind}] for every number a site lists only as a placeholder,
     ascending, numbered as the chapter map numbers them (split parts collapsed or
@@ -567,45 +588,68 @@ def _locked_numbers(chapters: list, collapse_splits: bool = False) -> list:
     return [{"chapter_num": n, "kind": k} for n, k in sorted(kinds.items())]
 
 
-def build_chapter_map(title: str, source_records: list, collapse_splits: bool) -> tuple:
+# How long a chapter map waits for the reference sources: a person is looking at the search.
+_REFERENCE_LIMIT_S = 20.0
+
+
+def _reference_of(args: Any, title: str, source_records: list, make_request: Callable) -> Any:
+    """What --chapter-reference's sources say about the series of a chapter map
+    (sites/chapter_reference.py Reference), or None when they are not asked: named sources,
+    --collapse-splits, English, and a list in which other lists could change a decision (read
+    off every number a site lists, locked rows too, as a download asks). A search has no series
+    folder, so the series is tied through the title look-up. A site the user disabled is not
+    asked as a reference either. Never raises."""
+    sources = tuple(getattr(args, "chapter_reference", ()) or ())
+    language = getattr(args, "search_language", None) or getattr(args, "language", None) or "en"
+    if not sources or not getattr(args, "collapse_splits", False) or str(language).lower() != "en":
+        return None
+    try:
+        from sites import chapter_reference
+        from sites.chapter_merger import asks_for_evidence
+        def rows(rec: dict) -> list:
+            listed = rec.get("numbers")
+            return [{"chap": f"{n:g}"} for n in listed] if isinstance(listed, list) else rec.get("chapters") or []
+        if not any(asks_for_evidence(rows(rec)) for rec in source_records):
+            return None
+        age = getattr(args, "chapter_reference_max_age_hours", None)
+        return chapter_reference.load(
+            sources, title=title, make_request=make_request, deadline_s=_REFERENCE_LIMIT_S, skip=parse_disable_sites(args),
+            max_age_h=chapter_reference.DEFAULT_MAX_AGE_H if age is None else float(age))
+    except Exception as e:
+        print(f"[!] Chapter reference not asked: {type(e).__name__}: {e}", file=sys.stderr)
+        return None
+
+
+def build_chapter_map(title: str, source_records: list, collapse_splits: bool, reference: Any = None) -> tuple:
     """(the JSON of a `winner_chapter_map`, the alignment behind it) for the records of
     _fetch_chapters_for_winner. Readers: UI-source/src/lib/chapterCoverage.js coverageModel (Search tab:
-    the best match's panel and "Compare chapters"; Device Sync's Find sources)."""
+    the best match's panel and "Compare chapters"; Device Sync's Find sources).
+    `reference`: _reference_of's answer. Its numbers are one more peer of every list here, minus
+    the sources that are themselves among these sites; its notes ride in the JSON as `reference`."""
     # Alignment input is the older tuple shape; project the richer
     # records down for align_chapter_lists.
-    # collapse_splits flows from the --collapse-splits CLI flag
-    # (default False as of 2026-05-27 opt-in flip). Affects per-
-    # source `effective_chapters` AND, when consensus is present,
-    # the actual download list. UI reads `collapse_splits_applied`
-    # to label which interpretation the displayed counts reflect.
+    # collapse_splits is the --collapse-splits flag (off by default). With it
+    # each list is collapsed, with the other lists as its peers, before it is
+    # aligned (sites/chapter_merger.py decide_floor), so the map and every
+    # count are what a download with the flag saves. The UI reads
+    # `collapse_splits_applied` to say which reading the counts are.
     alignment = align_chapter_lists(
         [(rec["site"], rec["chapters"]) for rec in source_records],
         collapse_splits=collapse_splits,
+        evidence_numbers=_evidence_numbers(source_records),
+        # Only a site whose list was read is a peer here, and only then is it left out of the reference.
+        reference=reference.numbers(exclude={rec["site"] for rec in source_records if rec.get("numbers") or rec.get("chapters")}) if reference is not None else None,
     )
-    # Aggregate "effective" count across the whole aligned chapter_map.
-    # When collapse is applied, this is the headline "Y main chapters
-    # aligned" the UI surfaces alongside the raw entry count. We need
-    # to count each chapter_map entry's chapter_num — the union of
-    # everything any source contributed (anchor + orphans).
-    # consensus_set passed through so the aggregate matches per-source
-    # `effective_chapters` (post-refinement), e.g. for Shangri-La
-    # Frontier the aggregate drops from 290 to 283 = 305 - 22
-    # source-only .1 fragments. Without the consensus arg here, the
-    # aggregate would still report 290 while per-source mangafire
-    # reports 283 — inconsistent. (2026-05-27 cross-source duplicate
-    # detection; grep consensus_set in sites/chapter_merger.py)
-    all_aligned_nums = [
-        e.chapter_num for e in alignment.chapter_map
-    ]
-    _, effective_aligned = _classify_main_chapters(
-        all_aligned_nums,
-        collapse_splits=collapse_splits,
-        consensus_set=alignment.consensus_set,
-    )
+    # The headline "Y chapters aligned": the union of what each source keeps. Under
+    # --collapse-splits the map already holds exactly that (each list was collapsed with
+    # the others as its peers before it was aligned), so it is the map's size either way.
+    # Collapsing the union a second time would drop a decimal one source rightly keeps.
+    effective_aligned = len(alignment.chapter_map)
     chapter_map = {
         "canonical_title": title,
         "merge_diagnostics": alignment.merge_diagnostics,
         "collapse_splits_applied": alignment.collapse_splits_applied,
+        **({"reference": reference.notes} if reference is not None else {}),
         "effective_chapters_aligned": effective_aligned,
         # consensus_set serialized as a sorted list — sets aren't
         # JSON-serializable. Consumers (downstream aio-dl.py via
@@ -655,13 +699,14 @@ def run_compare_mode(args: Any, make_request: Callable) -> None:
     {"kind": "comic" | "novel", "title", "language", "sources": [{"site", "url", and of a novel "label",
     "title", "lane"}]}, written by aio_core/search.py _compare. Prints one line of JSON:
     {"compare": {"kind", "unread": [{"site", "label", "kind", "message"}], and "map"
-    (build_chapter_map, or null) or "scales" (novels/coverage.py compare)}}. Reads lists only, and
+    (build_chapter_map, or null) or "scales" (novels/coverage.py compare) and, with
+    --novel-reference, "references" (novels/reference.py beside)}}. Reads lists only, and
     those that are under 15 minutes old from the disk. Never opens a browser check."""
     with open(args.compare_chapters, "r", encoding="utf-8") as f:
         row = json.load(f)
     entries = [e for e in row["sources"] if isinstance(e.get("site"), str) and isinstance(e.get("url"), str)]
     if row["kind"] == "novel":
-        out = _compare_novels(entries, args)
+        out = _compare_novels(entries, args, str(row.get("title") or ""))
     else:
         args.search_language = row.get("language") or None
         records = _fetch_chapters_for_winner(
@@ -670,7 +715,9 @@ def run_compare_mode(args: Any, make_request: Callable) -> None:
             args, make_request, on_status=lambda m: print(m, file=sys.stderr), fetch_memo=_list_memo(args),
             lists_only=True, deadline_s=_COMPARE_LIMIT_S)
         there = [r for r in records if r["chapters"] or r.get("locked")]
-        chapter_map = build_chapter_map(str(row.get("title") or ""), there, bool(getattr(args, "collapse_splits", False)))[0] if there else None
+        title = str(row.get("title") or "")
+        chapter_map = build_chapter_map(title, there, bool(getattr(args, "collapse_splits", False)),
+                                        _reference_of(args, title, there, make_request))[0] if there else None
         out = {"map": chapter_map, "unread": [_unread(r) for r in records if r not in there]}
         release_own_browsers()
     print(json.dumps({"compare": {"kind": row["kind"], **out}}, ensure_ascii=True), flush=True)
@@ -688,7 +735,8 @@ def _unread(record: dict) -> dict:
             "message": f"{type(why).__name__}: {why}" if why else "no chapters listed"}
 
 
-def _compare_novels(entries: list, args: Any) -> dict:
+def _compare_novels(entries: list, args: Any, title: str = "") -> dict:
+    """`title`: the row's, by which --novel-reference's databases are asked, once the scales are done."""
     from novels import coverage
     from novels.search import error
     from novels.sources import Net
@@ -706,7 +754,12 @@ def _compare_novels(entries: list, args: Any) -> dict:
     unread += [{"site": x.site, "label": x.label, "kind": "unnumbered" if x.rows else "empty",
                 "message": "its chapters have no numbers" if x.rows else "no chapters listed"}
                for x in lists if (x.site, x.url) not in shown]
-    return {"scales": scales, "unread": unread}
+    out = {"scales": scales, "unread": unread}
+    asked = tuple(getattr(args, "novel_reference", ()) or ())
+    if asked:
+        from novels.reference import references
+        out["references"] = references(asked, title, scales)
+    return out
 
 
 def _readable_sites(source_records: list) -> list:
@@ -760,6 +813,7 @@ def build_alternatives_from_records(
     alignment = align_chapter_lists(
         sources_with_chapters,
         collapse_splits=bool(getattr(args, "collapse_splits", False)),
+        evidence_numbers=_evidence_numbers(records),
     )
 
     records_by_site = {rec["site"]: rec for rec in records}
@@ -785,12 +839,20 @@ def build_alternatives_from_records(
 
     return {
         "alternatives_by_chap_num": alternatives_by_chap_num,
-        # Consumed by aio-dl.py at the group_chapters_for_download call site
-        # (refined collapse-splits rules). None = no peer overlap.
+        # Whole-number agreement between the collapsed lists. Display only
+        # (the breakdown's buckets); None = no overlap.
         "consensus_set": (
             alignment.consensus_set if alignment.consensus_set else None
         ),
         "consensus_max": alignment.consensus_max,
+        # {site: every row's number} of the alternatives that listed anything:
+        # the peers of the primary's list under --collapse-splits. aio-dl.py
+        # builds its PeerEvidence from it (grep _peer_evidence) and reads the
+        # ghost check's "does any other site list this number" off it.
+        "peer_numbers": {
+            site: numbers for site, numbers in alignment.peer_numbers.items()
+            if site != primary_site
+        },
         # (site, url, title, cover) of the ranked alternatives. aio-dl.py
         # persists these into run_params.json's `multi_source_cache` so a
         # resume rebuilds the alternatives via build_alternatives_from_payload
@@ -879,6 +941,11 @@ class _NovelSearch:
                             lambda _page: True,  # asked again with the rest: update()
                             lambda: self._gave_up(site, handler),
                             quiet=not handler.OWN_BROWSER)
+            self._refuse(site, handler)  # after a pass, maybe later than update() waited
+
+    def _refuse(self, site: str, handler: Any) -> None:
+        if self._search.refused(site):
+            self.feed.refuse("novel", handler.name)
 
     def _gave_up(self, site: str, handler: Any) -> None:
         """The feed got no pass. Behind the check may be a refusal: payload() says that instead.
@@ -900,7 +967,8 @@ class _NovelSearch:
                 pages, at = self._checked[e["site"]]
                 page = next(filter(_cf_pass.person_may_pass, pages), "")
                 # `at`: a pass from before it did not help (lib/checks.js leftOutChecks).
-                e = {**e, "at": at, **({"page": page} if page else {})}
+                e = {**e, "at": at, **({"page": page} if page else
+                                       {"pass_refused": True} if _cf_pass.pass_refused(pages) else {})}
             out.append(e)
         return out
 
@@ -908,17 +976,25 @@ class _NovelSearch:
         return {"novels": self._hits, "novel_errors": self._errors(), **self._names}
 
     def update(self) -> None:
-        """Ask the sites that got past their check, and tell the feed when it is in."""
-        names = self.feed.take("novel")
-        if not names:
+        """Ask the sites that got past their check, and tell the feed when it is in. Takes in what
+        came too late for the last round, too. Never raises: what was found before stays, and with
+        --search-kind both the comics are printed after it."""
+        names = self.feed.take("novel") if self.feed is not None else []
+        if not names and not (self._search and self._search.late()):
             return
         passed = {site: handler for site, handler in self._handlers.items() if handler.name in names}
         for site, handler in passed.items():
             # Off the record until they show a check again (search_orchestrator _search_passed).
             cf_state.note_passed(*cf_state.pending_hosts(handler))
             self._behind.pop(site, None)
-        self._hits = self._search.round({site: self._net(handler) for site, handler in passed.items()})
-        self.feed.finish("novel", still_checked=[handler.name for site, handler in passed.items() if self._search.refused(site)])
+        try:
+            self._hits = self._search.round({site: self._net(handler) for site, handler in passed.items()})
+        except Exception as e:  # noqa: BLE001 - an answer that novels/search.py cannot read
+            print(f"[!] Later novel answers could not be added: {type(e).__name__}: {e}", file=sys.stderr)
+        if names:
+            self.feed.finish("novel")
+            for site, handler in passed.items():  # after finish(): _on_check may have come before it
+                self._refuse(site, handler)
 
 
 def _names_of(args: Any) -> Any:
@@ -938,13 +1014,15 @@ def _names_of(args: Any) -> Any:
 
 def _names_payload(found: Any, key: str) -> dict:
     """`names` (of the novels) or `comic_names` in the JSON, only when a database knew the series: what
-    the app shows of it, with the credit that MangaBaka's licence asks for (NamesCredit.jsx). Says the
-    rest on stderr."""
+    the app shows of it, with the credit that MangaBaka's licence asks for (NamesCredit.jsx). When one could
+    not be asked, only `<key>_failed` (electron/sync/find-sources.js); the reason is on stderr."""
     if not found.selected:
+        failed = False
         for n in found.notes:
             if n["status"] in ("late", "limited", "failed"):
+                failed = True
                 print(f"[*] Other names could not be looked up{' at ' + n['source'] if n['source'] else ''}: {n.get('detail') or n['status']}", file=sys.stderr)
-        return {}
+        return {f"{key}_failed": True} if failed else {}
 
     def about(w: Any) -> dict:
         return {"id": w.ref, "title": w.names[0] if w.names else "", "year": w.year, "url": w.url}
@@ -994,8 +1072,12 @@ def _with_page(entry: dict, handler: Any) -> dict:
     """A left-out site's entry, with `page` when a person may pass its check: what the
     app's "Pass the check" button opens (components/PassCheck.jsx). Asked for each
     payload, since a look at the check can change the answer."""
-    page = _cf_pass.page_for_person(cf_state.pending_hosts(handler)) if handler is not None else ""
-    return {**entry, "page": page} if page else entry
+    hosts = cf_state.pending_hosts(handler) if handler is not None else []
+    page = _cf_pass.page_for_person(hosts)
+    if page:
+        return {**entry, "page": page}
+    # No button, and the reason is not the check (sites/cf_pass.py pass_refused).
+    return {**entry, "pass_refused": True} if _cf_pass.pass_refused(hosts) else entry
 
 
 def _novel_link(url: str, args: Any, timeout: float) -> Optional[dict]:
@@ -1041,7 +1123,8 @@ _PERSON_LIMIT_S = _cf_pass.BUTTON_WAIT_S
 def _finish_with_checks(feed: check_feed.CheckFeed, results: Callable[[], dict],
                         update: Callable[[], None], stream: bool) -> None:
     """Print a finished search and what its feed still brings in. `results()` is
-    the payload as it stands, `update()` takes what the feed found into it.
+    the payload as it stands, `update()` takes what the feed found into it, and what
+    a novel site answered after its time (called once more at the end for that).
 
     stream (the Search tab, --search-stream): every state is a record, the first at
     once, the last with nothing waiting. Otherwise one answer, when all are in: a
@@ -1084,6 +1167,7 @@ def _finish_with_checks(feed: check_feed.CheckFeed, results: Callable[[], dict],
         check_feed.drain(feed, on_change, _PASSES_LIMIT_S, person_s=_PERSON_LIMIT_S if stream else 0.0)
     finally:
         feed.close()
+    update()
     if stream:
         send([])
     else:
@@ -1203,6 +1287,7 @@ def run_search_mode(
         if feed is not None:
             _finish_with_checks(feed, _novel_results, novels.update, stream)
         else:
+            novels.update()
             print(json.dumps(_novel_results(), ensure_ascii=False, indent=2))
         return None
 
@@ -1308,7 +1393,8 @@ def run_search_mode(
             map_state["failed"].update(
                 (r["site"], r["url"]) for r in source_records if not (r.get("chapters") or r.get("locked")))
             map_state["map"], alignment = build_chapter_map(
-                winner.canonical_title, source_records, bool(getattr(args, "collapse_splits", False)))
+                winner.canonical_title, source_records, bool(getattr(args, "collapse_splits", False)),
+                _reference_of(args, winner.canonical_title, source_records, make_request))
             # The alignment anchor (most chapters) becomes the download
             # primary below. The fetched records ride to aio-dl.py as they are
             # (live scraper/handler/context refs): main() builds the
@@ -1377,6 +1463,8 @@ def run_search_mode(
         if feed is not None:
             _finish_with_checks(feed, _results, _update, stream)
         else:
+            if novels is not None:
+                novels.update()
             print(json.dumps(_results(), ensure_ascii=False, indent=2))
         return None
 

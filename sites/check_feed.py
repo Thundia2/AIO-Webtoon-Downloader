@@ -60,6 +60,7 @@ class CheckFeed:
         self._cond = threading.Condition()
         self._sites: Dict[Key, dict] = {}  # still in work
         self._offered: set = set()
+        self._passes: Dict[Key, "cf_pass.Pass"] = {}  # the new passes of finished sites, for refuse()
         self._queue: List[Key] = []
         self._workers = 0
         self._version = 0
@@ -179,18 +180,25 @@ class CheckFeed:
         with self._cond:
             return any(k[0] == kind and e["state"] == FOUND for k, e in self._sites.items())
 
-    def finish(self, kind: str, still_checked: Sequence[str] = ()) -> None:
-        """What take() gave is in the results. `still_checked`: sites that showed
-        their check again all the same (a kind whose `again` only asks later)."""
-        refused = []
+    def finish(self, kind: str) -> None:
+        """What take() gave is in the results."""
         with self._cond:
             for k in [k for k, e in self._sites.items() if k[0] == kind and e["state"] == COMPARING]:
                 entry = self._sites.pop(k)
-                if entry["site"] in still_checked and entry["pass"] is not None and cf_state.pending_check(*entry["pass"].hosts):  # not another host's check
-                    refused.append(entry["pass"])
+                if entry["pass"] is not None:
+                    self._passes[k] = entry["pass"]
                 self._changed()
-        for p in refused:
-            self._refused(p)
+
+    def refuse(self, kind: str, site: str) -> None:
+        """A finished site showed its check again all the same (a kind whose `again` only asks
+        later): its new pass is worth nothing. Also after close(), and any number of times: a site
+        can answer long after the search stopped waiting for it."""
+        with self._cond:
+            p = self._passes.get((kind, site))
+            if p is None or not cf_state.pending_check(*p.hosts):  # another host's check
+                return
+            del self._passes[kind, site]
+        self._refused(p)
 
     @staticmethod
     def _refused(p: "cf_pass.Pass") -> None:

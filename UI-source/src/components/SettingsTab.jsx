@@ -301,6 +301,13 @@ export const DEFAULT_SETTINGS = {
   // notThisSeries beside them is saved at once by the Search tab, like disabledSites.
   namesLookup: false,
   namesMaxAgeHours: 24,
+  // Chapter-number references: databases asked which chapter numbers of a series exist in
+  // English. The comic ones are one more list for "Collapse split chapters" and do nothing
+  // without it; the novel ones are only shown in a novel's "Compare chapters". A source is on
+  // only when saved `true`. The core reads all three: aio_core/reference.py.
+  chapterReference: { mangaupdates: false, atsumaru: false, mangadex: false },
+  chapterReferenceMaxAgeHours: 168,
+  novelReference: { mangaupdates: false, ranobedb: false },
   // ── Disabled search sites (2026-07-13) ──
   // Handler names the user opted out of (Settings → Search → "Search Sources"
   // or the SearchTab slow-sites callout). Excluded from the search fan-out/probe
@@ -451,7 +458,7 @@ const CATEGORIES = [
   { id: "network", label: "Network & Speed", navLabel: "Network", icon: Network,
     desc: "Speed caps, concurrency, prefetch, and fallback sources." },
   { id: "metadata", label: "Metadata", icon: Tags,
-    desc: "AniList tags, descriptions, and enrichment." },
+    desc: "AniList tags, descriptions, enrichment, and chapter-number references." },
   { id: "search", label: "Search", icon: Search,
     desc: "Defaults for cross-site title search." },
   { id: "library", label: "Library", icon: Library,
@@ -2477,21 +2484,92 @@ export default function SettingsTab({ settings, settingsLoaded = true, onSave, o
     </div>
   );
 
-  // SearchTab has the same switch (settings.blogSearch).
-  const renderNovelSearch = () => (
-    <div className="flex items-center justify-between gap-3">
+  // One switch of settings.chapterReference / settings.novelReference (aio_core/reference.py).
+  const referenceSwitch = (key, source, label, href, note) => (
+    <div key={source} className="flex items-center justify-between gap-3">
       <div className="flex-1">
-        <Label htmlFor="settings-blog-search" className="text-xs cursor-pointer">Check blogs for new novels</Label>
+        <Label htmlFor={`settings-${key}-${source}`} className="text-xs cursor-pointer">{label}</Label>
         <p className="text-[10px] text-muted-foreground mt-0.5">
-          When you search for novels, asks the known Blogspot blogs for their lists, each at most once a day. Off: only the blog
-          novels built into the app are found. A pasted link works either way.
+          {note}{" "}
+          <a href={href} target="_blank" rel="noopener noreferrer"
+            className="font-mono underline decoration-dotted underline-offset-2 hover:text-foreground">
+            {href.replace("https://", "")}
+          </a>
         </p>
       </div>
       <Switch
-        id="settings-blog-search"
-        checked={local.blogSearch !== false}
-        onCheckedChange={(v) => set("blogSearch", v)}
+        id={`settings-${key}-${source}`}
+        checked={local[key]?.[source] === true}
+        onCheckedChange={(v) => set(key, { ...(local[key] || {}), [source]: v })}
       />
+    </div>
+  );
+
+  // SearchTab has the blog switch too (settings.blogSearch).
+  const renderNovelSearch = () => (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex-1">
+          <Label htmlFor="settings-blog-search" className="text-xs cursor-pointer">Check blogs for new novels</Label>
+          <p className="text-[10px] text-muted-foreground mt-0.5">
+            When you search for novels, asks the known Blogspot blogs for their lists, each at most once a day. Off: only the blog
+            novels built into the app are found. A pasted link works either way.
+          </p>
+        </div>
+        <Switch
+          id="settings-blog-search"
+          checked={local.blogSearch !== false}
+          onCheckedChange={(v) => set("blogSearch", v)}
+        />
+      </div>
+      <div>
+        <Label className="text-xs">Reference lists in "Compare chapters"</Label>
+        <p className="text-[10px] text-muted-foreground mt-0.5 leading-snug">
+          Shows what a database lists for the novel beside the sites' own lists, to compare against. It is never part of a
+          download. With one on, a novel found on a single site can be compared too. A novel the database cannot be sure
+          about gets no reference.
+        </p>
+      </div>
+      {referenceSwitch("novelReference", "mangaupdates", "MangaUpdates", "https://www.mangaupdates.com",
+        "Release records of fan translations, by chapter.")}
+      {referenceSwitch("novelReference", "ranobedb", "RanobeDB", "https://ranobedb.org",
+        "English volumes of Japanese light novels. Data under the Open Database License.")}
+    </div>
+  );
+
+  // settings.chapterReference: one more list for "Collapse split chapters" (aio_core/reference.py;
+  // engine: sites/chapter_reference.py). Shown switched but inactive while collapse is off.
+  const renderChapterReference = () => (
+    <div className="space-y-3">
+      <p className="text-[10px] text-muted-foreground -mt-1 leading-snug">
+        Asks databases which chapter numbers of a series exist in English. With <span className="font-medium">Collapse split
+        chapters</span> on, the ones switched on count together as one more list beside the other sites: a decimal chapter
+        they list is more likely kept, and they can stand in when Multi-source is off. They overrule nothing. A series is
+        only matched by its database id, never by its name alone; one that cannot be matched is collapsed as before. English
+        only; not used for volume downloads.
+      </p>
+      {local.collapseSplits !== true && (
+        <p className="text-[10px] text-warning leading-snug">
+          Collapse split chapters (Search) is off, so these are not asked.
+        </p>
+      )}
+      {referenceSwitch("chapterReference", "mangaupdates", "MangaUpdates", "https://www.mangaupdates.com",
+        "Release records of scanlation groups. Needs the series' AniList or MangaBaka entry to find it.")}
+      {referenceSwitch("chapterReference", "atsumaru", "Atsumaru", "https://atsu.moe",
+        "The chapter list of the site, read like a download would.")}
+      {referenceSwitch("chapterReference", "mangadex", "MangaDex", "https://mangadex.org",
+        "English chapters it lists, also ones it no longer serves.")}
+      <div className="flex items-center justify-between gap-3">
+        <Label htmlFor="settings-chapter-reference-age" className="text-xs">Keep the answers for (hours)</Label>
+        <Input
+          id="settings-chapter-reference-age"
+          type="number"
+          min={0}
+          value={local.chapterReferenceMaxAgeHours ?? 168}
+          onChange={(e) => set("chapterReferenceMaxAgeHours", e.target.value === "" ? 168 : Math.max(0, Number(e.target.value)))}
+          className="h-8 w-20 text-xs"
+        />
+      </div>
     </div>
   );
 
@@ -2675,8 +2753,10 @@ export default function SettingsTab({ settings, settingsLoaded = true, onSave, o
         <div className="flex-1">
           <Label className="text-xs cursor-pointer">Collapse split chapters</Label>
           <p className="text-[10px] text-muted-foreground mt-0.5">
-            Merge X.1/X.2/X.3 splits and drop fragment uploads, in search
-            counts and downloads. Chapters below 1 are never touched.
+            Merge X.1/X.2/X.3 splits into one chapter and drop the pieces of a
+            chapter that is also listed whole, in search counts and downloads.
+            Extra decimals other lists carry are kept. Chapters below 1 are
+            never touched.
           </p>
         </div>
         <Switch
@@ -2986,6 +3066,7 @@ export default function SettingsTab({ settings, settingsLoaded = true, onSave, o
     { group: "network",     title: "Image Prefetch & Concurrency",  render: renderPrefetch },
     { group: "network",     title: "Multi-source Fallback",         render: renderMultiSource },
     { group: "metadata",    title: "AniList Enrichment",            render: renderMetadata },
+    { group: "metadata",    title: "Chapter Numbers",               render: renderChapterReference },
     { group: "search",      title: "Search Options",                render: renderSearch },
     { group: "search",      title: "Search Sources",                render: renderSearchSources },
     { group: "library",     title: "Library & Update Checks",       render: renderLibrary },

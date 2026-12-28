@@ -49,6 +49,8 @@ export function passedAt(state, pages) {
 /**
  * The sites a finished search left out behind a check, by what can be done:
  *   stuck  names: this app cannot get past it
+ *   refused names: the check was passed and the site refused the pass (`pass_refused`,
+ *          sites/cf_pass.py); a person's pass would end the same way, so no button
  *   todo   [{name, page, listening, answered}]: the user can pass it; listening = the search
  *          then adds the site by itself (it is still in `waiting`, state "person"); answered =
  *          its results are here, but the check kept it from being asked for the series' other
@@ -59,12 +61,12 @@ export function passedAt(state, pages) {
 export function leftOutChecks({ health, novelErrors, waiting, checks, startedAt }) {
   const entries = [
     ...(Array.isArray(health) ? health : []).filter((h) => h?.status === "needs_check")
-      .map((h) => ({ site: h.site, name: h.display_name || h.site, page: h.page })),
+      .map((h) => ({ site: h.site, name: h.display_name || h.site, page: h.page, refused: h.pass_refused === true })),
     ...(Array.isArray(novelErrors) ? novelErrors : []).filter((e) => e?.kind === "check" && (e.page || !e.answered))
-      .map((e) => ({ site: e.site, name: e.label || e.site, page: e.page, answered: e.answered === true, at: e.at })),
+      .map((e) => ({ site: e.site, name: e.label || e.site, page: e.page, answered: e.answered === true, at: e.at, refused: e.pass_refused === true })),
   ];
   const person = new Set((waiting || []).filter((w) => w.state === "person").flatMap((w) => [w.site, w.label]));
-  const out = { stuck: [], todo: [], again: [] };
+  const out = { stuck: [], refused: [], todo: [], again: [] };
   const seen = new Set();
   for (const e of [...entries.filter((x) => x.page), ...entries.filter((x) => !x.page)]) {
     const host = e.page ? hostOf(e.page) : "";
@@ -72,7 +74,7 @@ export function leftOutChecks({ health, novelErrors, waiting, checks, startedAt 
     seen.add(e.name).add(host || e.name);
     const listening = person.has(e.site) || person.has(e.name);
     const passed = !!host && passedAt(checks, [e.page]) > Math.max(startedAt || 0, e.at || 0); // at: it showed the check again since
-    if (!host) out.stuck.push(e.name);
+    if (!host) (e.refused ? out.refused : out.stuck).push(e.name);
     else if (!passed) out.todo.push({ name: e.name, page: e.page, listening, answered: e.answered === true });
     else if (!listening) out.again.push(e.name); // listening: it is about to be searched
   }
@@ -81,7 +83,7 @@ export function leftOutChecks({ health, novelErrors, waiting, checks, startedAt 
 
 /** The options for "Search again": the ones that are Settings (aio_core/search.py
  *  tab_options) are left out, so the core takes what is saved there now. */
-export function againOptions({ collapseSplits, disabledSites, blogSearch, namesLookup, namesMaxAgeHours, ...own }) {
+export function againOptions({ collapseSplits, chapterReference, chapterReferenceMaxAgeHours, disabledSites, blogSearch, namesLookup, namesMaxAgeHours, ...own }) {
   return own;
 }
 

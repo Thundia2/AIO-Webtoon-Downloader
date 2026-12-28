@@ -3,7 +3,8 @@
 One file per key because several processes write at the same time (a search, a download that
 looks for other sources, Device Sync), and none may undo another's entry. A file that cannot
 be read, holds another key or is too old counts as not there; losing one costs a request.
-Namespaces: "names" (resolve.py), "chapter_lists" (sites/fetch_memo.py for comics, novels/coverage.py).
+Namespaces: "names" (resolve.py), "chapter_lists" (sites/fetch_memo.py for comics, novels/coverage.py),
+"chapter_reference" (reference.py, for comics and novels).
 Pruned by age when the app core starts (aio_core/downloads.py _adopt).
 """
 
@@ -20,7 +21,10 @@ import atomic_io
 _VERSION = 1  # part of every key: a change of what is stored makes the old files unreadable
 CHAPTER_LISTS = "chapter_lists"
 CHAPTER_LISTS_S = 900.0  # how old a list may be (user decision 2026-12-22)
-PRUNE_AFTER_S = {"names": 30 * 86400, CHAPTER_LISTS: 3600}
+CHAPTER_REFERENCE = "chapter_reference"
+# chapter_reference: its reader's age is a setting (a week by default) and an old answer serves
+# when a refetch fails, so files leave only once nobody has refreshed them for two months.
+PRUNE_AFTER_S = {"names": 30 * 86400, CHAPTER_LISTS: 3600, CHAPTER_REFERENCE: 60 * 86400}
 
 
 def cache_root() -> str:

@@ -1,30 +1,37 @@
-"""Tests for sites/chapter_merger.py — particularly the post-audit Rule 6
-label change and the surrounding rule table.
+"""Tests for sites/chapter_merger.py: the --collapse-splits rules (decide_floor
+and its three readers), the peers' evidence, and the alignment of several
+sites' lists.
 
-Cross-file: chapter_merger.group_chapters_for_download is consumed by
-aio-dl.py:main() between chapter selection and the download loop. The
-synthesized merged-chapter dicts (`_merged_parts` set on rule 5) feed
-into _process_chapter_impl's part-by-part fetch path.
+Cross-file: group_chapters_for_download / collapse_chapters are consumed by
+aio-dl.py main() between chapter selection and the download loop; a merged
+run's synthesized dict (`_merged_parts`) feeds _process_chapter_impl's
+part-by-part fetch.
 """
 
 from __future__ import annotations
 
+import random
 from dataclasses import asdict
 
 import pytest
 
 from sites.chapter_merger import (
+    DUPLICATE,
+    NOT_KEEPER,
+    REPLACED_BY_PIECES,
+    RUN_PIECE,
+    UNCONFIRMED_KEEPER,
     AlignmentResult,
     ChapterBreakdown,
-    ChapterGroup,
+    PeerEvidence,
     _classify_chapter_breakdown,
     _classify_main_chapters,
     _collapse_source_for_alignment,
     _format_chapter_label,
     _extract_chapter_num,
-    _is_fragment_shaped_decimal,
-    _is_source_only_fragment,
     align_chapter_lists,
+    collapse_chapters,
+    decimal_evidence,
     group_chapters_for_download,
 )
 
@@ -86,455 +93,249 @@ def test_extract_chapter_num_passes_numeric_input():
 
 
 # ────────────────────────────────────────────────────────────────────────
-# _classify_main_chapters
+# The collapse rules (decide_floor), through group_chapters_for_download.
+# One table per situation; the rules themselves are written out above
+# decide_floor in sites/chapter_merger.py.
 # ────────────────────────────────────────────────────────────────────────
 
-def test_classify_collapse_integers_only():
-    # {1, 2, 3} all integers, no decimals → 3 main / 3 effective
-    assert _classify_main_chapters([1.0, 2.0, 3.0], collapse_splits=True) == (3, 3)
+def _peers(reference=None, **lists):
+    """PeerEvidence from {site: labels}; `reference`: the reference sources' labels."""
+    return PeerEvidence.from_lists(
+        {site: [float(x) for x in labels] for site, labels in lists.items()},
+        reference=None if reference is None else [float(x) for x in reference],
+    )
 
 
-def test_classify_collapse_split_cluster():
-    # {1.1, 1.2, 1.3, 1.4} no integer parent → 1 main / 1 effective (collapse)
-    assert _classify_main_chapters([1.1, 1.2, 1.3, 1.4], collapse_splits=True) == (1, 1)
+def _groups(labels, peers=None):
+    """[(label, number of parts)] of a list given as labels."""
+    return [(g.label, len(g.parts)) for g in group_chapters_for_download([_ch(x) for x in labels], peers=peers)]
 
 
-def test_classify_collapse_main_plus_side_story():
-    # {4, 4.5} → 1 main / 2 effective (side story preserved)
-    assert _classify_main_chapters([4.0, 4.5], collapse_splits=True) == (1, 2)
+def _single(*labels):
+    return [(x, 1) for x in labels]
 
 
-def test_classify_no_collapse_returns_full_count():
-    # collapse=False → effective = len(numbers) regardless of structure
-    nums = [1.1, 1.2, 1.3, 1.4]
-    assert _classify_main_chapters(nums, collapse_splits=False) == (1, 4)
+_HUNDREDTHS = [f"{n / 100:.2f}" for n in range(1, 10)]     # ".01" .. ".09" as "0.01" ..
+_FATE_12 = ["12", *(f"12{h[1:]}" for h in _HUNDREDTHS), *(f"12.{k}" for k in range(1, 10))]
+_HIBI_75 = ["75", *(f"75{h[1:]}" for h in _HUNDREDTHS), "75.1", "75.11", "75.12", "75.13",
+            *(f"75.{k}" for k in range(2, 10))]
 
 
-def test_classify_collapse_integer_plus_sequential_decimals():
-    # Rule 3a in classify: integer + sequential .1/.2/.3 → fragments collapse.
-    # {1, 1.1, 1.2, 1.3} → 1 unique main, 1 effective.
-    assert _classify_main_chapters([1.0, 1.1, 1.2, 1.3], collapse_splits=True) == (1, 1)
+@pytest.mark.parametrize("labels, want", [
+    # the whole number alone, and with one decimal: both kept, whatever the decimal
+    (["1"], _single("1")),
+    (["1", "1.5"], _single("1", "1.5")),
+    (["52", "52.1"], _single("52", "52.1")),
+    # a run beside its whole chapter: the pieces go
+    (["1", "1.1", "1.2", "1.3"], _single("1")),
+    (["3", "3.01", "3.02"], _single("3")),
+    # a run without its whole chapter: one chapter, the pieces in order
+    (["1.1", "1.2", "1.3", "1.4"], [("1", 4)]),
+    (["1.3", "1.1", "1.2"], [("1", 3)]),
+    (["3.01", "3.02", "3.03"], [("3", 3)]),
+    # two or more other decimals: X.5 is the keeper, else the highest
+    (["8", "8.1", "8.5"], _single("8", "8.5")),
+    (["1", "1.1", "1.3", "1.7"], _single("1", "1.7")),
+    (["1", "1.5", "1.7"], _single("1", "1.5")),
+    (["1", "1.7", "1.9"], _single("1", "1.9")),
+    (["1", "1.2", "1.4"], _single("1", "1.4")),
+    # a run, then other decimals: the run is settled first
+    (["8", "8.1", "8.2", "8.5"], _single("8", "8.5")),
+    (["8.1", "8.2", "8.5"], [("8", 2), ("8.5", 1)]),
+    (["8.1", "8.2", "8.3", "8.5", "8.7"], [("8", 3), ("8.5", 1)]),
+    (["8.1", "8.2", "8.7", "8.9"], [("8", 2), ("8.9", 1)]),
+    # X, X.2, X.3 ... with no X.1: X may be the first piece or the whole chapter, so every row stays
+    (["1", "1.2", "1.3"], _single("1", "1.2", "1.3")),
+    (["1", "1.2", "1.3", "1.4", "1.6", "1.8"], _single("1", "1.2", "1.3", "1.4", "1.8")),
+    # no whole number and no run: every decimal under its own number
+    (["2.5"], _single("2.5")),
+    (["1.5", "1.6"], _single("1.5", "1.6")),
+    (["1.2", "1.3"], _single("1.2", "1.3")),
+    (["8.1", "8.5"], _single("8.1", "8.5")),
+    # number classes are exact: 8.15 is not a tenth, so there is no run here
+    (["8", "8.1", "8.15"], _single("8", "8.15")),
+    # two upload sets of one chapter on one site (measured: MangaFire)
+    (_FATE_12, _single("12")),
+    (_HIBI_75, _single("75")),
+])
+def test_rules_for_a_list_read_alone(labels, want):
+    assert _groups(labels) == want
 
 
-def test_classify_collapse_integer_plus_scattered_decimals():
-    # Rule 3b in classify: integer + scattered decimals → the highest is a
-    # canonical side story. {8, 8.1, 8.5} → 1 unique main, 2 effective
-    # (integer + .5 side story; .1 is a dropped duplicate partial).
-    assert _classify_main_chapters([8.0, 8.1, 8.5], collapse_splits=True) == (1, 2)
-
-
-# ────────────────────────────────────────────────────────────────────────
-# group_chapters_for_download — full rule table
-# ────────────────────────────────────────────────────────────────────────
-
-def test_rule_1_integer_only():
-    """Single integer chapter: one group, label = the integer."""
-    chapters = [_ch("1")]
-    groups = group_chapters_for_download(chapters)
-    assert len(groups) == 1
-    assert groups[0].label == "1"
-    assert len(groups[0].parts) == 1
-
-
-def test_rule_2_integer_plus_one_decimal_preserves_partial():
-    """{1, 1.5} → two groups: '1' and '1.5'."""
-    chapters = [_ch("1"), _ch("1.5")]
-    groups = group_chapters_for_download(chapters)
-    assert [g.label for g in groups] == ["1", "1.5"]
-    assert all(len(g.parts) == 1 for g in groups)
-
-
-def test_rule_3_integer_plus_sequential_decimals_drops_decimals():
-    """Rule 3a (sequential decimals): {1, 1.1, 1.2, 1.3} → 1 group labeled
-    '1', decimals dropped. Decimals form a contiguous .1/.2/.3 sequence,
-    which is MangaDex's split-fragment signature — they're parts of
-    chapter 1, not separate sub-chapters."""
-    chapters = [_ch("1"), _ch("1.1"), _ch("1.2"), _ch("1.3")]
-    groups = group_chapters_for_download(chapters)
-    assert len(groups) == 1
-    assert groups[0].label == "1"
-    assert len(groups[0].parts) == 1
-    assert groups[0].parts[0]["chap"] == "1"
-
-
-def test_rule_3_integer_plus_scattered_decimals_keeps_highest():
-    """Rule 3b (scattered decimals): {8, 8.1, 8.5} → 2 groups, '8' and '8.5'.
-
-    The .1 is a duplicate partial upload, the .5 is the canonical sub-chapter
-    (MangaFire's "Chapter 8.5: Side Story" convention). The decimals don't
-    form a sequential split (gap at .2/.3/.4), so we keep the integer AND
-    the highest decimal; the .1 is dropped as a redundant partial.
-
-    Real-world: this matches Kagurabachi on MangaFire, which returns
-    {8, 8.1, 8.5} for chapters where the publisher named the side story
-    'X.5' but the aggregator also exposed an early partial upload as 'X.1'.
-    """
-    chapters = [_ch("8"), _ch("8.1"), _ch("8.5")]
-    groups = group_chapters_for_download(chapters)
-    assert len(groups) == 2
-    labels = [g.label for g in groups]
-    assert labels == ["8", "8.5"]
-    assert groups[0].parts[0]["chap"] == "8"
-    assert groups[1].parts[0]["chap"] == "8.5"
-
-
-def test_rule_3_scattered_with_three_decimals_keeps_highest():
-    """Rule 3b with 3 scattered decimals: {1, 1.1, 1.3, 1.7} →
-    2 groups, '1' and '1.7'. Intermediate decimals dropped."""
-    chapters = [_ch("1"), _ch("1.1"), _ch("1.3"), _ch("1.7")]
-    groups = group_chapters_for_download(chapters)
-    assert len(groups) == 2
-    assert [g.label for g in groups] == ["1", "1.7"]
-
-
-def test_rule_3_scattered_two_decimals_starting_at_dot_two():
-    """Rule 3b: {1, 1.2, 1.3} — decimals don't START at .1, so they're
-    scattered (sequential split signature requires .1/.2/...). Keep
-    integer + highest decimal."""
-    chapters = [_ch("1"), _ch("1.2"), _ch("1.3")]
-    groups = group_chapters_for_download(chapters)
-    assert len(groups) == 2
-    assert [g.label for g in groups] == ["1", "1.3"]
-
-
-def test_rule_4_no_integer_one_decimal_singleton():
-    """{2.5} → one group labeled '2.5'."""
-    chapters = [_ch("2.5")]
-    groups = group_chapters_for_download(chapters)
-    assert len(groups) == 1
-    assert groups[0].label == "2.5"
-
-
-def test_rule_5_split_cluster_combines_parts():
-    """{1.1, 1.2, 1.3, 1.4} → 1 group labeled '1' with all 4 parts."""
-    chapters = [_ch("1.1"), _ch("1.2"), _ch("1.3"), _ch("1.4")]
-    groups = group_chapters_for_download(chapters)
-    assert len(groups) == 1
-    assert groups[0].label == "1"
-    assert len(groups[0].parts) == 4
-    assert [p["chap"] for p in groups[0].parts] == ["1.1", "1.2", "1.3", "1.4"]
-
-
-def test_rule_6_scattered_decimals_uses_highest_decimal_label():
-    """Rule 6: {1.5, 1.6} → label '1.6' (the highest decimal).
-
-    Two design constraints captured in one test:
-      1. Use the actual decimal as the label, NOT the integer floor:
-         labeling as "1" would collide with a real Chapter 1 from
-         another source on resume (main_tmp_dir/ch_1 would match both),
-         falsely treating one as the resume target for the other.
-      2. Pick the HIGHEST decimal, not the lowest: when a source emits
-         duplicate partial uploads of the same canonical sub-chapter,
-         the higher decimal is by convention the publisher's canonical
-         numbering (MangaFire's "X.5: Side Story"-style chapters).
-    """
-    chapters = [_ch("1.5"), _ch("1.6")]
-    groups = group_chapters_for_download(chapters)
-    assert len(groups) == 1
-    assert groups[0].label == "1.6"
-    assert len(groups[0].parts) == 1
-    assert groups[0].parts[0]["chap"] == "1.6"
-
-
-def test_rule_6_scattered_decimals_highest_kept_regardless_of_input_order():
-    """Rule 6: when decimals arrive out of order, the HIGHEST is still kept.
-    {1.5, 1.1} → label '1.5', parts=[{chap: '1.5'}].
-    """
-    chapters = [_ch("1.5"), _ch("1.1")]
-    groups = group_chapters_for_download(chapters)
-    assert len(groups) == 1
-    assert groups[0].label == "1.5"
-    assert groups[0].parts[0]["chap"] == "1.5"
-
-
-def test_rule_6_no_collision_with_real_integer_from_other_source():
-    """Two sources passed sequentially: source A delivers {1.2, 1.3}
-    (rule-6 partials), source B delivers {1} (real integer). With
-    label = highest decimal, the rule-6 group's label is '1.3' so the
-    on-disk tdirs differ from source B's '1'. Note: this scenario tests
-    the LABELS produced by two independent group calls — we don't merge
-    sources here, just verify the labels can co-exist.
-    """
-    groups_a = group_chapters_for_download([_ch("1.2"), _ch("1.3")])
-    groups_b = group_chapters_for_download([_ch("1")])
-    assert groups_a[0].label == "1.3"
-    assert groups_b[0].label == "1"
-    assert groups_a[0].label != groups_b[0].label
-
-
-def test_rule_6_dot_one_and_dot_five_keeps_dot_five():
-    """Rule 6: {8.1, 8.5} with no integer 8 → label '8.5'.
-
-    The .1 is a duplicate partial upload; .5 is the canonical sub-chapter.
-    No integer parent here (in the MangaFire {8, 8.1, 8.5} case the
-    integer 8 is preserved separately via Rule 3b — this is the
-    no-integer variant where MangaFire only emits the duplicates).
-    """
-    chapters = [_ch("8.1"), _ch("8.5")]
-    groups = group_chapters_for_download(chapters)
-    assert len(groups) == 1
-    assert groups[0].label == "8.5"
-    assert groups[0].parts[0]["chap"] == "8.5"
-
-
-def test_collapse_disabled_passes_through():
-    """collapse_splits=False yields one group per chapter, no merging."""
-    chapters = [_ch("1.1"), _ch("1.2"), _ch("1.3")]
-    groups = group_chapters_for_download(chapters, collapse_splits=False)
-    assert len(groups) == 3
-    assert [g.label for g in groups] == ["1.1", "1.2", "1.3"]
-    assert all(len(g.parts) == 1 for g in groups)
-
-
-def test_unparseable_chapters_pass_through():
-    """Chapters with non-numeric labels (oneshot, omake) are emitted as
-    singleton groups — they aren't bucketable but shouldn't be silently
-    dropped."""
-    chapters = [_ch("Oneshot"), _ch("1"), _ch("Omake")]
-    groups = group_chapters_for_download(chapters)
-    labels = [g.label for g in groups]
-    assert "1" in labels
-    # Non-numeric labels appear at the end (after numeric buckets)
-    assert "Oneshot" in labels or "1" in labels  # both present
-    assert any(g.label == "Oneshot" for g in groups)
-    assert any(g.label == "Omake" for g in groups)
-
-
-def test_empty_chapter_list():
-    """Empty input → empty output, no exceptions."""
-    assert group_chapters_for_download([]) == []
-
-
-def test_rule_5_synthesized_merged_dict_carries_metadata():
-    """Rule 5 synthesizes a merged chapter dict; the parts list retains
-    the original part dicts so _process_chapter_impl can iterate them.
-    Verifies the parts list is preserved verbatim (not copied/wrapped).
-    """
+def test_a_merged_run_keeps_the_part_dicts():
     parts = [
         {"chap": "1.1", "url": "https://a/ch/1.1", "hid": "p1"},
         {"chap": "1.2", "url": "https://a/ch/1.2", "hid": "p2"},
     ]
     groups = group_chapters_for_download(parts)
-    assert len(groups) == 1
-    assert groups[0].label == "1"
+    assert [g.label for g in groups] == ["1"]
     assert groups[0].parts == parts  # same objects, same order
 
 
-# ────────────────────────────────────────────────────────────────────────
-# Cross-source duplicate detection (2026-05-27 refinement)
-#
-# These tests cover the Rule 2 / 3b / 6 refinement that uses a peer-source
-# consensus_set to drop source-only .1/.2/.3/.4 fragments without touching
-# real side stories. See sites/chapter_merger.py for the implementation
-# (_is_source_only_fragment, _classify_chapter_breakdown).
-# ────────────────────────────────────────────────────────────────────────
-
-def test_is_fragment_shaped_decimal_dot_one_through_four():
-    """Fragment-shaped decimals are exactly .1/.2/.3/.4 (the conventional
-    upload-fragment suffixes). .5 and higher are real side-story numbers."""
-    assert _is_fragment_shaped_decimal(52.1, 52) is True
-    assert _is_fragment_shaped_decimal(52.2, 52) is True
-    assert _is_fragment_shaped_decimal(52.3, 52) is True
-    assert _is_fragment_shaped_decimal(52.4, 52) is True
-    assert _is_fragment_shaped_decimal(52.5, 52) is False
-    assert _is_fragment_shaped_decimal(52.6, 52) is False
-    assert _is_fragment_shaped_decimal(52.9, 52) is False
-    # Integer chapter is not "fragment-shaped" (rel == 0).
-    assert _is_fragment_shaped_decimal(52.0, 52) is False
+def test_a_decimal_is_never_labelled_with_the_whole_number():
+    """{1.5, 1.6} saved as "1" would share the temp folder ch_1 with a real
+    chapter 1 on resume."""
+    assert [g.label for g in group_chapters_for_download([_ch("1.5"), _ch("1.6")])] == ["1.5", "1.6"]
 
 
-def test_is_source_only_fragment_requires_non_empty_consensus():
-    """Without consensus (None or empty set), the predicate must return
-    False so the rest of the rule table behaves identically to today."""
-    assert _is_source_only_fragment(52.1, 52, None) is False
-    assert _is_source_only_fragment(52.1, 52, set()) is False
+def test_of_two_rows_with_one_number_the_first_listed_wins():
+    """A site's "8.1" and "8.10" are one number: no tenth-piece reading (user decision)."""
+    rows = [{"chap": "8.10", "url": "b"}, {"chap": "8"}, {"chap": "8.1", "url": "a"}]
+    out = collapse_chapters(rows)
+    assert [(g.label, g.parts[0].get("url")) for g in out.groups] == [("8", None), ("8.1", "b")]
+    assert [(ch["url"], label, why) for ch, label, why in out.dropped] == [("a", "8.1", DUPLICATE)]
 
 
-def test_is_source_only_fragment_returns_false_when_peer_confirms():
-    """Peer source has 52.1 → it's a real chapter, NOT a fragment to drop."""
-    assert _is_source_only_fragment(52.1, 52, {52.0, 52.1, 53.0}) is False
+def test_collapse_disabled_passes_through():
+    chapters = [_ch("1.1"), _ch("1.2"), _ch("1.3")]
+    groups = group_chapters_for_download(chapters, collapse_splits=False, peers=_peers(a=["1"]))
+    assert [g.label for g in groups] == ["1.1", "1.2", "1.3"]
+    assert all(len(g.parts) == 1 for g in groups)
 
 
-def test_is_source_only_fragment_returns_true_for_lone_dot_one():
-    """The Shangri-La Frontier case: mangafire has 52.1, peers don't."""
-    assert _is_source_only_fragment(52.1, 52, {52.0, 53.0}) is True
+def test_unparseable_chapters_pass_through():
+    groups = group_chapters_for_download([_ch("Oneshot"), _ch("1"), _ch("Omake")])
+    assert [g.label for g in groups] == ["1", "Oneshot", "Omake"]
 
 
-def test_is_source_only_fragment_keeps_dot_five():
-    """.5 is never fragment-shaped, regardless of consensus state.
-    Matches the user's 'we're not trying to remove extras, just duplicates'
-    constraint — .5 is the canonical side-story suffix."""
-    assert _is_source_only_fragment(52.5, 52, {52.0}) is False
-    assert _is_source_only_fragment(52.5, 52, set()) is False
+def test_empty_chapter_list():
+    assert group_chapters_for_download([]) == []
+    assert collapse_chapters([]).groups == []
 
 
-# ────────────────────────────────────────────────────────────────────────
-# group_chapters_for_download with consensus_set — the critical fixes
-# ────────────────────────────────────────────────────────────────────────
-
-def test_rule_2_refined_drops_source_only_dot_one():
-    """THE critical case from the user's Shangri-La Frontier data: mangafire
-    has {52, 52.1}, peer sources have {52} only. With consensus_set={52},
-    52.1 is identified as a source-only fragment and dropped — exactly
-    what the user asked for ('make rule 2 harsher for .1 chapters if no
-    other providers have it')."""
-    groups = group_chapters_for_download(
-        [_ch("52"), _ch("52.1")],
-        consensus_set={52.0},
-    )
-    assert [g.label for g in groups] == ["52"]
+def test_every_drop_says_why():
+    out = collapse_chapters([_ch(x) for x in ["1", "1.1", "1.2", "2", "2.1", "2.5", "3", "3.2", "3.4"]],
+                            _peers(a=["1", "2", "3"]))
+    assert [g.label for g in out.groups] == ["1", "2", "2.5", "3"]
+    assert [(label, why) for _ch_, label, why in out.dropped] == [
+        ("1.1", RUN_PIECE), ("1.2", RUN_PIECE), ("2.1", NOT_KEEPER), ("3.2", NOT_KEEPER), ("3.4", UNCONFIRMED_KEEPER)]
 
 
-def test_rule_2_refined_keeps_dot_five_even_when_source_only():
-    """Per the user's 'don't remove extras' constraint, .5 is treated
-    conservatively: even if no peer has the .5, it's kept as a side story
-    because .5 is overwhelmingly used for canonical sub-chapters, not
-    fragments."""
-    groups = group_chapters_for_download(
-        [_ch("52"), _ch("52.5")],
-        consensus_set={52.0},
-    )
-    assert [g.label for g in groups] == ["52", "52.5"]
+# ── peers ──
+
+def test_a_lone_decimal_is_kept_even_when_every_peer_lacks_it():
+    """The old rules dropped Shangri-La Frontier's 52.1 here. User decision: X + one
+    decimal is always kept, though it brings lone upload pieces back."""
+    assert _groups(["52", "52.1"], _peers(a=["52"], b=["52"], c=["52"])) == _single("52", "52.1")
 
 
-def test_rule_2_refined_keeps_dot_one_when_peer_confirms():
-    """If a peer source also lists 52.1, it's NOT a duplicate — keep both."""
-    groups = group_chapters_for_download(
-        [_ch("52"), _ch("52.1")],
-        consensus_set={52.0, 52.1},
-    )
-    assert [g.label for g in groups] == ["52", "52.1"]
+@pytest.mark.parametrize("peers, kept", [
+    (None, False),
+    (_peers(a=["8", "8.1", "8.5"]), False),                                    # one peer is not two
+    (_peers(a=["8", "8.1", "8.5"], b=["8", "8.1"]), True),
+    (_peers(a=["8", "8.1", "8.2"], b=["8.1", "8.2", "8.3"], c=["8"]), False),  # the peers' own runs: the same cut
+    (_peers(a=["8", "8.1", "8.2"], b=["8", "8.1"], c=["8", "8.1", "8.9"]), True),
+])
+def test_a_run_piece_beside_its_chapter_is_kept_when_two_peers_list_it(peers, kept):
+    assert _groups(["8", "8.1", "8.2"], peers) == _single(*(["8", "8.1"] if kept else ["8"]))
 
 
-def test_rule_2_unchanged_without_consensus_set():
-    """consensus_set=None → fall back to pre-refinement Rule 2 behavior
-    (always keep the decimal). Critical for direct-URL / single-source
-    runs where there's no peer data."""
-    groups = group_chapters_for_download(
-        [_ch("52"), _ch("52.1")],
-        consensus_set=None,
-    )
-    assert [g.label for g in groups] == ["52", "52.1"]
+@pytest.mark.parametrize("peers, kept", [
+    (None, False),
+    (_peers(a=["8", "8.1", "8.5"]), False),
+    (_peers(a=["8", "8.1", "8.5"], b=["8", "8.1"]), True),
+])
+def test_a_decimal_that_is_not_the_keeper_is_kept_when_two_peers_list_it(peers, kept):
+    assert _groups(["8", "8.1", "8.5"], peers) == _single(*(["8", "8.1", "8.5"] if kept else ["8", "8.5"]))
 
 
-def test_rule_2_unchanged_when_collapse_off_even_with_consensus():
-    """collapse_splits=False → no drops regardless of consensus signal.
-    The opt-out lets the user keep everything if they want to."""
-    groups = group_chapters_for_download(
-        [_ch("52"), _ch("52.1")],
-        collapse_splits=False,
-        consensus_set={52.0},
-    )
-    assert [g.label for g in groups] == ["52", "52.1"]
+@pytest.mark.parametrize("peers, kept", [
+    (None, True),                                   # read alone: nothing to doubt it with
+    (PeerEvidence(), True),                         # no list was read
+    (_peers(a=[]), True),                           # an empty list is no peer
+    (_peers(a=["8"]), False),                       # peer data exists and none lists it
+    (_peers(a=["8"], b=["8", "8.4"]), True),        # one listing is enough for the keeper
+    (_peers(reference=["8"]), False),               # a reference with a hole arms the drop too
+    (_peers(reference=["8", "8.4"]), True),
+])
+def test_a_low_keeper_is_dropped_only_when_peers_exist_and_none_lists_it(peers, kept):
+    assert _groups(["8", "8.2", "8.4"], peers) == _single(*(["8", "8.4"] if kept else ["8"]))
 
 
-def test_rule_3b_refined_drops_source_only_fragment_highest():
-    """Rule 3b case where the kept 'highest' is itself a source-only
-    fragment shape: {52, 52.1, 52.3}, peer has {52} only. Intermediate
-    .1 is dropped by the unchanged Rule 3b; the refinement additionally
-    drops .3 (fragment-shaped + source-only). Rare in practice but the
-    refinement should fire."""
-    groups = group_chapters_for_download(
-        [_ch("52"), _ch("52.1"), _ch("52.3")],
-        consensus_set={52.0},
-    )
-    assert [g.label for g in groups] == ["52"]
+def test_a_keeper_from_point_five_up_is_never_dropped():
+    silent = _peers(a=["8"], b=["8"])
+    assert _groups(["8", "8.1", "8.6"], silent) == _single("8", "8.6")
+    assert _groups(["8", "8.1", "8.5"], silent) == _single("8", "8.5")
 
 
-def test_rule_3b_keeps_dot_five_highest():
-    """Rule 3b standard case: {52, 52.1, 52.5}, peer has {52}. Existing
-    Rule 3b drops 52.1 (intermediate); 52.5 is the highest decimal and
-    NOT fragment-shaped, so it's kept regardless of consensus."""
-    groups = group_chapters_for_download(
-        [_ch("52"), _ch("52.1"), _ch("52.5")],
-        consensus_set={52.0},
-    )
-    assert [g.label for g in groups] == ["52", "52.5"]
+@pytest.mark.parametrize("peers, weight", [
+    (_peers(reference=["8", "8.1"]), 2),                               # alone it counts as two
+    (_peers(reference=["8", "8.1"], a=["8"]), 1),                      # beside a site it is one peer
+    (_peers(reference=["8", "8.1"], a=["8", "8.1"]), 2),
+    (_peers(reference=["8", "8.1"], a=["8", "8.1"], b=["8", "8.1"]), 3),
+    (_peers(reference=["8", "8.1", "8.2"]), 0),                        # its own run does not count
+    (_peers(reference=["8"]), 0),
+    (_peers(a=["8", "8.1"]), 1),
+])
+def test_the_reference_is_one_peer_and_two_when_alone(peers, weight):
+    assert peers.weight(8.1) == weight
+    assert _groups(["8", "8.1", "8.5"], peers) == _single(*(["8", "8.1", "8.5"] if weight >= 2 else ["8", "8.5"]))
 
 
-def test_rule_6_refined_drops_when_parent_in_consensus():
-    """Rule 6 (scattered, not sequential): {1.2, 1.3} — no integer, doesn't
-    start at .1 so it's Rule 6 territory, NOT Rule 5 (sequential split).
-    Peer has the integer parent {1}. Refinement drops the cluster as
-    fragment noise: highest 1.3 is fragment-shaped AND parent in consensus."""
-    groups = group_chapters_for_download(
-        [_ch("1.2"), _ch("1.3")],
-        consensus_set={1.0},
-    )
-    assert [g.label for g in groups] == []
+def test_peer_evidence_leaves_out_the_source_and_empty_lists():
+    lists = {"source": [8.0, 8.1], "a": [8.0, 8.1], "b": [], "c": [None]}
+    peers = PeerEvidence.from_lists(lists, exclude=("source",))
+    assert set(peers.site_decimals) == {"a"}
+    assert peers.known() and peers.weight(8.1) == 1
+    assert not PeerEvidence.from_lists({"b": []}).known()
+    assert PeerEvidence.from_lists({}, reference=[]).known()   # a reference that answered with nothing is data
 
 
-def test_rule_6_keeps_when_parent_not_in_consensus():
-    """Rule 6: {1.2, 1.3}, no peer has the integer parent 1 either (peer
-    consensus is on different chapter numbers). No peer signal that 1 is
-    the canonical chapter → keep current behavior (highest decimal, label
-    '1.3'). Conservative — we only drop when peers explicitly confirm
-    the parent as canonical."""
-    groups = group_chapters_for_download(
-        [_ch("1.2"), _ch("1.3")],
-        consensus_set={5.0, 10.0},  # peer consensus exists, but not for floor=1
-    )
-    assert [g.label for g in groups] == ["1.3"]
+def test_decimal_evidence_is_a_list_without_its_own_runs():
+    numbers = [0.1, 0.2, 1, 1.1, 1.2, 2, 2.1, 2.5, 3.01, 3.02, 4.5, 5.2, 5.3]
+    assert decimal_evidence(numbers) == {2.1, 2.5, 4.5, 5.2, 5.3}
 
 
-def test_rule_6_keeps_dot_five_regardless_of_consensus():
-    """Rule 6: {1.5, 1.6}, parent in consensus. .6 isn't fragment-shaped,
-    so it's kept even though the parent IS in consensus. The refinement
-    only fires on fragment-shaped (.1-.4) decimals."""
-    groups = group_chapters_for_download(
-        [_ch("1.5"), _ch("1.6")],
-        consensus_set={1.0},
-    )
-    assert [g.label for g in groups] == ["1.6"]
+# ── placeholders ──
+
+def _locked(label):
+    return {"chap": label, "_locked": True}
 
 
-# ────────────────────────────────────────────────────────────────────────
-# _classify_main_chapters with consensus_set
-# (Mirrors the same scenarios above but checks the diagnostic-count side)
-# ────────────────────────────────────────────────────────────────────────
-
-def test_classify_rule_2_refined_drops_dot_one():
-    """{52, 52.1} with consensus={52} → (1 unique main, 1 effective).
-    Mirrors test_rule_2_refined_drops_source_only_dot_one for the
-    display side."""
-    assert _classify_main_chapters(
-        [52.0, 52.1],
-        collapse_splits=True,
-        consensus_set={52.0},
-    ) == (1, 1)
+def test_a_locked_chapter_is_replaced_by_its_readable_pieces():
+    """One group's chapter was taken down, another uploaded it in parts."""
+    out = collapse_chapters([_locked("2"), _ch("2.1"), _ch("2.2")])
+    assert [(g.label, [p["chap"] for p in g.parts]) for g in out.groups] == [("2", ["2.1", "2.2"])]
+    assert [(label, why) for _c, label, why in out.dropped] == [("2", REPLACED_BY_PIECES)]
 
 
-def test_classify_rule_2_keeps_dot_five():
-    """{52, 52.5} with consensus={52} → (1 unique main, 2 effective)
-    — .5 preserved as side story, matches the download path."""
-    assert _classify_main_chapters(
-        [52.0, 52.5],
-        collapse_splits=True,
-        consensus_set={52.0},
-    ) == (1, 2)
+def test_a_locked_chapter_stays_when_a_piece_is_locked_too():
+    out = collapse_chapters([_locked("2"), _ch("2.1"), _locked("2.2")])
+    assert [(g.label, [p["chap"] for p in g.parts]) for g in out.groups] == [("2", ["2"])]
 
 
-def test_classify_rule_2_peer_confirmed_dot_one_kept():
-    """{52, 52.1} with consensus={52, 52.1} → (1 unique main, 2 effective).
-    Peer-confirmed decimals count as effective entries."""
-    assert _classify_main_chapters(
-        [52.0, 52.1],
-        collapse_splits=True,
-        consensus_set={52.0, 52.1},
-    ) == (1, 2)
+# ── one decision, three readers ──
+
+def test_the_counts_and_the_breakdown_say_what_the_download_does():
+    """Random lists with random peers: the headline count is the number of groups, and
+    every row is in exactly one bucket of the breakdown."""
+    rng = random.Random(20261225)
+    pool = [f"{x}{d}" for x in range(1, 7) for d in ("", ".01", ".02", ".1", ".2", ".3", ".4", ".5", ".7", ".15")]
+    for _ in range(400):
+        labels = rng.sample(pool, rng.randint(1, 25))
+        peers = rng.choice([None, _peers(**{s: rng.sample(pool, rng.randint(0, 20)) for s in "abc"[:rng.randint(1, 3)]}),
+                            _peers(reference=rng.sample(pool, 12))])
+        chapters = [_ch(x) for x in labels]
+        out = collapse_chapters(chapters, peers)
+        assert sum(len(g.parts) for g in out.groups) + len(out.dropped) == len(chapters)
+        _main, effective = _classify_main_chapters([float(x) for x in labels], peers=peers)
+        assert effective == len(out.groups), labels
+        bd = _classify_chapter_breakdown(chapters, consensus_set=None, consensus_max=None, peers=peers)
+        assert sum(asdict(bd).values()) == len(chapters)
+        assert bd.fragments_dropped == len(out.dropped)
+        assert bd.merged_split_fragments == sum(len(g.parts) - 1 for g in out.groups)
 
 
-def test_classify_no_consensus_matches_pre_refinement_behavior():
-    """When consensus_set is None, the count must match the pre-2026-05-27
-    behavior exactly so single-source / direct-URL runs don't see any
-    surprise changes."""
-    # Same {8, 8.1, 8.5} Kagurabachi case as the existing
-    # test_classify_collapse_integer_plus_scattered_decimals test.
-    assert _classify_main_chapters(
-        [8.0, 8.1, 8.5],
-        collapse_splits=True,
-        consensus_set=None,
-    ) == (1, 2)
+def test_classify_main_chapters_counts():
+    assert _classify_main_chapters([1.0, 2.0, 3.0]) == (3, 3)
+    assert _classify_main_chapters([1.1, 1.2, 1.3, 1.4]) == (1, 1)
+    assert _classify_main_chapters([1.0, 1.1, 1.2, 1.3]) == (1, 1)
+    assert _classify_main_chapters([4.0, 4.5]) == (1, 2)
+    assert _classify_main_chapters([8.0, 8.1, 8.5]) == (1, 2)
+    assert _classify_main_chapters([8.0, 8.1, 8.5], peers=_peers(a=["8", "8.1"], b=["8", "8.1"])) == (1, 3)
+    assert _classify_main_chapters([1.5, 1.6]) == (1, 2)
+    assert _classify_main_chapters([1.1, 1.2, 1.3, 1.4], collapse_splits=False) == (1, 4)
+    assert _classify_main_chapters([]) == (0, 0)
 
 
 # ────────────────────────────────────────────────────────────────────────
@@ -544,226 +345,108 @@ def test_classify_no_consensus_matches_pre_refinement_behavior():
 def test_breakdown_empty_input():
     bd = _classify_chapter_breakdown([], consensus_set=set(), consensus_max=None)
     assert isinstance(bd, ChapterBreakdown)
-    assert all(getattr(bd, f) == 0 for f in [
-        "consensus_main", "source_only_latest", "consensus_side_stories",
-        "safe_decimals", "prologue_count", "merged_split_fragments",
-        "source_only_orphans", "fragments_dropped", "unparseable_passthrough",
-    ])
+    assert all(v == 0 for v in asdict(bd).values())
 
 
 def test_breakdown_routes_each_bucket_correctly():
-    """Synthetic dataset hitting every bucket exactly once. Catches any
-    routing bug where a chapter falls into the wrong bucket."""
+    """Synthetic dataset hitting every bucket exactly once (consensus_main twice)."""
     chapters = [
         _ch("0"),         # prologue_count
         _ch("1"),         # consensus_main
         _ch("2"),         # consensus_main
         _ch("3"),         # source_only_orphans (in range but not in consensus)
-        _ch("3.1"),       # fragments_dropped
-        _ch("3.5"),       # safe_decimals (source-only, .5+)
-        _ch("4.5"),       # consensus_side_stories (peer-confirmed)
-        _ch("10"),        # source_only_latest (> consensus_max)
+        _ch("3.1"),       # fragments_dropped (not the keeper of 3, no peers list it)
+        _ch("3.5"),       # safe_decimals (kept, this source alone)
+        _ch("4.5"),       # consensus_side_stories (another list has it)
+        _ch("6.1"),       # the chapter 6 of a merged run: source_only_latest (> consensus_max)
+        _ch("6.2"),       # merged_split_fragments
         _ch("Oneshot"),   # unparseable_passthrough
     ]
+    bd = _classify_chapter_breakdown(chapters, consensus_set={1.0, 2.0, 4.5}, consensus_max=4.5)
+    assert asdict(bd) == {
+        "consensus_main": 2, "source_only_latest": 1, "consensus_side_stories": 1, "safe_decimals": 1,
+        "prologue_count": 1, "merged_split_fragments": 1, "source_only_orphans": 1, "fragments_dropped": 1,
+        "unparseable_passthrough": 1,
+    }
+
+
+def test_breakdown_without_consensus_still_counts_what_the_rules_drop():
+    """A list read alone: every whole number is main; 2.1 is not the keeper of {2, 2.1, 2.5}."""
     bd = _classify_chapter_breakdown(
-        chapters,
-        consensus_set={1.0, 2.0, 4.5},  # peers have 1, 2, 4.5
-        consensus_max=4.5,
-    )
-    assert bd.prologue_count == 1
-    assert bd.consensus_main == 2  # 1, 2
-    assert bd.source_only_orphans == 1  # 3 (in range, not in consensus)
-    assert bd.fragments_dropped == 1  # 3.1
-    assert bd.safe_decimals == 1  # 3.5
-    assert bd.consensus_side_stories == 1  # 4.5
-    assert bd.source_only_latest == 1  # 10
-    assert bd.unparseable_passthrough == 1  # "Oneshot"
+        [_ch("1"), _ch("2"), _ch("2.1"), _ch("2.5"), _ch("3"), _ch("3.1")], consensus_set=set(), consensus_max=None)
+    assert (bd.consensus_main, bd.safe_decimals, bd.fragments_dropped, bd.source_only_orphans) == (3, 2, 1, 0)
 
 
-def test_breakdown_no_consensus_treats_everything_as_main_or_safe():
-    """Without peer signal, integers all go to consensus_main and decimals
-    all go to safe_decimals — nothing is dropped or flagged orphan because
-    we have no basis to judge."""
+def test_breakdown_a_decimal_a_peer_lists_is_confirmed():
+    chapters = [_ch("2"), _ch("2.5")]
+    assert _classify_chapter_breakdown(chapters, None, None).safe_decimals == 1
+    assert _classify_chapter_breakdown(chapters, None, None, peers=_peers(a=["2", "2.5"])).consensus_side_stories == 1
+
+
+def test_breakdown_merged_run_is_merged_not_dropped():
+    """{29.1, 29.2, 29.3} is ONE downloaded chapter 29: counted once where 29 belongs,
+    its other two pieces as merged. Reporting them dropped would tell the user content
+    was lost."""
     bd = _classify_chapter_breakdown(
-        [_ch("1"), _ch("2"), _ch("2.1"), _ch("2.5")],
-        consensus_set=set(),
-        consensus_max=None,
-    )
-    assert bd.consensus_main == 2  # 1, 2
-    assert bd.safe_decimals == 2  # both 2.1 AND 2.5 → safe (no peer signal)
-    assert bd.fragments_dropped == 0  # NEVER fires without consensus
-    assert bd.source_only_orphans == 0
-
-
-def test_breakdown_rule5_no_integer_cluster_is_merged_not_dropped():
-    """Regression for the collapsed-consensus miscount (2026-05-29 review):
-    a no-integer sequential split-cluster {29.1, 29.2, 29.3} whose FLOOR is
-    peer-confirmed (consensus keyed at 29.0) must NOT be reported as dropped
-    fragments. group_chapters_for_download Rule 5 concatenates the parts into
-    one downloaded chapter, so the floor counts once (consensus_main) and the
-    remaining two parts land in merged_split_fragments. Pre-fix this dumped
-    all three into fragments_dropped, which the UI renders as lost content."""
+        [_ch("29.1"), _ch("29.2"), _ch("29.3")], consensus_set={29.0}, consensus_max=29.0)
+    assert (bd.consensus_main, bd.merged_split_fragments, bd.fragments_dropped) == (1, 2, 0)
     bd = _classify_chapter_breakdown(
-        [_ch("29.1"), _ch("29.2"), _ch("29.3")],
-        consensus_set={29.0},          # collapsed-floor consensus (peer has ch 29)
-        consensus_max=29.0,
-    )
-    assert bd.consensus_main == 1
-    assert bd.merged_split_fragments == 2
-    assert bd.fragments_dropped == 0
-    assert bd.safe_decimals == 0
-    assert bd.consensus_side_stories == 0
-    # Sum still equals the 3 raw entries.
+        [_ch("29.1"), _ch("29.2"), _ch("29.3")], consensus_set={10.0}, consensus_max=10.0)
+    assert (bd.source_only_latest, bd.merged_split_fragments, bd.fragments_dropped) == (1, 2, 0)
     assert sum(asdict(bd).values()) == 3
 
 
-def test_breakdown_rule5_source_only_cluster_counts_floor_once():
-    """A no-integer split-cluster the peers don't have at all: still merged
-    (Rule 5 collapses unconditionally), floor counted once by its position
-    relative to consensus_max — here 29 > max 10 so it's source_only_latest,
-    NOT dropped."""
+def test_breakdown_run_beside_its_chapter_is_dropped():
+    bd = _classify_chapter_breakdown(
+        [_ch("8"), _ch("8.1"), _ch("8.2"), _ch("8.3")], consensus_set={8.0}, consensus_max=8.0)
+    assert (bd.consensus_main, bd.fragments_dropped, bd.merged_split_fragments) == (1, 3, 0)
+
+
+def test_breakdown_collapse_off_merges_nothing():
+    """With collapse off the download saves 29.1/29.2/29.3 as three chapters, so the
+    breakdown must not claim a merge."""
     bd = _classify_chapter_breakdown(
         [_ch("29.1"), _ch("29.2"), _ch("29.3")],
-        consensus_set={10.0},          # peers top out at 10
-        consensus_max=10.0,
-    )
-    assert bd.source_only_latest == 1
-    assert bd.merged_split_fragments == 2
-    assert bd.fragments_dropped == 0
-    assert sum(asdict(bd).values()) == 3
+        consensus_set={29.1, 29.2, 29.3}, consensus_max=29.3, collapse_splits=False)
+    assert (bd.merged_split_fragments, bd.consensus_side_stories, bd.fragments_dropped) == (0, 3, 0)
 
 
-def test_breakdown_rule3a_integer_plus_sequential_still_drops():
-    """Guard the other side: {8, 8.1, 8.2, 8.3} (integer PRESENT + sequential
-    decimals) is Rule 3a — the download path keeps only the integer and DROPS
-    the decimals. So those three really are fragments_dropped, NOT merged.
-    Confirms the Rule-5 special-case is gated on the no-integer shape."""
-    bd = _classify_chapter_breakdown(
-        [_ch("8"), _ch("8.1"), _ch("8.2"), _ch("8.3")],
-        consensus_set={8.0},
-        consensus_max=8.0,
-    )
-    assert bd.consensus_main == 1       # the integer 8
-    assert bd.fragments_dropped == 3    # 8.1/8.2/8.3 dropped by Rule 3a
-    assert bd.merged_split_fragments == 0
-    assert sum(asdict(bd).values()) == 4
+def _shangri_la_frontier():
+    """MangaFire's list of Shangri-La Frontier as the user supplied it (305 rows)."""
+    dot_one = [5, 15, 35, 45, 52, 55, 65, 75, 85, 95, 105, 115, 125, 135, 145, 155, 165, 175, 185, 195, 205, 215]
+    dot_five = [5, 15, 25, 35, 45, 55, 65, 95, 105, 115, 125, 135, 145, 155, 195, 205]
+    chapters = ([_ch(str(n)) for n in range(0, 267)] + [_ch(f"{n}.1") for n in dot_one]
+                + [_ch(f"{n}.5") for n in dot_five])
+    assert len(chapters) == 305
+    return chapters, len(set(dot_one) & set(dot_five)), len(set(dot_one) - set(dot_five))
 
 
-def test_breakdown_collapse_off_keeps_rule5_parts_per_entry():
-    """collapse_splits=False (2026-05-29 review): group_chapters_for_download
-    runs in passthrough mode — 29.1/29.2/29.3 each download as their own
-    chapter, nothing is merged — so the breakdown must NOT use the Rule-5
-    merged bucket. It classifies each part per-entry against the raw
-    consensus_set instead. Here peers carry the same raw parts, so all three
-    are confirmed side entries; merged_split_fragments stays 0."""
-    bd = _classify_chapter_breakdown(
-        [_ch("29.1"), _ch("29.2"), _ch("29.3")],
-        consensus_set={29.1, 29.2, 29.3},   # raw consensus keys when collapse off
-        consensus_max=29.3,
-        collapse_splits=False,
-    )
-    assert bd.merged_split_fragments == 0
-    assert bd.consensus_side_stories == 3
-    assert bd.fragments_dropped == 0
-    assert sum(asdict(bd).values()) == 3
+def test_shangri_la_frontier_dataset():
+    """Five peers list the whole numbers only. Of the 22 X.1 rows, the 15 beside an X.5 are
+    dropped (X.5 is the keeper) and the 7 lone ones stay: 290 chapters, where the rules
+    before 2026-12 saved 283."""
+    chapters, beside_a_five, lone = _shangri_la_frontier()
+    assert (beside_a_five, lone) == (15, 7)
+    whole = [str(n) for n in range(1, 267)]
+    peers = _peers(a=whole, b=whole, c=whole, d=whole, e=whole)
 
-
-def test_breakdown_shangri_la_frontier_dataset():
-    """End-to-end test on the exact mangafire chapter list from the user's
-    Shangri-La Frontier example (305 entries). Expected per the design
-    plan:
-      consensus_main:    266  (integers 1..266, peer-confirmed)
-      safe_decimals:      16  (the .5 entries — mangafire-only, .5+ kept)
-      prologue_count:      1  (chapter 0)
-      fragments_dropped:  22  (all .1 entries dropped)
-      others:              0
-      sum:               305
-    """
-    # The actual mangafire chapter list per user-supplied data.
-    int_chapters = [_ch(str(n)) for n in range(0, 267)]
-    dot_one = [
-        _ch("5.1"), _ch("15.1"), _ch("35.1"), _ch("45.1"), _ch("52.1"),
-        _ch("55.1"), _ch("65.1"), _ch("75.1"), _ch("85.1"), _ch("95.1"),
-        _ch("105.1"), _ch("115.1"), _ch("125.1"), _ch("135.1"), _ch("145.1"),
-        _ch("155.1"), _ch("165.1"), _ch("175.1"), _ch("185.1"), _ch("195.1"),
-        _ch("205.1"), _ch("215.1"),
-    ]
-    dot_five = [
-        _ch("5.5"), _ch("15.5"), _ch("25.5"), _ch("35.5"), _ch("45.5"),
-        _ch("55.5"), _ch("65.5"), _ch("95.5"), _ch("105.5"), _ch("115.5"),
-        _ch("125.5"), _ch("135.5"), _ch("145.5"), _ch("155.5"), _ch("195.5"),
-        _ch("205.5"),
-    ]
-    chapters = int_chapters + dot_one + dot_five
-    assert len(chapters) == 305  # sanity
-
-    # Peer consensus: all 5 peer sources agree on integers 1..266
-    # (chapter 0 isn't on peers; the .5s and .1s aren't on peers either).
-    peer_consensus = {float(n) for n in range(1, 267)}
+    groups = group_chapters_for_download(chapters, peers=peers)
+    assert len(groups) == 290
+    assert sum(1 for g in groups if g.label.endswith(".5")) == 16
+    assert sorted(g.label for g in groups if g.label.endswith(".1")) == sorted(
+        ["52.1", "75.1", "85.1", "165.1", "175.1", "185.1", "215.1"])
 
     bd = _classify_chapter_breakdown(
-        chapters,
-        consensus_set=peer_consensus,
-        consensus_max=266.0,
-    )
-    assert bd.consensus_main == 266
-    assert bd.safe_decimals == 16
-    assert bd.prologue_count == 1
-    assert bd.fragments_dropped == 22
-    assert bd.consensus_side_stories == 0  # peers don't carry the .5s
-    assert bd.source_only_latest == 0
-    assert bd.source_only_orphans == 0
-    assert bd.merged_split_fragments == 0  # every .1 here has its integer (Rule 2/3b, not Rule 5)
-    assert bd.unparseable_passthrough == 0
-    # Sanity: bucket sum must equal input length.
-    total = (
-        bd.consensus_main + bd.source_only_latest + bd.consensus_side_stories
-        + bd.safe_decimals + bd.prologue_count + bd.merged_split_fragments
-        + bd.source_only_orphans + bd.fragments_dropped
-        + bd.unparseable_passthrough
-    )
-    assert total == 305
-
-
-def test_breakdown_shangri_la_frontier_group_count():
-    """Same Shangri-La Frontier dataset, but exercising the download path:
-    group_chapters_for_download should emit 283 groups (266 + 16 + 1)
-    when collapse is on with the peer consensus. The 22 .1 fragments
-    are dropped (15 by existing Rule 3b — chapters with both .1 and .5
-    — plus 7 by the new Rule 2 refinement — lone .1 with no peer)."""
-    int_chapters = [_ch(str(n)) for n in range(0, 267)]
-    dot_one = [
-        _ch("5.1"), _ch("15.1"), _ch("35.1"), _ch("45.1"), _ch("52.1"),
-        _ch("55.1"), _ch("65.1"), _ch("75.1"), _ch("85.1"), _ch("95.1"),
-        _ch("105.1"), _ch("115.1"), _ch("125.1"), _ch("135.1"), _ch("145.1"),
-        _ch("155.1"), _ch("165.1"), _ch("175.1"), _ch("185.1"), _ch("195.1"),
-        _ch("205.1"), _ch("215.1"),
-    ]
-    dot_five = [
-        _ch("5.5"), _ch("15.5"), _ch("25.5"), _ch("35.5"), _ch("45.5"),
-        _ch("55.5"), _ch("65.5"), _ch("95.5"), _ch("105.5"), _ch("115.5"),
-        _ch("125.5"), _ch("135.5"), _ch("145.5"), _ch("155.5"), _ch("195.5"),
-        _ch("205.5"),
-    ]
-    chapters = int_chapters + dot_one + dot_five
-    peer_consensus = {float(n) for n in range(1, 267)}
-
-    groups = group_chapters_for_download(
-        chapters,
-        collapse_splits=True,
-        consensus_set=peer_consensus,
-    )
-    # 266 main + 1 prologue (chapter 0) + 16 .5 side stories = 283
-    assert len(groups) == 283
-    # No .1 labels survive
-    assert not any(".1" in g.label for g in groups)
-    # All .5 labels survive
-    survived_fives = sum(1 for g in groups if g.label.endswith(".5"))
-    assert survived_fives == 16
+        chapters, consensus_set={float(n) for n in range(1, 267)}, consensus_max=266.0, peers=peers)
+    assert asdict(bd) == {
+        "consensus_main": 266, "source_only_latest": 0, "consensus_side_stories": 0, "safe_decimals": 23,
+        "prologue_count": 1, "merged_split_fragments": 0, "source_only_orphans": 0, "fragments_dropped": 15,
+        "unparseable_passthrough": 0,
+    }
 
 
 # ────────────────────────────────────────────────────────────────────────
-# align_chapter_lists exposes consensus_set + breakdown
+# align_chapter_lists: consensus_set, breakdown, peers
 # ────────────────────────────────────────────────────────────────────────
 
 def test_align_exposes_consensus_set():
@@ -804,41 +487,74 @@ def test_align_includes_breakdown_in_diagnostics():
         assert total == diag["total_chapters"]
 
 
-def test_align_classifies_source_only_dot_one_as_fragment():
-    """Verifies the cross-source-consensus signal: source A has a lone
-    {3, 3.1}, source B has only {3}. 3.1 lands in fragments_dropped
-    on source A's breakdown."""
-    a = [_ch("3"), _ch("3.1")]
-    b = [_ch("3")]
-    result = align_chapter_lists([("a", a), ("b", b)])
-    # source a is the anchor (most chapters)
+def test_align_a_lone_decimal_only_one_source_has_is_kept():
+    """a has {3, 3.1}, b only {3}: X + one decimal is always kept, so a's breakdown
+    shows it as a decimal a carries alone, not as dropped."""
+    result = align_chapter_lists([("a", [_ch("3"), _ch("3.1")]), ("b", [_ch("3")])])
     bd_a = result.merge_diagnostics["a"]["breakdown"]
-    assert bd_a["fragments_dropped"] == 1
-    assert bd_a["consensus_main"] == 1  # just chapter 3
-    assert bd_a["safe_decimals"] == 0
-    # source b has only chapter 3 (consensus_main)
-    bd_b = result.merge_diagnostics["b"]["breakdown"]
-    assert bd_b["consensus_main"] == 1
-    assert bd_b["fragments_dropped"] == 0
+    assert (bd_a["consensus_main"], bd_a["safe_decimals"], bd_a["fragments_dropped"]) == (1, 1, 0)
+    assert [e.chapter_num for e in result.chapter_map] == [3.0, 3.1]
+
+
+_KAGURABACHI_8 = ["8", "8.1", "8.5"]
+
+
+def test_align_collapses_each_list_with_the_other_lists_as_its_peers():
+    """Three sites list {8, 8.1, 8.5}. Read alone each would drop 8.1; each has two
+    peers that list it, so every download keeps it, and the map says so: 8.1 has
+    sources, so it has alternatives (aio_search_cli.build_alternatives_from_records)."""
+    three = [(site, [_ch(x) for x in _KAGURABACHI_8]) for site in "abc"]
+    result = align_chapter_lists(three, collapse_splits=True)
+    assert [e.chapter_num for e in result.chapter_map] == [8.0, 8.1, 8.5]
+    assert {s for s, _ in result.chapter_map[1].sources} == {"a", "b", "c"}
+    assert all(d["effective_chapters"] == 3 and d["breakdown"]["fragments_dropped"] == 0
+               for d in result.merge_diagnostics.values())
+
+    two = align_chapter_lists(three[:2], collapse_splits=True)   # one peer each is not two
+    assert [e.chapter_num for e in two.chapter_map] == [8.0, 8.5]
+    assert all(d["effective_chapters"] == 2 and d["breakdown"]["fragments_dropped"] == 1
+               for d in two.merge_diagnostics.values())
+
+
+def test_align_peers_count_rows_a_site_lists_but_cannot_serve():
+    """The lists handed in hold readable rows only (aio_search_cli records); what a site
+    lists is in `evidence_numbers`. b and c list 8.1 and 8.5 as locked rows."""
+    lists = [("a", [_ch(x) for x in _KAGURABACHI_8]), ("b", [_ch("8")]), ("c", [_ch("8")])]
+    alone = align_chapter_lists(lists, collapse_splits=True)
+    assert [e.chapter_num for e in alone.chapter_map] == [8.0, 8.5]
+    listed = {"b": [8.0, 8.1, 8.5], "c": [8.0, 8.1, 8.5]}
+    result = align_chapter_lists(lists, collapse_splits=True, evidence_numbers=listed)
+    assert [e.chapter_num for e in result.chapter_map] == [8.0, 8.1, 8.5]
+    assert result.peer_numbers == {"a": [8.0, 8.1, 8.5], **listed}
+
+
+def test_align_peer_numbers_leave_out_empty_lists():
+    result = align_chapter_lists([("a", [_ch("1"), _ch("1.5")]), ("b", []), ("c", [_ch("Oneshot")])])
+    assert result.peer_numbers == {"a": [1.0, 1.5]}
+
+
+def test_align_the_reference_is_a_peer_of_every_list():
+    lists = [("a", [_ch(x) for x in _KAGURABACHI_8])]
+    assert [e.chapter_num for e in align_chapter_lists(lists).chapter_map] == [8.0, 8.5]
+    assert [e.chapter_num for e in align_chapter_lists(lists, reference=[8.0, 8.1]).chapter_map] == [8.0, 8.1, 8.5]
 
 
 # ────────────────────────────────────────────────────────────────────────
 # _collapse_source_for_alignment  (2026-05-29)
 #
-# Pre-collapse helper used by align_chapter_lists when collapse_splits=True
-# so cross-source matches happen at the post-collapse group label rather
-# than at each part's raw chapter number. Each test checks the helper's
-# output shape mirrors what aio-dl.py (grep group_chapters_for_download) produces for the primary's
-# download list — same labels, same _merged_parts on Rule-5 clusters.
+# Used by align_chapter_lists when collapse_splits=True, so sources match at
+# the chapter a download saves rather than at each row's raw number. Each test
+# checks the shape mirrors what aio-dl.py (grep _merged_parts) makes for the
+# primary's download list: same labels, same _merged_parts on a merged run.
 # ────────────────────────────────────────────────────────────────────────
 
 
 def test_collapse_helper_rule_5_synthesizes_merged_parts():
-    """Rule 5 (sequential split-cluster, no integer parent): output is a
+    """A run with no whole chapter (X.1, X.2, X.3 and no X): output is a
     single synthesized dict with chap=floor label and _merged_parts holding
     the original part dicts in ascending order. This is the shape
     _process_chapter_impl iterates when an alt is picked for a primary's
-    Rule-5 chapter (the angel-next-door ch 29 case)."""
+    merged chapter (the angel-next-door ch 29 case)."""
     parts = [_ch("29.2"), _ch("29.1"), _ch("29.3")]  # unsorted input
     out = _collapse_source_for_alignment(parts)
     assert len(out) == 1
@@ -849,7 +565,7 @@ def test_collapse_helper_rule_5_synthesizes_merged_parts():
 
 
 def test_collapse_helper_rule_1_passthrough():
-    """Rule 1 (integer only, no decimals): chapter dict passes through
+    """A whole number alone: chapter dict passes through
     with chap unchanged; no _merged_parts."""
     out = _collapse_source_for_alignment([_ch("29")])
     assert len(out) == 1
@@ -858,7 +574,7 @@ def test_collapse_helper_rule_1_passthrough():
 
 
 def test_collapse_helper_rule_4_singleton_partial_keeps_label():
-    """Rule 4 (no integer, lone decimal like 29.5): keeps the decimal
+    """A lone decimal with no whole chapter (29.5): keeps the decimal
     label, no _merged_parts. Aligns with peer sources that also have a
     standalone 29.5 — not with a peer's integer 29."""
     out = _collapse_source_for_alignment([_ch("29.5")])
@@ -867,8 +583,15 @@ def test_collapse_helper_rule_4_singleton_partial_keeps_label():
     assert "_merged_parts" not in out[0]
 
 
+def test_collapse_helper_uses_the_peers_it_is_given():
+    rows = [_ch(x) for x in _KAGURABACHI_8]
+    assert [c["chap"] for c in _collapse_source_for_alignment(rows)] == ["8", "8.5"]
+    peers = _peers(a=_KAGURABACHI_8, b=_KAGURABACHI_8)
+    assert [c["chap"] for c in _collapse_source_for_alignment(rows, peers)] == _KAGURABACHI_8
+
+
 def test_collapse_helper_rule_3a_drops_decimals():
-    """Rule 3a (integer + sequential decimals): only the integer survives
+    """A run beside its whole chapter: only the whole chapter survives
     — decimals are treated as upload fragments of the integer chapter.
     The post-collapse view should be a single dict at the integer."""
     out = _collapse_source_for_alignment(
@@ -884,7 +607,7 @@ def test_collapse_helper_empty_input():
 
 
 def test_collapse_helper_preserves_non_chap_fields():
-    """The synthesized dict for Rule 5 carries forward the original
+    """The synthesized dict of a merged run carries forward the original
     fields from parts[0] (url, hid, etc.) — handlers downstream depend on
     these to fetch images."""
     parts = [
@@ -905,7 +628,7 @@ def test_collapse_helper_preserves_non_chap_fields():
 #
 # The chapter_map's keys depend on collapse_splits when True. This is the
 # fix for the bug where mangafire's {29.1, 29.2, 29.3} cluster never
-# matched peers' integer 29 (or peers' identical Rule-5 cluster) at the
+# matched peers' integer 29 (or peers' identical run) at the
 # strict-wrapper's chap_float=29.0 lookup. See _collapse_source_for_alignment
 # in sites/chapter_merger.py.
 # ────────────────────────────────────────────────────────────────────────
@@ -940,7 +663,7 @@ def test_align_collapse_rule_5_both_sides_match_at_floor():
 
 def test_align_collapse_rule_5_cross_shape_matches_integer_peer():
     """Cross-shape case (the canonical reason for the fix): primary emits
-    chapter 29 as Rule-5 splits {29.1, 29.2, 29.3}; alt emits integer 29.
+    chapter 29 as the run {29.1, 29.2, 29.3}; alt emits integer 29.
     Both must align at floor 29.0 so the strict-wrapper finds the alt.
     Primary's stored dict carries _merged_parts (for primary-side
     download); alt's stored dict is the integer (no _merged_parts)."""
@@ -970,8 +693,8 @@ def test_align_collapse_rule_5_cross_shape_matches_integer_peer():
 
 def test_align_collapse_off_preserves_raw_keying():
     """When collapse_splits=False, the chapter_map keys are the raw
-    per-source chapter numbers — same as pre-fix behavior. The Rule-5
-    cluster on the primary stays as three separate entries; alt's
+    per-source chapter numbers — same as pre-fix behavior. The run
+    on the primary stays as three separate entries; alt's
     integer 29 lands at 29.0 IFF its compatibility with the anchor
     passes the merge-orphans threshold. Here primary is anchor (3 vs 1
     entries) and alt has 0 overlap with primary's {29.1, 29.2, 29.3},
@@ -1065,7 +788,7 @@ def test_align_collapse_orphan_path_uses_collapsed_keys():
     floor 1 should land in anchor_index via the orphan path (because A
     has high compatibility with B for the other chapters), keyed at 1.0
     not 1.1/1.2/1.3. Critical for the case where primary doesn't have
-    chapter X but an alt does as a Rule-5 cluster — the alt's cluster
+    chapter X but an alt does as a run — the alt's run
     contributes to the chapter_map at the floor."""
     a = [_ch("1.1"), _ch("1.2"), _ch("1.3"), _ch("2"), _ch("3")]
     b = [_ch("2"), _ch("3"), _ch("4"), _ch("5")]
@@ -1082,12 +805,8 @@ def test_align_collapse_orphan_path_uses_collapsed_keys():
 def test_align_collapse_consensus_set_uses_collapsed_floors():
     """consensus_set is keyed at collapsed floors when collapse_splits=True.
     For the canonical case ({29.1, .2, .3} on both sources), consensus is
-    {29.0}, not {29.1, 29.2, 29.3}. Critical: downstream
-    group_chapters_for_download still checks `num in consensus_set` per
-    decimal — fragment decimals (52.1) are never in a collapsed-floor
-    consensus_set ({52.0}), which is the correct answer for Rule 2's
-    fragment drop, so the consensus shape change doesn't regress that
-    rule's behavior."""
+    {29.0}, not {29.1, 29.2, 29.3}: it sorts whole numbers into the
+    breakdown's buckets. Which decimals are kept is PeerEvidence's business."""
     primary = [_ch("29.1"), _ch("29.2"), _ch("29.3")]
     alt = [_ch("29.1"), _ch("29.2"), _ch("29.3")]
     result = align_chapter_lists(
@@ -1100,7 +819,7 @@ def test_align_collapse_consensus_set_uses_collapsed_floors():
 
 def test_align_collapse_rule5_breakdown_not_reported_as_dropped():
     """End-to-end regression (2026-05-29 review, Codex P2 'avoid marking
-    merged split parts as dropped'): cross-shape Rule-5 case — primary emits
+    merged split parts as dropped'): cross-shape case — primary emits
     chapter 29 as {29.1, 29.2, 29.3}, alt emits integer 29. The parts collapse
     to one downloaded chapter 29 (peer-confirmed at floor 29.0), so primary's
     diagnostics must show ONE main chapter + two merged split parts, never
@@ -1144,7 +863,7 @@ def test_align_collapse_off_breakdown_has_no_merged_bucket():
 
 def test_align_collapse_alts_payload_shape_for_strict_wrapper():
     """End-to-end shape check: when collapse_splits=True and primary has
-    a Rule-5 cluster while an alt has the same cluster, the per-chapter
+    a run with no whole chapter while an alt has the same run, the per-chapter
     alternatives_by_chap_num shape (as built by find_alternatives_for_direct_url
     and build_alternatives_from_prefetched) keys at the floor and stores
     the alt's synthesized merged-parts dict.
@@ -1197,15 +916,17 @@ _BELOW_ONE_SHAPES = pytest.mark.parametrize(
     ids=["mangakatana", "mangapill", "mangafire", "split-zero", "zero-and-part", "negative"],
 )
 # No peers; peers with only "chapter 0" (what used to drop the parts); peers that
-# confirm one part.
-_CONSENSUS = pytest.mark.parametrize("consensus", [None, {0.0, 1.0, 2.0}, {0.1, 1.0, 2.0}])
+# list one part.
+_PEERS = pytest.mark.parametrize(
+    "peers", [None, _peers(a=["0", "1", "2"], b=["0", "1", "2"]), _peers(a=["0.1", "1", "2"])],
+    ids=["alone", "silent-peers", "peer-with-a-part"])
 
 
 @_BELOW_ONE_SHAPES
-@_CONSENSUS
-def test_below_one_every_entry_is_its_own_group(labels, consensus):
+@_PEERS
+def test_below_one_every_entry_is_its_own_group(labels, peers):
     groups = group_chapters_for_download(
-        [_ch(x) for x in [*labels, "1", "2"]], consensus_set=consensus)
+        [_ch(x) for x in [*labels, "1", "2"]], peers=peers)
     assert all(len(g.parts) == 1 and g.label == g.parts[0]["chap"] for g in groups)
     assert sorted(g.label for g in groups) == sorted([*labels, "1", "2"])
     nums = [float(g.label) for g in groups]
@@ -1213,20 +934,19 @@ def test_below_one_every_entry_is_its_own_group(labels, consensus):
 
 
 @_BELOW_ONE_SHAPES
-@_CONSENSUS
-def test_below_one_counts_match_the_groups(labels, consensus):
-    # Chapters from 1 up bring a drop (2.1 with peers), a merge (3.x) and a side story.
-    chapters = [_ch(x) for x in [*labels, "1", "2", "2.1", "3.1", "3.2", "4", "4.5"]]
-    groups = group_chapters_for_download(chapters, consensus_set=consensus)
+@_PEERS
+def test_below_one_counts_match_the_groups(labels, peers):
+    # Chapters from 1 up bring a kept lone decimal (2.1), a merge (3.x), a drop (5.1) and a side story.
+    chapters = [_ch(x) for x in [*labels, "1", "2", "2.1", "3.1", "3.2", "4", "4.5", "5", "5.1", "5.5"]]
+    groups = group_chapters_for_download(chapters, peers=peers)
     numbers = [_extract_chapter_num(c["chap"]) for c in chapters]
-    main, effective = _classify_main_chapters(numbers, consensus_set=consensus)
+    main, effective = _classify_main_chapters(numbers, peers=peers)
     assert effective == len(groups)
     assert main == len({int(n) for n in numbers})
 
-    bd = _classify_chapter_breakdown(
-        chapters, consensus_set=consensus, consensus_max=max(consensus) if consensus else None)
+    bd = _classify_chapter_breakdown(chapters, consensus_set=None, consensus_max=None, peers=peers)
     assert bd.prologue_count == len(labels)
-    assert bd.fragments_dropped == (1 if consensus else 0)
+    assert (bd.fragments_dropped, bd.merged_split_fragments) == (1, 1)
     assert sum(asdict(bd).values()) == len(chapters)
     assert len(chapters) - bd.fragments_dropped - bd.merged_split_fragments == len(groups)
 
@@ -1237,15 +957,14 @@ def test_below_one_float_labels_are_formatted():
 
 
 def test_below_one_leaves_the_rules_from_one_up_alone():
-    labels = ["1", "1.1", "1.2", "2", "2.1", "3.1", "3.2", "4", "4.1", "4.5", "5.2", "5.3", "6.5"]
-    expected = {
-        None: ["1", "2", "2.1", "3", "4", "4.5", "5.3", "6.5"],
-        frozenset({2.0, 5.0}): ["1", "2", "3", "4", "4.5", "6.5"],
-    }
-    for consensus, want in expected.items():
+    labels = ["1", "1.1", "1.2", "2", "2.1", "3.1", "3.2", "4", "4.1", "4.5", "5.2", "5.3", "6.5", "7", "7.2", "7.4"]
+    expected = [
+        (None, ["1", "2", "2.1", "3", "4", "4.5", "5.2", "5.3", "6.5", "7", "7.4"]),
+        (_peers(a=["2", "5"]), ["1", "2", "2.1", "3", "4", "4.5", "5.2", "5.3", "6.5", "7"]),
+    ]
+    for peers, want in expected:
         for opening in ([], _PILL):
-            groups = group_chapters_for_download(
-                [_ch(x) for x in opening + labels], consensus_set=consensus)
+            groups = group_chapters_for_download([_ch(x) for x in opening + labels], peers=peers)
             assert [g.label for g in groups] == opening + want
 
 

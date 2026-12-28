@@ -7,7 +7,7 @@
 // props: novels (the payload's hits, not empty), names (the payload's, when a title database
 // knew the series), query, linked (the query is a link to this one novel), taken
 // (hooks/useTakenOut.js), onOpen(hit), language and searchedAt (the
-// search's, for ChapterCompare)
+// search's, for ChapterCompare), reference (settings.novelReference, for the same)
 // ============================================================
 
 import React, { useId, useMemo, useState } from "react";
@@ -16,10 +16,11 @@ import { Badge, Button } from "@/components/ui/primitives";
 import { cn } from "@/lib/utils";
 import { novelRows, sourcesText, textNote } from "@/lib/novel";
 import { CompareButton, ComparePanel } from "@/components/ChapterCompare";
+import { referenceOf } from "@/lib/compareStore";
 import NamesCredit from "@/components/NamesCredit";
 import NovelCard from "./NovelCard";
 
-export default function NovelResults({ novels, names, query, linked, taken, onOpen, language, searchedAt }) {
+export default function NovelResults({ novels, names, query, linked, taken, onOpen, language, searchedAt, reference }) {
   const { main, loose } = useMemo(() => novelRows(novels, (h) => taken.isOut("novel", h)), [novels, taken.entries, query]);
   const change = linked ? {} : {
     // The engine's "removed" is of the search; what was put back since counts from the next.
@@ -27,7 +28,7 @@ export default function NovelResults({ novels, names, query, linked, taken, onOp
     onTakeOut: (h) => taken.takeOut("novel", h),
     onPutBack: taken.putBack,
   };
-  const compare = { language, searchedAt };
+  const compare = { language, searchedAt, reference: referenceOf(reference) };
   const labels = useMemo(() => Object.fromEntries(novels.map((h) => [h.site, h.label || h.site])), [novels]);
   // Kept when the same search sends its novels again; another search unmounts this.
   const [open, setOpen] = useState(false);
@@ -70,7 +71,7 @@ function Rows({ rows, labels, onOpen, compare, isOut = () => true, onTakeOut, on
         const first = (key) => r.hits.find((h) => (Array.isArray(h[key]) ? h[key].length : h[key]))?.[key];
         const facts = [sourcesText(r.hits), first("authors")?.join(", "), first("year")].filter(Boolean).join(" · ");
         const compared = {
-          kind: "novel", title: r.title, language: compare.language || "en",
+          kind: "novel", title: r.title, language: compare.language || "en", reference: compare.reference,
           sources: r.hits.map((h) => ({ site: h.site, url: h.url, label: h.label || h.site, title: h.title, lane: h.lane || "" })),
         };
         const back = r.hits[0].removed && !isOut(r.hits[0]);
