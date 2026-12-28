@@ -89,6 +89,12 @@ def rows(hits):
     ("so i'm a spider, so what?", "I'm A Spider, So What? (WN)", [], 2),
     ("omniscent reader", "Omniscient Reader", [], 2),
     ("overlord", "Overload", [], 0),
+    ("yume miru danshi", "Yumemiru Danshi", [], 5),
+    ("yumemiru danshi", "Yume Miru Danshi wa Genjitsushugisha", [], 4),
+    ("yumemiru danshi", "Harem Yume Miru Danshi", [], 3),
+    ("yumemiru danshi", "Something Else", ["Yume Miru Danshi"], 3),
+    ("over", "Overlord", [], 0),
+    ("tale 15", "Tale 1.5", [], 2),  # as near as a typo, not the same
 ])
 def test_how_well_a_title_fits(query, title, alts, fit):
     assert S._fit(query, hit("a", title, alt_titles=alts)) == fit
@@ -120,6 +126,15 @@ def test_a_row_is_one_story_in_one_version():
         [("a", "Overlord (Light Novel)"), ("b", "Overlord")],  # whole volumes are the light novel
         [("b", "OVERLORD")], [("a", "Overlord (WN)")], [("a", "Overlord (FanFiction)")],
         [("a", "MTL-overlord the summoner of miracles")]]
+
+
+def test_a_row_does_not_split_at_a_space_or_an_article():
+    a = Site("a", hit("a", "Yumemiru Danshi"), hit("a", "Yumemiru Danshi (WN)"), hit("a", "Yumemiru Danshi (Fanfiction)"))
+    b = Site("b", hit("b", "The Yume Miru Danshi"), hit("b", "Yume Miru Danshi (LN)"))
+    got = [sorted(r) for r in rows(look("yume miru danshi", a, b))]
+    assert got[0] == [("a", "Yumemiru Danshi"), ("b", "The Yume Miru Danshi")] and sorted(map(len, got)) == [1, 1, 1, 2]
+    c = Site("c", *(hit("c", t) for t in ("Tale Vol. 1.5", "Tale Vol. 15", "Tale Vol. 1")))
+    assert len(rows(look("tale", c))) == 3
 
 
 def test_rows_come_by_fit_and_then_by_how_many_sites_have_them():
@@ -282,6 +297,56 @@ def test_sites_are_read_at_once():
     both = threading.Barrier(2, timeout=10)
     a, b = (book(x, [page()], before=lambda what: what == "units" and both.wait()) for x in "ab")
     assert [h["probe"]["sampled"] for h in look("t", a, b)] == [1, 1]
+
+
+# -- the one to take ------------------------------------------------------------------------
+
+def _row(*hits):
+    for h in hits:
+        h.story = 1
+    S._suggest(list(hits))
+    return [h.site for h in hits if h.suggested]
+
+
+GAPS, WHOLE = ({"sampled": 3, "missing": m, "checkable": True} for m in (0.3, 0.0))
+
+
+@pytest.mark.parametrize("second, taken", [
+    ({"count": 95}, "b"), ({"count": 90}, "b"), ({"count": 89}, "a"),
+    ({"count": 95, "probe": WHOLE}, "b"), ({"count": 95, "probe": GAPS}, "a"),
+    ({"count": None}, "a"), ({"count": 95, "ai": True}, "a"), ({"count": 95, "form": LIGHT}, "a"), ({"count": 95, "locked": 50}, "a"),
+    ({"count": 95, "lane": "ln"}, "a"),
+    ({"count": 95, "textcheck": {"verdict": "different", "with": "a"}}, "a"),
+    ({"count": 95, "textcheck": {"verdict": "unchecked", "with": "a"}}, "b"),
+])
+def test_a_text_with_gaps_is_suggested_only_where_nothing_is_as_good(second, taken):
+    kw = {"count": 95, **second}
+    assert _row(hit("a", "T", 100, probe=GAPS), hit("b", "T", kw.pop("count"), **kw)) == [taken]
+
+
+def test_what_is_suggested_when_nothing_speaks_against_the_first():
+    small = {"sampled": 3, "missing": 0.019, "checkable": True}
+    for probe in (None, WHOLE, small, {"sampled": 0, "missing": None, "checkable": False}):
+        assert _row(hit("a", "T", 100, probe=probe), hit("b", "T", 100, probe=WHOLE)) == ["a"]
+    assert _row(hit("a", "T", None, probe=GAPS), hit("b", "T", 100)) == ["a"], "nothing to compare its length with"
+    assert _row(hit("a", "T", 5, locked=5), hit("b", "T", 3)) == ["b"] and _row(hit("a", "T", 5, locked=5)) == []
+
+
+def test_a_whole_search_suggests_the_text_without_gaps_and_keeps_the_order():
+    gaps = Site("gaps", hit("gaps", "Tale", 3), books={"Tale": [Page([], stated=1000, counted=500)] * 3})
+    whole = Site("whole", hit("whole", "Tale", 3), books={"Tale": [Page([], stated=1000, counted=1000)] * 3})
+    assert [(h["site"], h["suggested"]) for h in look("tale", gaps, whole)] == [("gaps", False), ("whole", True)]
+
+
+def test_the_steps_of_a_search_are_said():
+    said = []
+    a = Site("a", hit("a", "Tale", 3), books={"Tale": [Page([], stated=1000, counted=1000)] * 3})
+    s = S.Search("tale", [(a, None), (Site("b"), None)], 5, on_status=said.append)
+    s.round()
+    assert said[0] == "asking 2 sites for 'tale'" and said[1].startswith("2 of 2 sites answered; slowest: ")
+    assert said[2:] == ["reading sample chapters of the best results", "read 3 sample chapters of 1 result"]
+    s.round({})
+    assert "asking" not in "".join(said[4:]), "a round that asks nobody does not say so"
 
 
 def test_a_search_for_comics_reads_no_novel(aio, monkeypatch, capsys):  # noqa: F811

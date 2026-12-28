@@ -51,6 +51,7 @@ except Exception:
 
 import threading
 import time
+import traceback
 from types import SimpleNamespace
 from typing import Any, Callable, List, Optional
 
@@ -273,6 +274,9 @@ def _primary_hit(url: str, handler: Any, title: str, context: Any) -> SearchHit:
                      authors=[p for p in people if isinstance(p, str)], year=year if type(year) is int else None)
 
 
+_RETRY_LEFT_S = 1.0  # less is not worth a second try
+
+
 def _search_make_request_factory(timeout: float, attempts: int = 2):
     """Build a make_request specialized for search: fast-fail, light retries.
 
@@ -290,15 +294,22 @@ def _search_make_request_factory(timeout: float, attempts: int = 2):
     page, and return [] — looking identical to "no match for query" and
     leaving the cache empty. 4xx-as-dead-host is per-handler since some 4xx
     codes are legit per-query.
+
+    `left` (the novel search, novels/sources Net.left): says how many seconds remain for what
+    the request belongs to. No try then waits longer than that, and there is no second one
+    unless _RETRY_LEFT_S would remain for it.
     """
     pause_s = 0.5
 
-    def _mr(url, scraper, headers=None):
+    def _mr(url, scraper, headers=None, left=None):
         extra = {"headers": headers} if headers else {}
         last_exc: Optional[Exception] = None
         for i in range(attempts):
+            wait_s = timeout if left is None else min(timeout, left())
+            if wait_s <= 0:
+                raise last_exc or TimeoutError("no time was left to ask")
             try:
-                r = scraper.get(url, timeout=timeout, **extra)
+                r = scraper.get(url, timeout=wait_s, **extra)
                 if 500 <= r.status_code < 600:
                     raise requests.exceptions.HTTPError(
                         f"search probe got server error {r.status_code}",
@@ -307,9 +318,10 @@ def _search_make_request_factory(timeout: float, attempts: int = 2):
                 return r
             except Exception as e:
                 last_exc = e
-                if i < attempts - 1:
+                if i < attempts - 1 and (left is None or left() >= pause_s + _RETRY_LEFT_S):
                     time.sleep(pause_s)
                     continue
+                break
         if last_exc is not None:
             raise last_exc
         raise RuntimeError(f"search request failed without exception: {url}")
@@ -895,8 +907,9 @@ class _NovelSearch:
     behind a check is offered to (run_search_mode _update asks it again)."""
 
     def __init__(self, query: str, args: Any, factory: Callable, request: Callable, timeout: float,
-                 feed: Optional[check_feed.CheckFeed], names: Any) -> None:
-        """names: _names_of(args)."""
+                 feed: Optional[check_feed.CheckFeed], names: Any, on_status: Optional[Callable[[str], None]] = None) -> None:
+        """names: _names_of(args). on_status: gets the lines of progress."""
+        self._status = on_status or (lambda _line: None)
         self.query, self.args, self.timeout, self.feed, self.names = query, args, timeout, feed, names
         self._factory, self._request = factory, request
         self._handlers: dict = {}  # novel site -> its handler
@@ -905,15 +918,29 @@ class _NovelSearch:
         self._search: Any = None
         self._hits: list = []
         self._names: dict = {}     # the same in every payload
+        self._crashed: Optional[dict] = None  # an entry of novel_errors: the last round broke, not a site
 
     def _net(self, handler: Any) -> Any:
         """A session of its own: the passes are in those born after them."""
         from novels.sources import Net
 
         scraper = self._factory(handler)
-        return Net(lambda url, s=scraper, **kw: self._request(url, s, **kw), scraper)
+        return Net(lambda url, **kw: self._request(url, scraper, **kw), scraper, timed=True)
 
     def run(self) -> None:
+        """Never raises: it is a thread's whole work, and a search that broke must not look like one that
+        found nothing. What the sites had answered is tried again by update()."""
+        try:
+            self._run()
+        except Exception as e:  # noqa: BLE001 - whatever it is, it is said
+            self._broke(e, "The novel search failed")
+
+    def _broke(self, e: Exception, what: str) -> None:
+        self._crashed = {"site": "", "label": "Novel search", "kind": "crashed", "message": f"{type(e).__name__}: {e}"}
+        print(f"[!] {what}: {type(e).__name__}: {e}", file=sys.stderr)
+        traceback.print_exception(type(e), e, e.__traceback__)
+
+    def _run(self) -> None:
         from novels.search import Search
 
         names = self.names.ask(self.query, "novel") if self.names else None  # first, so that it runs while the sites are prepared
@@ -924,9 +951,12 @@ class _NovelSearch:
                 source.live = max(0.0, min(8.0, self.timeout - 2.0)) if getattr(self.args, "blog_search", True) else 0.0
                 self._handlers[source.site] = handler
                 sources.append((source, self._net(handler)))
-        self._search = Search(self.query, sources, self.timeout, names, _not_this_series(self.query, self.args, "novel"), self._on_check)
-        self._hits = self._search.round()
-        self._names = _names_payload(names.result(), "names") if names else {}
+        self._search = Search(self.query, sources, self.timeout, names, _not_this_series(self.query, self.args, "novel"), self._on_check,
+                              lambda line: self._status(f"[*] Novels: {line}"))
+        try:
+            self._hits = self._search.round()
+        finally:  # update() may still bring the hits these belong to
+            self._names = _names_payload(names.result(), "names") if names else {}
 
     def _on_check(self, source: Any) -> None:
         # Now, not when all have answered: the comic search may pass the same
@@ -970,10 +1000,11 @@ class _NovelSearch:
                 e = {**e, "at": at, **({"page": page} if page else
                                        {"pass_refused": True} if _cf_pass.pass_refused(pages) else {})}
             out.append(e)
-        return out
+        return out + ([self._crashed] if self._crashed else [])
 
     def payload(self) -> dict:
-        return {"novels": self._hits, "novel_errors": self._errors(), **self._names}
+        """novel_eligible_count: the sites it could ask, as the comics' eligible_count (lib/siteHealth.js)."""
+        return {"novels": self._hits, "novel_errors": self._errors(), "novel_eligible_count": len(self._handlers), **self._names}
 
     def update(self) -> None:
         """Ask the sites that got past their check, and tell the feed when it is in. Takes in what
@@ -989,8 +1020,9 @@ class _NovelSearch:
             self._behind.pop(site, None)
         try:
             self._hits = self._search.round({site: self._net(handler) for site, handler in passed.items()})
+            self._crashed = None  # it had everything the sites have said
         except Exception as e:  # noqa: BLE001 - an answer that novels/search.py cannot read
-            print(f"[!] Later novel answers could not be added: {type(e).__name__}: {e}", file=sys.stderr)
+            self._broke(e, "Later novel answers could not be added")
         if names:
             self.feed.finish("novel")
             for site, handler in passed.items():  # after finish(): _on_check may have come before it
@@ -1261,7 +1293,8 @@ def run_search_mode(
     # are unaffected, but a user who pipes the JSON still sees progress in
     # their terminal.
     def _status(msg: str) -> None:
-        print(msg, file=sys.stderr)
+        # One write: the novel side's thread speaks at the same time, and print() writes the line's end apart.
+        sys.stderr.write(f"{msg}\n")
 
     # Sites behind a check are passed beside the search (sites/check_feed.py). An
     # --auto-pick run goes on to download, so it takes what is back by the end and
@@ -1275,7 +1308,7 @@ def run_search_mode(
     novels = None
     novel_thread = None
     if kind == "novels" or (kind == "both" and not auto_pick):  # --auto-pick takes a comic, and would not wait for them
-        novels = _NovelSearch(query, args, factory, search_mr, timeout, feed, names)
+        novels = _NovelSearch(query, args, factory, search_mr, timeout, feed, names, _status)
         novel_thread = threading.Thread(target=novels.run, daemon=True)
         novel_thread.start()
     if kind == "novels":

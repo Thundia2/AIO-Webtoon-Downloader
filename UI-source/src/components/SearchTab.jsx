@@ -46,6 +46,7 @@ import { useSiteCapabilities, volumesSupportedForUrl } from "@/lib/siteCapabilit
 import { novelLink, rowsOf } from "@/lib/novel";
 import { atWork, newSites, resultsToShow, settled, stateWords } from "@/lib/searchUpdates";
 import { againOptions, leftOutChecks } from "@/lib/checks";
+import { disableProblem, kindsOf, recommended } from "@/lib/siteHealth";
 import { useChecks } from "@/hooks/useChecks";
 import PassCheck from "./PassCheck";
 import ItemKindSwitch from "./ItemKindSwitch";
@@ -117,15 +118,7 @@ const DOWNLOAD_FORMATS = [
   { value: "none", label: "None" },
 ];
 
-// ── Slow/down-site recommendation (2026-07-13) ──
-// A tracked site is recommended for disabling once it has ≥2 strikes (a merely
-// slow site, seen slow in 2+ searches) OR was down/unreachable in the last run
-// (down = +2 strikes in one go — see aio_core/search.py fold_site_health). Mirror
-// of the ProbeFailureCache threshold: don't nag on a one-off blip.
-const RECOMMEND_STRIKE_THRESHOLD = 2;
-// Empty-roster guard: block "Disable & re-search" if it would leave fewer than
-// this many searchable sites, so a user can't accidentally disable everything.
-const MIN_REMAINING_ROSTER = 3;
+// ── Slow/down-site recommendation (2026-07-13); which sites: lib/siteHealth.js ──
 // Visual full-scale for the per-row latency bar (NOT correctness — just where
 // the bar reads as "maxed"). Tuned to the Python soft deadlines so a fan-out
 // near the 60 s barrier fills the bar. Cross-file: search_orchestrator.py
@@ -420,30 +413,17 @@ export default function SearchTab({
     [settings?.disabledSites],
   );
 
-  // The recommendation set for the callout: tracked sites that crossed the
-  // strike threshold (or went down last run), minus anything already disabled
-  // or dismissed this session. Sorted down-first, then by strikes, then by the
-  // worst measured latency — the most-worth-disabling site leads.
-  const recommendedSites = useMemo(() => {
-    const out = [];
-    for (const [site, h] of Object.entries(searchSiteHealth || {})) {
-      if (!h) continue;
-      const recommend = (h.strikes || 0) >= RECOMMEND_STRIKE_THRESHOLD || h.lastStatus === "down";
-      if (!recommend) continue;
-      if (disabledSet.has(site.toLowerCase())) continue;
-      if (dismissedSites.has(site)) continue;
-      out.push({ site, ...h });
-    }
-    out.sort((a, b) => {
-      const dr = (a.lastStatus === "down" ? 0 : 1) - (b.lastStatus === "down" ? 0 : 1);
-      if (dr) return dr;
-      if ((b.strikes || 0) !== (a.strikes || 0)) return (b.strikes || 0) - (a.strikes || 0);
-      const la = a.lastFanoutS ?? a.lastProbeS ?? 0;
-      const lb = b.lastFanoutS ?? b.lastProbeS ?? 0;
-      return lb - la;
-    });
-    return out;
-  }, [searchSiteHealth, disabledSet, dismissedSites]);
+  // The callout speaks of the search whose results are on screen, not of what the switch says now.
+  // A pasted novel link asked no other site, whatever the switch said.
+  const linkOnly = !!latest?.novels && URL_RE.test(latest.query);
+  const searchedKinds = useMemo(
+    () => (linkOnly ? [] : kindsOf(searchState?.opts?.searchKind)),
+    [linkOnly, searchState?.opts?.searchKind],
+  );
+  const recommendedSites = useMemo(
+    () => recommended(searchSiteHealth, { kinds: searchedKinds, disabled: disabledSet, dismissed: dismissedSites }),
+    [searchSiteHealth, searchedKinds, disabledSet, dismissedSites],
+  );
 
   // Add the chosen sites to the durable disabled list, then re-run the SAME
   // search — now faster, since the fan-out skips them. The merged list is
@@ -454,8 +434,8 @@ export default function SearchTab({
     const cur = Array.isArray(settings?.disabledSites) ? settings.disabledSites : [];
     const merged = Array.from(new Set([...cur, ...siteNames]));
     onSaveSettings?.({ disabledSites: merged });
-    const q = (searchState?.query || query || "").trim();
-    if (q) runSearch(q, { ...opts, searchKind: kind, disabledSites: merged });
+    // The shown search's options, like onSearchAgain: the switch may stand elsewhere by now.
+    runSearch(searchState.query, { ...againOptions(searchState.opts || {}), disabledSites: merged });
   };
 
   // Dismiss = stop recommending the CURRENTLY-listed sites this session. A
@@ -463,7 +443,7 @@ export default function SearchTab({
   const handleDismissCallout = () => {
     setDismissedSites((prev) => {
       const next = new Set(prev);
-      for (const s of recommendedSites) next.add(s.site);
+      for (const s of recommendedSites) next.add(s.key);
       return next;
     });
   };
@@ -732,8 +712,7 @@ export default function SearchTab({
           </div>
         )}
 
-        {/* ── Advanced (collapsed) ── */}
-        {kind !== "novels" && (
+        {/* ── Advanced (collapsed). The timeout holds for novels too; the other two are the comics'. ── */}
         <Collapsible title="Advanced search options">
           <div className="space-y-3 pt-2">
             <div className="flex items-center justify-between gap-3">
@@ -757,6 +736,8 @@ export default function SearchTab({
                 className="w-20 h-8 text-xs"
               />
             </div>
+            {kind !== "novels" && (
+            <>
             <div className="flex items-center justify-between gap-3">
               <div>
                 <Label htmlFor="opt-minmatch" className="text-xs font-medium">
@@ -799,9 +780,10 @@ export default function SearchTab({
                 className="w-20 h-8 text-xs"
               />
             </div>
+            </>
+            )}
           </div>
         </Collapsible>
-        )}
 
         {/* ── Live progress feed during search ── */}
         {(isRunning || (searchLogs.length > 0 && !hasResults)) && (
@@ -880,9 +862,13 @@ export default function SearchTab({
             checkboxes to all-checked — whenever the recommended set changes. */}
         {hasResults && recommendedSites.length > 0 && (
           <SlowSitesCallout
-            key={recommendedSites.map((s) => s.site).join(",")}
+            key={recommendedSites.map((s) => s.key).join(",")}
             sites={recommendedSites}
-            eligibleCount={searchState?.results?.eligible_count ?? null}
+            roster={{
+              kinds: searchedKinds,
+              counts: { comic: latest.eligible_count, novel: latest.novel_eligible_count },
+              capabilities: sites,
+            }}
             onDisable={handleDisableAndReSearch}
             onDismiss={handleDismissCallout}
             onManageSources={onManageSources}
@@ -1113,13 +1099,13 @@ function SkippedLine({ children, title }) {
 // at-a-glance "this one's dragging" read (full red for down, proportional amber
 // for slow). Recommend-only: nothing changes until the user acts.
 //
-// Props: sites (recommended health entries, pre-sorted), eligibleCount (the
-// empty-roster guard denominator), onDisable(names[]), onDismiss(), onManageSources().
+// Props: sites (lib/siteHealth.js recommended), roster (disableProblem's second argument: a
+// kind must keep enough sites), onDisable(names[]), onDismiss(), onManageSources().
 // SearchTab remounts this via `key` when the recommended set changes, so the
 // per-site checkboxes always start all-checked for a fresh callout.
 // ────────────────────────────────────────────────────────────
-function SlowSitesCallout({ sites, eligibleCount, onDisable, onDismiss, onManageSources }) {
-  const [checked, setChecked] = useState(() => new Set(sites.map((s) => s.site)));
+function SlowSitesCallout({ sites, roster, onDisable, onDismiss, onManageSources }) {
+  const [checked, setChecked] = useState(() => new Set(sites.map((s) => s.key)));
   // Fill the latency bars from 0 → target on mount for a "gauge settling" read.
   const [mounted, setMounted] = useState(false);
   useEffect(() => {
@@ -1127,27 +1113,27 @@ function SlowSitesCallout({ sites, eligibleCount, onDisable, onDismiss, onManage
     return () => clearTimeout(t);
   }, []);
 
-  const toggle = (site) =>
+  const toggle = (key) =>
     setChecked((prev) => {
       const next = new Set(prev);
-      if (next.has(site)) next.delete(site);
-      else next.add(site);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
       return next;
     });
 
-  const checkedNames = sites.map((s) => s.site).filter((s) => checked.has(s));
+  const chosen = sites.filter((s) => checked.has(s.key));
+  const checkedNames = [...new Set(chosen.map((s) => s.site))]; // a site can be listed for both kinds
   const downCount = sites.filter((s) => s.lastStatus === "down").length;
 
-  // Empty-roster guard: disabling the checked sites must leave a workable set.
-  // Skipped when eligibleCount is unknown (payload from an older spawn).
-  const wouldRemain = eligibleCount != null ? eligibleCount - checkedNames.length : null;
-  const rosterTooSmall = wouldRemain != null && wouldRemain < MIN_REMAINING_ROSTER;
-  const canDisable = checkedNames.length > 0 && !rosterTooSmall;
+  // Disabling the checked sites must leave a workable set of each kind.
+  const problem = disableProblem(chosen, roster);
+  const canDisable = checkedNames.length > 0 && !problem;
 
+  const siteCount = new Set(sites.map((s) => s.site)).size;
   const headline =
-    sites.length === 1
+    siteCount === 1
       ? "1 site is slowing your searches"
-      : `${sites.length} sites are slowing your searches`;
+      : `${siteCount} sites are slowing your searches`;
 
   return (
     <div className="relative overflow-hidden rounded-lg border border-amber-500/30 bg-amber-500/[0.07] animate-slide-up">
@@ -1184,16 +1170,16 @@ function SlowSitesCallout({ sites, eligibleCount, onDisable, onDismiss, onManage
         <div className="mt-2.5 space-y-0.5">
           {sites.map((h, i) => {
             const view = healthRowView(h);
-            const isChecked = checked.has(h.site);
+            const isChecked = checked.has(h.key);
             return (
               <div
-                key={h.site}
+                key={h.key}
                 className="flex items-center gap-2.5 rounded-md px-1.5 py-1.5 hover:bg-amber-500/[0.06] transition-colors animate-slide-up"
                 style={{ animationDelay: `${Math.min(i * 40, 240)}ms` }}
               >
                 <Checkbox
                   checked={isChecked}
-                  onCheckedChange={() => toggle(h.site)}
+                  onCheckedChange={() => toggle(h.key)}
                   className={cn(
                     "border-amber-500/60",
                     isChecked && "bg-amber-500 border-amber-500 text-white",
@@ -1202,7 +1188,7 @@ function SlowSitesCallout({ sites, eligibleCount, onDisable, onDismiss, onManage
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="font-mono text-xs font-medium truncate">
-                      {h.displayName || h.site}
+                      {h.displayName || h.site}{h.kind === "novel" && " (novels)"}
                     </span>
                     <Badge
                       variant={view.down ? "destructive" : "warning"}
@@ -1231,10 +1217,14 @@ function SlowSitesCallout({ sites, eligibleCount, onDisable, onDismiss, onManage
         </div>
 
         {/* Empty-roster warning */}
-        {rosterTooSmall && (
+        {problem && (
           <div className="mt-2 flex items-center gap-1.5 text-[10px] text-amber-700 dark:text-amber-300">
             <AlertTriangle className="w-3 h-3 shrink-0" />
-            <span>That would leave too few sites to search — uncheck a few.</span>
+            <span>
+              {problem === "few"
+                ? "That would leave too few sites to search — uncheck a few."
+                : "This search does not say how many sites would be left. You can still disable sites in Settings."}
+            </span>
           </div>
         )}
 
@@ -1611,8 +1601,10 @@ function SearchDownloadOptionsDialog({ pending, settings, onClose, onConfirm }) 
 // ────────────────────────────────────────────────────────────
 
 // What to say of the sites that gave no answer about novels, by novels/search.py error().
-// Kind "check" is LeftOutChecks'.
+// Kind "check" is LeftOutChecks'. "crashed" is no site but the search itself (aio_search_cli.py
+// _NovelSearch._broke), and may stand beside novels that were found before.
 const NOVEL_ERRORS = {
+  crashed: () => "The novel search ran into an error, so novels may be missing here. Search again to retry.",
   slow: (names) => `No answer about novels from ${names}. Search again to include what is missing.`,
   rate_limited: RATE_LIMITED_LINE,
   blocked: REFUSED_LINE,
@@ -1634,6 +1626,7 @@ function SearchResults({ results, novelErrors, waiting, opts, searchedAt, offici
       </SkippedLine>
     );
   });
+  const crashed = novelErrors.some((e) => e.kind === "crashed");
   // A pasted novel link is about that one novel; no comic was searched for.
   const novelOnly = !!results?.novels && URL_RE.test(results.query);
 
@@ -1654,9 +1647,13 @@ function SearchResults({ results, novelErrors, waiting, opts, searchedAt, offici
       {silent}
       <div className="flex flex-col items-center justify-center py-12 text-center animate-slide-up">
         <Sparkles className="w-12 h-12 text-muted-foreground/40 mb-3" />
-        <p className="text-sm font-medium">No results for "{results.query}"</p>
+        <p className="text-sm font-medium">
+          {crashed ? `The search for "${results.query}" did not finish` : `No results for "${results.query}"`}
+        </p>
         <p className="text-xs text-muted-foreground mt-1 max-w-md">
-          {novelOnly
+          {crashed
+            ? "Nothing here says that there is no such novel."
+            : novelOnly
             ? "Search by the title instead."
             : comicsSearched
             ? `Try a shorter query, switch language, or turn off "Curated sites only" to widen the search to the long-tail aggregators.`

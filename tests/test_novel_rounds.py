@@ -14,7 +14,7 @@ import pytest
 
 import aio_search_cli as cli
 from novels import search as S
-from novels.sources import Check, SourceError
+from novels.sources import Check, Net, SourceError
 from sites import cf_pass, cf_state, check_feed
 from tests.test_novel_names import KING, OTHER, STORY, Asked, Names, found, prose
 from tests.test_novel_search import hit
@@ -228,6 +228,91 @@ def test_what_was_read_is_shown_while_the_site_hangs(monkeypatch):
     s._asked[0].busy.acquire()
     began = time.monotonic()
     assert s.round({"b": "pass"}) == first and first[0]["probe"]["sampled"] == 1 and time.monotonic() - began < 2
+
+
+# -- when it breaks, and in time ------------------------------------------------------------------
+
+def _cli(monkeypatch, *sites, timeout=5):
+    monkeypatch.setattr(cli, "novel_sources", lambda: [(types.SimpleNamespace(name=s.site), s) for s in sites])
+    return cli._NovelSearch("moth king", types.SimpleNamespace(disable_sites=None, blog_search=False), lambda h: None, None, timeout, None, None)
+
+
+def test_a_search_that_broke_says_so_and_is_tried_once_more(monkeypatch, capsys):
+    real, broken = S._arrange, [True]
+
+    def arrange(*a, **k):
+        if broken[0]:
+            raise KeyError("x")
+        return real(*a, **k)
+    monkeypatch.setattr(S, "_arrange", arrange)
+    n = _cli(monkeypatch, Walled("a", hit("a", "Moth King", 9)), Walled("b"))
+    n.run()
+    (e,) = n.payload()["novel_errors"]
+    assert (e["kind"], e["site"], e["message"]) == ("crashed", "", "KeyError: 'x'"), "and no site is called slow"
+    assert "[!] The novel search failed: KeyError" in capsys.readouterr().err
+    n.update()
+    assert [e["kind"] for e in n.payload()["novel_errors"]] == ["crashed"] and n.payload()["novels"] == []
+    broken[0] = False
+    n.update()
+    assert n.payload()["novel_errors"] == [] and [h["site"] for h in n.payload()["novels"]] == ["a"]
+
+
+def test_a_search_that_breaks_before_it_asks_anyone_says_so(monkeypatch):
+    n = _cli(monkeypatch, Walled("a"))
+    monkeypatch.setattr(cli, "novel_sources", lambda: 1 / 0)
+    n.run()
+    n.update()
+    assert [e["kind"] for e in n.payload()["novel_errors"]] == ["crashed"]
+
+
+def test_a_late_answer_of_nothing_is_an_answer():
+    done = threading.Event()
+
+    class Late(Asked):
+        def search(self, query, net):
+            assert done.wait(10)
+            return []
+    s = begin(Late("late"), Walled("b"), timeout=0.2)
+    s.round()
+    assert [e["kind"] for e in s.errors()] == ["slow"]
+    done.set()
+    assert s._asked[0].first.wait(10) and not s.late() and s.errors() == []
+
+
+def test_rows_stay_when_the_chapters_cannot_be_checked(monkeypatch, capsys):
+    monkeypatch.setattr(S, "_probe", lambda *a: 1 / 0)
+    s = begin(Walled("a", hit("a", "Moth King", 9)))
+    assert [(h["site"], h["suggested"]) for h in s.round()] == [("a", True)] and s.errors() == []
+    assert "could not be checked: ZeroDivisionError" in capsys.readouterr().err
+
+
+def test_each_step_of_a_search_has_its_own_time_read(monkeypatch):
+    """What Net.left says at each request: the query's time, the names', then the chapters'. A query that
+    used up its own leaves the others theirs."""
+    monkeypatch.setattr(S, "NAMES_SECONDS", 40.0)
+    monkeypatch.setattr(S, "PROBE_SECONDS", 90.0)
+    left = {"query": [], "name": [], "chapters": []}
+
+    class Timed(Asked):
+        def search(self, query, net):
+            left["query"].append(net.left())
+            time.sleep(0.2)
+            return super().search(query, net)
+
+        def again(self, name, net):
+            left["name"].append(net.left())
+            return super().again(name, net)
+
+        def series(self, url, net):
+            left["chapters"].append(net.left())
+            return super().series(url, net)
+    a = Timed("a", hit("a", "Moth King", 1), books={"Moth King": [prose(STORY)]})
+    b = Timed("b", by={"Ga no Ou": [hit("b", "Ga no Ou", 1)]})
+    S.Search("moth king", [(s, Net(lambda url: None)) for s in (a, b)], 10, Names(found(KING))).round()
+    near = lambda x, want: want - 5 < x <= want  # noqa: E731
+    assert len(left["query"]) == 2 and all(near(x, 10) for x in left["query"])
+    assert left["name"] and all(near(x, 50) or near(x, 40) for x in left["name"])
+    assert left["chapters"] and all(near(x, 90) for x in left["chapters"])
 
 
 # -- with the feed ------------------------------------------------------------------------------

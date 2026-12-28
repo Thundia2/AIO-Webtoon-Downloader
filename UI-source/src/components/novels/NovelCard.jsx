@@ -5,7 +5,8 @@
 // (why, lacks) and what its text probe found.
 //
 // `suggested`: show the badge; NovelResults decides. `otherCovers`: the other entries' (useCover).
-// `text`: lib/novel.js textNote's words. `lane`: name the version. `onTakeOut` / `onPutBack`:
+// `text`: lib/novel.js textNote's words. `lane`: name the version. `ownTitle`: what this site calls
+// it, when the row's heading says something else. `onTakeOut` / `onPutBack`:
 // "Not this series" and its undoing, absent where it means nothing.
 // ============================================================
 
@@ -16,7 +17,7 @@ import { useCover } from "@/hooks/useCover";
 import { cn } from "@/lib/utils";
 import { count, hitNotes, probeNote, rowsOf } from "@/lib/novel";
 
-export default function NovelCard({ hit, suggested, otherCovers, text, lane, onOpen, onTakeOut, onPutBack }) {
+export default function NovelCard({ hit, suggested, otherCovers, text, lane, ownTitle, onOpen, onTakeOut, onPutBack }) {
   const cover = useCover(hit.cover, otherCovers);
   const { why, lacks } = hitNotes(hit);
   const probe = probeNote(hit.probe);
@@ -50,6 +51,7 @@ export default function NovelCard({ hit, suggested, otherCovers, text, lane, onO
           <p className="truncate text-xs font-semibold" title={site}>{site}</p>
           {facts && <p className="text-[11px] leading-tight text-muted-foreground" title="In the translation that has the most">{facts}</p>}
         </div>
+        {ownTitle && <p className="truncate text-[11px] leading-tight text-muted-foreground" title={`On this site: ${ownTitle}`}>{ownTitle}</p>}
         {lane && <p className="text-[11px] leading-tight text-muted-foreground">{lane}</p>}
         {hit.ai && <div><Badge variant="token-warning" className="text-[10px]">AI translation</Badge></div>}
         {probe && <Probe {...probe} />}
@@ -74,7 +76,7 @@ export default function NovelCard({ hit, suggested, otherCovers, text, lane, onO
             variant="ghost"
             className="h-6 w-full shrink-0 gap-1 text-[11px] text-muted-foreground"
             aria-label={`${onPutBack ? "Put back into its series" : "Not this series"}: ${hit.title} from ${site}`}
-            title={onPutBack ? "Counts from the next search on" : "Takes it out of this row, now and in later searches"}
+            title={onPutBack ? (hit.justNow ? "Puts it back into its row" : "Counts from the next search on") : "Takes it out of this row, now and in later searches"}
             onClick={() => (onPutBack || onTakeOut)(hit)}
           >
             {onPutBack ? <><Undo2 className="h-3 w-3" /> Put back</> : <><X className="h-3 w-3" /> Not this series</>}

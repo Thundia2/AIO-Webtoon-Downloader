@@ -247,7 +247,9 @@ def test_a_late_answer_that_cannot_be_read_loses_nothing(monkeypatch, capsys):
     assert a.first.wait(10) and n._search.late()
     n.update()
     assert "could not be added: TypeError" in capsys.readouterr().err
-    assert n.payload() == before and [h["site"] for h in before["novels"]] == ["a"] and [e["site"] for e in before["novel_errors"]] == ["late"]
+    assert n.payload()["novels"] == before["novels"] and [h["site"] for h in before["novels"]] == ["a"]
+    assert [e["site"] for e in before["novel_errors"]] == ["late"]
+    assert [e["kind"] for e in n.payload()["novel_errors"]] == ["crashed"], "it did answer: the site is not slow"
 
 
 def test_which_names_come_first_waits_for_the_other_sites():
@@ -507,7 +509,7 @@ def test_the_whole_way(tmp_path, monkeypatch):
     assert [(h["title"], h["work"], h["fit"]) for h in got["novels"]] == [("Ga no Ou", "fixture:n", 5)]
     assert got["names"] == {"works": [{"id": "fixture:n", "title": "Ga no Ou", "year": 2010, "url": "w"}],
                             "via": {"id": "fixture:c", "title": "Moth King", "year": None, "url": ""}, "sources": ["fixture"]}
-    assert set(search("Elm")) == {"novels", "novel_errors"}
+    assert set(search("Elm")) == {"novels", "novel_errors", "novel_eligible_count"}
     args.names_lookup = False
     a.names.clear()
     assert search("Moth King")["novels"] == [] and a.names == []

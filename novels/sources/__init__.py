@@ -167,14 +167,23 @@ class Net:
     """How a source reaches its site. `request(url)`, with headers= when there are any,
     is aio-dl.py's make_request or the search's quick one: they retry and wait, but hand
     a 4xx page back as if it were an answer, so the status is checked here. `session`
-    takes over the cookies of a passed Cloudflare check."""
+    takes over the cookies of a passed Cloudflare check. `left`: the seconds that remain for what
+    is asked now; set by novels/search.py for each step of a search. A `timed` request function
+    gets it as left= (aio_search_cli.py _NovelSearch._net). None everywhere else: no limit."""
 
-    def __init__(self, request: Callable[..., Any], session: Any = None) -> None:
-        self._request, self._session = request, session
+    def __init__(self, request: Callable[..., Any], session: Any = None, timed: bool = False) -> None:
+        self._request, self._session, self._timed = request, session, timed
+        self.left: Optional[Callable[[], float]] = None
+
+    def unhurried(self) -> "Net":
+        """The same way to the site without the step's limit: for what may go on after the step and is
+        of use later (blogspot_live.py fills its cache)."""
+        return Net(self._request, self._session, self._timed)
 
     def _ask(self, url: str, headers: Optional[dict]) -> Any:
+        kw = {**({"headers": headers} if headers else {}), **({"left": self.left} if self._timed else {})}
         try:
-            return self._request(url, headers=headers) if headers else self._request(url)
+            return self._request(url, **kw)
         except Exception as e:  # requests' and curl_cffi's errors have no common base
             r = getattr(e, "response", None)
             if r is not None:

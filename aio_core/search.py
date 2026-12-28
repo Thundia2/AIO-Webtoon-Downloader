@@ -271,12 +271,17 @@ NOTICE_STATUSES = ("busy", "needs_check", "rate_limited")
 # Verdicts as heavy as "down" (which the UI offers to disable): a site that refuses
 # this connection goes on refusing (user decision 2026-12-23).
 _DOWN_STATUSES = ("down", "refused")
+# The key of a site's novels in the map; its comics have the bare name, as in what was persisted
+# before there was a second kind. Twin: UI-source/src/lib/siteHealth.js.
+NOVEL_KEY = "novel:"
 
 
 def fold_site_health(prev: dict, result: Any, now: int) -> dict:
     """Fold one finished search's per-site health into the rolling map. Pure.
       result.site_health  → STRIKES (down and refused +2, slow +1, capped 4)
       result.tested_sites → the DECAY roster (tested-and-healthy this run → −1)
+    A strike is for what the site was asked for: an entry with kind "novel" lives under
+    NOVEL_KEY + site and never touches the same site's comics. tested_sites has such keys as they are.
     A site in neither list was not measured this run and is left alone. status
     "busy" is THIS machine keeping the site from answering (mangafire's browser
     held by another AIO process, sites/base.py SiteBusyError), "needs_check" a
@@ -296,6 +301,8 @@ def fold_site_health(prev: dict, result: Any, now: int) -> dict:
         if jsval.falsy(key) or jsval.get(h, "status") in NOTICE_STATUSES:
             continue
         k = jsval.string(key)  # an object key in JS
+        if jsval.get(h, "kind") == "novel":
+            k = NOVEL_KEY + k
         flagged.add(k)
         prev_strikes = jsval.or_(jsval.get(nxt.get(k), "strikes"), 0)
         down = jsval.get(h, "status") in _DOWN_STATUSES

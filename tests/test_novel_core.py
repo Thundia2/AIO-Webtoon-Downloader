@@ -421,7 +421,7 @@ def test_searching_for_novels_asks_no_comic_site(aio, monkeypatch, capsys):  # n
         raise AssertionError("comics were searched")
     monkeypatch.setattr(aio_search_cli, "search_all", no)
     monkeypatch.setattr(aio_search_cli, "_search_make_request_factory",
-                        lambda **kw: lambda url, scraper: answer({"title": "A"}))
+                        lambda **kw: lambda url, scraper, left: answer({"title": "A"}))
     monkeypatch.setattr(sys, "argv", ["aio-dl.py", "--search", "x", "--search-kind", "novels"])
     with contextlib.suppress(SystemExit):
         aio.main()

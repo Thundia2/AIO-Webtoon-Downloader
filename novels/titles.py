@@ -61,11 +61,18 @@ def fold_title(s: str) -> str:
     return f"{words} ({mark})" if mark else words
 
 
+def joined(words: str) -> str:
+    """split_title's words without a leading article and without spaces: sites write "Yumemiru Danshi"
+    and "Yume Miru Danshi". Between two digits the space stays: it was the point of "Vol. 1.5", which
+    is not volume 15. The price: "Now Here" is "Nowhere"."""
+    return re.sub(r"(?<!\d) | (?!\d)", "", re.sub(r"^(?:the|an?) (?=.)", "", words))
+
+
 def name_key(s: str) -> str:
     """Equal for two spellings of one name: "The Dreaming Boy (LN)" and "Dreaming-boy". The light
     novel and the web novel have one key, a fan's work keeps its own. "" for no name."""
     words, mark = split_title(s)
-    key = re.sub(r"^(?:the|an?) (?=.)", "", words).replace(" ", "")
+    key = joined(words)
     return f"{key} (fan)" if key and mark == "fan" else key
 
 

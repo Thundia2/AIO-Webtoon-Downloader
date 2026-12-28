@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from novels.titles import fold_title, volume_of
+from novels.titles import fold_title, name_key, volume_of
 
 _KONO = "konosuba gods blessing on this wonderful world"
 _MUSHOKU = "mushoku tensei jobless reincarnation"
@@ -80,6 +80,13 @@ def test_a_side_book_is_its_own_story(title, key):
 ])
 def test_what_names_no_single_volume(title):
     assert volume_of(title) is None
+
+
+def test_spaces_make_no_other_name_but_between_digits():
+    assert name_key("Yumemiru Danshi") == name_key("Yume Miru Danshi") == name_key("The Yume-Miru Danshi (LN)")
+    assert len({name_key(f"Tale Vol. {n}") for n in ("1.5", "15", "1", "5")}) == 4
+    assert name_key("86 Eighty Six") == name_key("86: Eighty-Six") and name_key("Tale 2") == name_key("Tale2")
+    assert name_key("A") == "a" and name_key("") == ""
 
 
 @pytest.mark.parametrize("folded, titles", [

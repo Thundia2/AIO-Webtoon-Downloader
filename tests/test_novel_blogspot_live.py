@@ -160,6 +160,22 @@ def test_the_source_asks_only_when_the_search_lets_it(clock, web):
     assert src.search("", net) == []
 
 
+def test_the_end_of_a_search_s_step_is_no_failure_of_a_blog(clock, web):
+    """Its threads may outlast the step; what a blog says then is good for the next search."""
+    seen = []
+
+    def request(url, left=None):
+        seen.append(left)
+        return types.SimpleNamespace(status_code=200, headers={}, text=web(url))
+    src, net = B.Blogspot(), Net(request, timed=True)
+    src.live, net.left = 5, lambda: -1.0
+    src.search("lamp", net)
+    assert len(seen) > 2 and set(seen) == {None}
+    assert {b["until"] for b in L._load()["blogs"].values()} == {clock.now + L.DAY}
+    net.page(FEED)
+    assert seen[-1]() == -1.0, "everything else heeds it"
+
+
 @pytest.mark.parametrize("argv, timeout, live", [((), 20, 8), ((), 5, 3), (("--no-blog-search",), 20, 0)])
 def test_the_flag_reaches_the_source(monkeypatch, argv, timeout, live):
     import aio_search_cli

@@ -54,6 +54,34 @@ LINKS = {
 
 # -- links ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize("times, tries", [
+    ([30, 9], [20, 9]),        # the second waits only for what is left
+    ([30, 1.2], [20]),         # too little for a second one
+    ([5, 0.0], [5]),
+    ([0.0], []),
+])
+def test_a_try_waits_no_longer_than_its_step_has(monkeypatch, times, tries):
+    """aio_search_cli.py: `left` is novels/sources Net.left. One value a look: before a try, and after it
+    whether another is worth it; then the same again."""
+    import aio_search_cli as cli
+    waited, now = [], [0]
+    monkeypatch.setattr(cli.time, "sleep", lambda s: None)
+
+    class Scraper:
+        def get(self, url, timeout, **kw):
+            waited.append(timeout)
+            now[0] += 1
+            raise OSError("no answer")
+    ask = cli._search_make_request_factory(timeout=20)
+    with pytest.raises(OSError if tries else TimeoutError):
+        ask("u", Scraper(), left=lambda: times[min(now[0], len(times) - 1)])
+    assert waited == tries
+    waited.clear()
+    with pytest.raises(OSError):
+        ask("u", Scraper())
+    assert waited == [20, 20], "the comics' tries are as they were"
+
+
 def test_which_links_lead_to_a_novel():
     assert {u: is_novel_link(u) for u in LINKS} == LINKS
     assert not any(map(is_novel_link, (None, 5, ["https://atsu.moe/x"], b"https://atsu.moe/x")))

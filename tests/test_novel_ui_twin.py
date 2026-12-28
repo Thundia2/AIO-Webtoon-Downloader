@@ -295,6 +295,14 @@ def test_the_text_probe_in_words():
     assert js("N.probeNote(a[0])", {"sampled": 0, "missing": None, "checkable": False})["text"] == "Sampled text: not checkable"
 
 
+def test_the_share_of_missing_words_that_is_a_warning_is_the_engine_s():
+    assert js("N.PROBE_WARN") == search.PROBE_WARN
+
+
+def test_a_card_names_the_site_s_own_title_only_when_it_differs():
+    assert js("a[0].map((t) => N.ownTitle({ title: t }, 'Moth King'))", ["Moth King", "MOTH KING", "Ga no Ou", ""]) == [None, None, "Ga no Ou", None]
+
+
 def test_what_was_taken_out_of_a_row_leaves_it_at_once():
     hits = search._arrange("lantern", [(site("one"), [search.Hit(site="one", url="u1", title="Lantern", count=9)]),
                                        (site("two"), [search.Hit(site="two", url="u2", title="Lantern", count=5)])])
@@ -303,6 +311,7 @@ def test_what_was_taken_out_of_a_row_leaves_it_at_once():
     assert entry == {"kind": "novel", "site": "one", "url": "u1", "title": "Lantern", "query": "lantern", "work": ""}
     rows = js("N.novelRows(a[0], (h) => T.isTakenOut(a[1], 'novel', h, 'lantern'))", sent, [entry])
     assert [[(h["site"], h.get("removed")) for h in r["hits"]] for r in (*rows["main"], *rows["loose"])] == [[("two", False)], [("one", True)]]
+    assert [h.get("justNow") for r in rows["main"] for h in r["hits"]] == [None, True]
     known = {**entry, "query": "other", "work": "db:1"}
     assert js("[T.isTakenOut(a[0], 'novel', a[1], 'x'), T.isTakenOut(a[0], 'novel', {...a[1], work: 'db:1'}, 'x'), T.isTakenOut(null, 'novel', a[1], 'x'), T.isTakenOut(a[0], 'novel', {...a[1], removed: true}, 'x'), T.isTakenOut(a[0], 'comic', {...a[1], removed: true}, 'x')]", [known], sent[0]) == [False, True, False, True, False]
 

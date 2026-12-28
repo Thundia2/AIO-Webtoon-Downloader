@@ -152,6 +152,15 @@ def test_a_needed_check_is_no_strike():
     assert got == prev
 
 
+def test_a_site_s_novels_never_strike_its_comics():
+    comics = {"a": {"strikes": 1, "lastStatus": "slow"}}
+    novel = {"site_health": [{"site": "a", "status": "slow", "kind": "novel"}], "tested_sites": []}
+    got = S.fold_site_health(comics, novel, 5)
+    assert got["a"] == comics["a"] and (got["novel:a"]["strikes"], got["novel:a"]["displayName"]) == (1, "a")
+    assert set(S.fold_site_health(got, {"tested_sites": ["a"]}, 6)) == {"novel:a"}, "nor does the comics' answer clear them"
+    assert set(S.fold_site_health(got, {"tested_sites": ["novel:a"]}, 6)) == {"a"}
+
+
 @needs_oracle
 def test_site_health_fold_matches_old_js(tmp_path):
     r = random.Random(7)

@@ -79,7 +79,7 @@ export function useSearch({ flushInterval }) {
   // progress. The core keeps the same ring (its LOG_CAP).
   const [searchLogs, setSearchLogs] = useState([]);
   const pendingSearchLogsRef = useRef([]);
-  // Keyed by handler name → { strikes, lastStatus, lastReason, lastFanoutS,
+  // Keyed by handler name, "novel:" + name for its novels (lib/siteHealth.js) → { strikes, lastStatus, lastReason, lastFanoutS,
   // lastProbeS, displayName, host, lastSeen } (aio_core/search.py
   // fold_site_health). NOT a saved setting: writing it to settings every
   // search would fire SettingsTab's hydration effect mid-edit and clobber the

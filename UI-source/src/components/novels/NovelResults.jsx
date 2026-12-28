@@ -14,7 +14,7 @@ import React, { useId, useMemo, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { Badge, Button } from "@/components/ui/primitives";
 import { cn } from "@/lib/utils";
-import { novelRows, sourcesText, textNote } from "@/lib/novel";
+import { novelRows, ownTitle, sourcesText, textNote } from "@/lib/novel";
 import { CompareButton, ComparePanel } from "@/components/ChapterCompare";
 import { referenceOf } from "@/lib/compareStore";
 import NamesCredit from "@/components/NamesCredit";
@@ -97,6 +97,7 @@ function Rows({ rows, labels, onOpen, compare, isOut = () => true, onTakeOut, on
                     otherCovers={r.hits.filter((x) => x !== h).map((x) => x.cover)}
                     text={textNote(h.textcheck, (s) => labels[s] || s)}
                     lane={r.mixed ? LANES[h.lane] : undefined}
+                    ownTitle={ownTitle(h, r.title)}
                     onOpen={onOpen}
                     onTakeOut={r.hits.length > 1 ? onTakeOut : undefined}
                     onPutBack={h.removed && !back ? onPutBack : undefined}

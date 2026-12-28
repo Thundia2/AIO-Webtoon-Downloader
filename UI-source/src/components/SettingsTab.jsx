@@ -28,6 +28,7 @@ import AndroidLibrarySettings from "@/components/AndroidLibrarySettings";
 import { NOVEL_FILES, novelFiles, sameFiles } from "@/lib/novel";
 import NovelFiles from "./novels/NovelFiles";
 import { hasCap } from "@/lib/platform";
+import { healthOf, siteOfKey } from "@/lib/siteHealth";
 
 // Default values for settings.searchOpts. Mirrors DEFAULT_OPTS in
 // SearchTab.jsx. Both surfaces (Settings + Search) read/write this
@@ -2837,8 +2838,10 @@ export default function SettingsTab({ settings, settingsLoaded = true, onSave, o
   const renderSearchSources = () => {
     const disabled = disabledSitesList;
     const flagged = Object.entries(searchSiteHealth || {})
-      .filter(([site, h]) => h && (h.strikes || 0) >= 1 && !disabled.includes(site))
-      .sort((a, b) => (b[1].strikes || 0) - (a[1].strikes || 0));
+      .filter(([, h]) => h && (h.strikes || 0) >= 1)
+      .map(([key, h]) => ({ key, h, ...siteOfKey(key) }))
+      .filter(({ site }) => !disabled.includes(site))
+      .sort((a, b) => (b.h.strikes || 0) - (a.h.strikes || 0));
     return (
       <div className="space-y-4">
         <p className="text-[11px] text-muted-foreground leading-snug">
@@ -2858,7 +2861,7 @@ export default function SettingsTab({ settings, settingsLoaded = true, onSave, o
           ) : (
             <div className="mt-1.5 flex flex-wrap gap-1.5">
               {disabled.map((site) => {
-                const h = searchSiteHealth?.[site];
+                const h = healthOf(searchSiteHealth, site);
                 return (
                   <span
                     key={site}
@@ -2895,13 +2898,13 @@ export default function SettingsTab({ settings, settingsLoaded = true, onSave, o
               app restarts.
             </p>
             <div className="space-y-1">
-              {flagged.map(([site, h]) => (
+              {flagged.map(({ key, site, kind, h }) => (
                 <div
-                  key={site}
+                  key={key}
                   className="flex items-center gap-2 rounded-md border border-border/60 px-2.5 py-1.5"
                 >
                   <span className="font-mono text-[11px] truncate flex-1 min-w-0">
-                    {h.displayName || site}
+                    {h.displayName || site}{kind === "novel" && " (novels)"}
                   </span>
                   <Badge
                     variant={h.lastStatus === "down" ? "destructive" : "warning"}

@@ -720,6 +720,7 @@ class Blogspot(Source):
             return Hit(self.site, _Link.of(_id(page), [page]), title, form=form or UNKNOWN, alt_titles=list(others), ai=page.split("/")[0] in AI)
         hits = [hit(_post(f"https://{n.page}"), n.title, n.form, n.others) for n in NOVELS if any(map(fits, (n.title, *n.others)))]
         if net and self.live > 0 and wanted:
-            for page, title in blogspot_live.found(net.page, _post, fits, self.live):
+            # unhurried: `live` is its limit, and a blog cut short by the search's would count as one without an answer.
+            for page, title in blogspot_live.found(net.unhurried().page, _post, fits, self.live):
                 hits.append(hit(page, *_title(rule.Contents(_address(page), title), page)))
         return hits

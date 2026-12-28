@@ -325,12 +325,13 @@ export function runNotes(progress) {
 // The results as rows, {main, loose: [{title, light, whole, hits}]}, all in the order given:
 // novels/search.py _arrange has sorted them and numbered the rows (`story`). A hit without
 // a number (a pasted link, an older result) is a row of its own, and so is one that the user
-// has just taken out of its row (`isOut`; the next search does it itself). loose: no title in the row
+// has just taken out of its row (`isOut`, marked justNow: Put back undoes it on the spot; the next
+// search does it itself). loose: no title in the row
 // fits what was asked. light: a site lists volumes and the title does not say otherwise;
 // whole: whole ones, not their chapters.
 export function novelRows(hits, isOut = () => false) {
   const rows = [];
-  const out = (hits || []).filter((h) => !h.removed && isOut(h)).map((h) => ({ ...h, story: null, removed: true, suggested: false }));
+  const out = (hits || []).filter((h) => !h.removed && isOut(h)).map((h) => ({ ...h, story: null, removed: true, justNow: true, suggested: false }));
   for (const h of [...(hits || []).filter((x) => x.removed || !isOut(x)), ...out]) {
     const last = rows[rows.length - 1];
     if (last && h.story != null && last.story === h.story) last.hits.push(h);
@@ -371,7 +372,12 @@ export function textNote(check, siteLabel) {
   }[check.verdict] || { text: "Text not compared", tone: "muted", title: `It is in this row because of another of its names, and there was no time or no text to compare it with ${other}.` };
 }
 
-// From this share of missing words on, the text probe is a warning.
+// A site's own title, for its card in a row that shows another; null when it is the same but for case.
+export const ownTitle = (hit, rowTitle) =>
+  hit.title && hit.title.toLowerCase() !== String(rowTitle ?? "").toLowerCase() ? hit.title : null;
+
+// From this share of missing words on, the text probe is a warning. Twin: novels/search.py PROBE_WARN,
+// which then suggests another result of the row if there is one as good.
 export const PROBE_WARN = 0.02;
 
 // The text probe of one result (novels/search.py Hit.probe) in words, or null when it
