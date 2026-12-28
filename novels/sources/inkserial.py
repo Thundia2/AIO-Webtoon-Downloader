@@ -14,6 +14,10 @@ Facts that cost something to get wrong:
   fails its checks stays out until it is translated again. So lists have holes, in one
   finished novel nearly half of it, and a late chapter goes into its hole under its own
   number: the number is the chapter's name, not its place in the list.
+- Without an account a visitor gets the site's own translation of the first _FREE chapters
+  only (since 2026-12). The rest are marked "Google" in the list, and their pages have no
+  text, only a script that fetches Google's. Such a chapter is locked: raw machine
+  translation is not wanted here, and an account is not supported.
 - A page number past the end is answered with the last page once more.
 - The word count is the text's, split at white space. It is taken from the same stored
   text, so it does not show a chapter that reached the site cut short.
@@ -30,9 +34,10 @@ from urllib.parse import urlencode, urljoin, urlsplit
 
 from novels import markup
 from novels.search import Hit
-from novels.sources import WEB, BadBody, Edition, Net, Page, Rules, Series, Source, SourceError
+from novels.sources import WEB, BadBody, Edition, Locked, Net, Page, Rules, Series, Source, SourceError
 
 _SITE = "https://inkserial.live"
+_FREE = 100  # only for the search, whose cards do not say it; the list marks each chapter
 _LINK = re.compile(r"/novels/([A-Za-z0-9-]+)(?:/(?:chapters|chapter(?:/\d+)?))?/?")
 
 
@@ -50,7 +55,13 @@ def _number(pattern: str, text: str) -> int:
     m = re.search(pattern, text)
     if not m:
         raise BadBody("inkserial.live did not answer as expected")
-    return int(m[1])
+    return int(m[1].replace(",", ""))
+
+
+def _status(said: str) -> str:
+    """"Complete in English." and "Ongoing, 292 chapters"; "3500 of 4017 translated" is none."""
+    word = re.match(r"[A-Za-z]+", said)
+    return "Completed" if word and word[0] == "Complete" else word[0] if word else ""
 
 
 def _cover(tag: Any) -> Any:
@@ -65,7 +76,7 @@ def _pages(soup: Any) -> int:
 
 
 def _listed(net: Net, slug: str) -> List[tuple]:
-    """[(number, title)], all that the site says it has published; since 2026-12 its list also
+    """[(number, title, open to everyone)], all that the site says it has published; since 2026-12 its list also
     has the chapters that are not translated yet, in another state. Its pages are kept for
     minutes, so they can be of different age: the highest number said is the one to meet."""
     rows: dict = {}
@@ -77,13 +88,13 @@ def _listed(net: Net, slug: str) -> List[tuple]:
                    else _number(r"^(\d+) chapters? published\b", _line(soup.select_one(".page-head .lead"))))
         if not said:
             return []
-        rows.update((int(li["data-chapter-number"]), _line(li.strong)) for li in soup.select("ol.chapter-list li[data-chapter-number]")
+        rows.update((int(li["data-chapter-number"]), (_line(li.strong), li.select_one(".chapter-tag-basic") is None)) for li in soup.select("ol.chapter-list li[data-chapter-number]")
                     if li.get("data-chapter-state", "ready") == "ready")
         last = _pages(soup)
         page += 1
     if len(rows) != said:
         raise SourceError(f"inkserial.live returned {len(rows)} of {said} chapters")
-    return sorted(rows.items())
+    return [(n, *row) for n, row in sorted(rows.items())]
 
 
 def _spans(numbers: Iterable[int]) -> List[str]:
@@ -116,15 +127,15 @@ class Inkserial(Source):
             raise SourceError("this is not a link to a novel on inkserial.live")
         slug = m[1]
         soup = _soup(net.page(f"{_SITE}/novels/{slug}/"))
-        info = soup.select_one(".work-info")
+        info = soup.select_one(".work-hero")
         title = _line(info and info.h1)
         if not title:
             raise SourceError("inkserial.live did not return this novel")
         listed = _listed(net, slug)
-        rows = [{"sid": f"{n}", "label": f"Chapter {n}" + (f": {name}" if name and name != f"Chapter {n}" else ""), "volume": "", "state": "open"}
-                for n, name in listed]
+        rows = [{"sid": f"{n}", "label": f"Chapter {n}" + (f": {name}" if name and name != f"Chapter {n}" else ""), "volume": "", "state": "open" if free else "locked"}
+                for n, name, free in listed]
         # A list that begins at 0 has no more than one that begins at 1.
-        there, highest = {n for n, _name in listed}, max((n for n, _name in listed), default=0)
+        there, highest = {n for n, *_row in listed}, max((n for n, *_row in listed), default=0)
         missing = [n for n in range(1, highest + 1) if n not in there]
         refuse, remarks = "", []
         if len(missing) > 0.05 * highest:
@@ -132,12 +143,15 @@ class Inkserial(Source):
         elif missing:
             one = len(missing) == 1
             remarks = [f"Chapter{'' if one else 's'} {', '.join(_spans(missing))} {'is' if one else 'are'} missing on this site."]
+        locked = sum(r["state"] == "locked" for r in rows)
+        if locked:
+            remarks.append(f"{locked:,} of the {len(rows):,} chapters need an account on inkserial.live, so they are not downloaded.")
         author = _line(info.select_one(".work-byline strong"))
         return Series(
             id=slug, title=title, url=f"{_SITE}/novels/{slug}/", form=WEB, authors=[author] if author else [],
-            description=_line(info.select_one("p.synopsis")), tags=[_line(a) for a in info.select(".tag-row a.pill")],
-            status=_line(info.select_one(".badge")), cover=_cover(soup.select_one(".work-cover-wrap")),
-            editions=[Edition("", "Inkserial", len(rows), ai=True, first=rows[0]["label"], last=rows[-1]["label"])] if rows else [],
+            description=markup.html_text(str(info.select_one(".synopsis") or "")), tags=[_line(a) for a in info.select(".tag-row a.pill")],
+            status=_status(_line(info.select_one(".work-state strong, .badge"))), cover=_cover(soup.select_one(".work-cover-wrap")),
+            editions=[Edition("", "Inkserial", len(rows), ai=True, first=rows[0]["label"], last=rows[-1]["label"], locked=locked)] if rows else [],
             extra={"rows": rows}, remarks=remarks, refuse=refuse)
 
     def units(self, series: Series, edition: str, net: Net) -> List[dict]:
@@ -148,12 +162,14 @@ class Inkserial(Source):
         shell, body = soup.select_one("#reader-shell"), soup.select_one("article.chapter-content")
         if shell is None or body is None or shell.get("data-work") != series.id or not shell.get("data-chapter"):
             raise BadBody("inkserial.live did not return this chapter")
+        if shell.get("data-basic") or shell.get("data-no-text"):
+            raise Locked("inkserial.live shows its translation of this chapter only to people with an account")
         blocks = markup.html_blocks(body.decode_contents())
         if not blocks:
             raise BadBody("inkserial.live returned an empty chapter")
         if not _is_english(blocks):
             raise BadBody("the site has not translated it yet: it is Chinese in Latin letters")
-        return Page(blocks, stated=_number(r"\| (\d+) words?$", _line(soup.select_one(".chapter-heading .muted"))), ident=shell["data-chapter"])
+        return Page(blocks, stated=_number(r"(?:^|\| )([\d,]+) words?$", _line(soup.select_one("[data-reader-word-count], .chapter-heading .muted"))), ident=shell["data-chapter"])
 
     def search(self, query: str, net: Net) -> List[Hit]:
         found, pages = {}, 1
@@ -170,12 +186,14 @@ class Inkserial(Source):
             pages = _pages(results)
             for card in cards:
                 link = card.select_one("a.card-title-link")
-                # "3500 of 4017 translated", until 2026-12 "3500 chapters". A card without it is still a hit.
-                said = re.match(r"\d+", _line(card.select_one(".card-translation, .card-count")))
-                count = int(said[0]) if said else None
+                # "3500 of 4017 translated", "Ongoing, 1,459 chapters". A card without it is still a hit.
+                line = _line(card.select_one(".card-translation, .card-count"))
+                said = re.search(r"\d[\d,]*", line)
+                count = int(said[0].replace(",", "")) if said else None
                 author = _line(card.select_one(".card-author"))
                 if count != 0:
                     found.setdefault(link["href"], Hit(
-                        site=self.site, url=urljoin(_SITE, link["href"]), title=_line(link), form=WEB, count=count, ai=True,
-                        authors=[author] if author else [], cover=_cover(card), status=_line(card.select_one(".badge"))))
+                        site=self.site, url=urljoin(_SITE, link["href"]), title=_line(link), form=WEB, count=count, locked=max(0, (count or 0) - _FREE), ai=True,
+                        authors=[author] if author else [], cover=_cover(card),
+                        status=_line(card.select_one(".badge")) or _status(line)))
         return list(found.values())

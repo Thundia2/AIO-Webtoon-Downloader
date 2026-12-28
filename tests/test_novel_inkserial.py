@@ -1,5 +1,5 @@
 """novels/sources/inkserial.py held to the contract of every novel source, and what is its
-own. tests/fixtures/novels/inkserial/ has the site's pages of 2026-12-19 cut to what is
+own. tests/fixtures/novels/inkserial/ has the site's pages of 2026-12 (novel and chapter: of the 28th) cut to what is
 read and what stands beside it. One row or card in them is the pattern for all ({number},
 {title} ...); all novels, names and words are made up.
 """
@@ -15,7 +15,7 @@ from PIL import Image
 
 from novels import clean
 from novels import text as T
-from novels.sources import WEB, BadBody, Gone, SourceError
+from novels.sources import WEB, BadBody, Gone, Locked, SourceError
 from novels.sources.inkserial import Inkserial, _is_english
 from tests.novel_site_contract import Answer, NovelSiteContract
 
@@ -149,6 +149,20 @@ class TestInkserial(NovelSiteContract):
         assert s.refuse.startswith(refuse) and bool(s.refuse) == bool(refuse) and s.remarks == [remark] * bool(remark)
         assert s.editions[0].count == len(numbers)
 
+    def test_what_only_an_account_shows_is_locked(self):
+        """The site marks it in the list, and its page has the text of no translation."""
+        def reply(url):
+            page = chapters(url, list(range(1, 25)))
+            return Answer(re.sub(r'(<li data-chapter-number="2[34]">.*?)(<span class="arrow")', r'\1<span class="chapter-tag chapter-tag-basic">Google</span>\2',
+                                 page.text, flags=re.S))
+        s = self.listed(reply)
+        rows = Inkserial().units(s, "", None)
+        assert [r["sid"] for r in rows if r["state"] == "locked"] == ["23", "24"] and (s.editions[0].count, s.editions[0].locked) == (24, 2)
+        assert s.remarks == ["2 of the 24 chapters need an account on inkserial.live, so they are not downloaded."] and not s.refuse
+        shut = chapter(23).text.replace('data-chapter="23"', 'data-chapter="23" data-basic="true" data-no-text="true"')
+        with pytest.raises(Locked):
+            Inkserial().text(s, rows[22], self.net(lambda url: Answer(shut)))
+
     def test_a_list_that_is_not_all_of_it_is_refused(self):
         with pytest.raises(SourceError, match="25 of 26"):
             self.listed(lambda url: chapters(url, list(range(1, 26)), said=26))
@@ -186,6 +200,7 @@ def test_the_cards_of_december_2026_and_a_result_without_a_page_bar():
         return [(h.title, h.count) for h in Inkserial().search("lamp", NovelSiteContract.net(None, lambda url: Answer(
             text.replace('<span class="card-count">3500 chapters</span>', change))))]
     assert search('<span class="card-translation">3500 of 4017 translated</span>') == [("Lamp", 3500)]
+    assert search('<span class="card-translation"><span class="card-long">Complete in English, </span>4,335 chapters</span>') == [("Lamp", 4335)]
     assert search("") == [("Lamp", None)] and search('<span class="card-translation">0 of 9 translated</span>') == []
     with pytest.raises(SourceError):
         search("", lambda t: t.replace("Page 1 of 1", "more"))

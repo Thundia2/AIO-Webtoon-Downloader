@@ -208,7 +208,7 @@ class TestWeTriedTls(NovelSiteContract):
         p = src.text(s, rows[0], self.net())
         assert [(b[0], b[1], b[2]) for b in p.blocks] == [
             ("img", "https://media.reaperscans.net/file/7BSHk1m/page1.png", ""), ("p", "", "\u201cEditor: nobody,\u201d the form said."),
-            ("p", "", "A spring cost three coins.[1] A good one cost nine.[2]"), ("p", "break", RULE), ("p", "", "[The bell has been wound.]"),
+            ("p", "", "A spring cost three coins.[1] A good one cost nine.[2]"), ("p", "break", RULE), ("p", "system", "[The bell has been wound.]"),
             ("p", "", "The shop was quiet again."), ("p", "footnote", "[1] A coin is worth about one egg."), ("p", "footnote", "[2] Nine eggs.")]
         assert p.blocks[2][3] == [[32, 36, "i"]]
         assert p.removed == [
@@ -216,6 +216,20 @@ class TestWeTriedTls(NovelSiteContract):
             ["site line", "* * *"], ["title", f"\u25c8 {TITLE} \u25c8"], ["title", "Chapter 1: Prologue. Three Ways to Wind a Clock"], ["site line", "* * *"],
             ["site line", DISCORD]]
         assert clean.clean(T.canon(p.blocks), rows[0]["label"], rules=src.rules) == (p.blocks, [], [])
+
+    def test_messages_in_a_box_stay_in_one(self):
+        src, s, _e, rows = self.read()
+        said = ('<p>He read it.</p><blockquote data-box="thread"><p><span style="font-family:IBM Plex Sans">[You have <em>1</em> letter.]</span></p></blockquote>'
+                '<p>He sat down.</p><blockquote class="x" data-box="sign"><p>CLOSED</p></blockquote><blockquote><p>A line of verse.</p></blockquote>')
+
+        def reply(url):
+            got = self.reply(url)
+            data = json.loads(got.text)
+            data["chapter"]["chapter_content"] = said
+            return Answer(json.dumps(data))
+        assert src.text(s, rows[0], self.net(reply)).blocks == [
+            ["p", "", "He read it.", []], ["p", "system", "[You have 1 letter.]", [[10, 11, "i"]]], ["p", "", "He sat down.", []],
+            ["p", "system", "CLOSED", []], ["p", "", "A line of verse.", []]]
 
     # -- search --
     @pytest.mark.parametrize("query,want,requests", [

@@ -223,7 +223,7 @@ def _cut(b: list, spans: List[Tuple[int, int]]) -> None:
         if i not in gone:
             kept.append(ch)
         at.append(len(kept))
-    b[2:] = canon([["p", "", "".join(kept), [[at[a], at[z], style] for a, z, style in b[3]]]])[0][2:] if "".join(kept).strip() else ["", []]
+    b[2:] = canon([["p", b[1], "".join(kept), [[at[a], at[z], style] for a, z, style in b[3]]]])[0][2:] if "".join(kept).strip() else ["", []]
 
 
 def _tails(b: list, tails: tuple, page: Optional[int], removed: list) -> Optional[int]:

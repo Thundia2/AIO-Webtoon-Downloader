@@ -24,6 +24,8 @@ Facts that cost something to get wrong:
   compared here, and it is left for authors.
 - A novel and its comic have the same title. A translation into another language is a series
   of its own, which the search does not list.
+- Messages of the story's system, chats, signs and screens stand in <blockquote data-box="...">,
+  which the site draws as a box, in a font of its own; elsewhere it uses <blockquote> plainly.
 - No word count, and no word on how a text was translated; translators are named in each.
 """
 from __future__ import annotations
@@ -48,6 +50,7 @@ _TEST = 243  # the site's own formatting test, listed as a novel
 # top: a chat in a story about writers has an "Editor:" of its own.
 _GROUP = re.compile(r"we ?tried (?:tls|translations)(?: x [\w ]{1,30})?|(?:join our discord(?: at)?|discord) ?:? ?(?:https?://)?dsc\.gg/wetried\.?"
                     r"|join the discord for chapter updates(?: and important news)?!?")
+_BOX = re.compile(r"<blockquote(?=[^>]*\sdata-box=)", re.I)
 _ROLE = "(?:translator|editor|proofreader)s?"
 _ROLES = re.compile(rf"{_ROLE}(?: ?[/&] ?{_ROLE})* ?: ?.{{1,60}}")
 
@@ -209,6 +212,7 @@ class WeTriedTls(Source):
         if not isinstance(content, str):
             raise BadBody("wetriedtls.com sent no text for this chapter")
         name, title = _line(c.get("chapter_name")), _line(c.get("chapter_title"))
+        content = _BOX.sub('<blockquote class="system"', content)
         blocks, removed = _without_credits(markup.html_blocks(markup.footnotes(content)), series.title, (f"{name} {title}", name, row["label"]))
         if not blocks:
             raise BadBody("wetriedtls.com returned an empty chapter")

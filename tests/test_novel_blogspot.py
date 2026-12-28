@@ -615,6 +615,15 @@ def test_a_volume_grows_by_a_chapter_and_an_edit_survives(library):
     assert next(f for n, f in library.books().items() if "Volume 01" in n).read_bytes() == other
 
 
+def test_a_line_in_the_pages_own_colour_is_not_the_storys():
+    line = '<span style="color: #f3f3f3;">&lt;TLN: Catch the latest updates and edits at Sousetsuka .com &gt;</span>'
+    half = "<p>" + "The rain fell on the old town and on the roofs of its houses. " * 3 + "</p>"
+    page = text_of(half * 12 + f"<p>{line}</p><p>\u201cCatch the latest updates at the gate,\u201d he said.</p>" + half * 12)
+    lines = [b[2] for b in page.blocks]
+    assert not any("Sousetsuka" in x for x in lines) and any("at the gate" in x for x in lines)
+    assert [rule for rule, x in page.removed if "Sousetsuka" in x] == ["site notice"]
+
+
 def test_the_cleaner_leaves_the_rest_alone():
     page = text_of(FILES["chapter"].replace("@HEAD@", "Chapter 6").replace("@NAME@", "Night 6"))
     kept, removed, _flags = clean.clean(canon(page.blocks), "Chapter 6", rules=B.Blogspot.rules)

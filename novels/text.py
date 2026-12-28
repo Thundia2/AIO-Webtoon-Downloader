@@ -7,6 +7,10 @@ A chapter is a list of blocks, JSON-ready:
 A note is a paragraph of the kind "footnote" that begins "[1] ", after the text in which
 "[1]" stands (markup.footnotes makes them, or a source). Its further paragraphs have the
 kind and no number.
+A row of a table is a paragraph of the kind "tablerow", its cells parted by tabs, which no
+other text has; rows that follow each other are one table. Cells left empty at its end are
+dropped. A tab is white space, so the first half of the hash and the word count are those
+of the same cells as paragraphs.
 marks: [[from, to, "b" | "i"], ...], offsets into text, `to` exclusive.
 
 `canon` is the one normal form. `render` writes it, `read` gets it back from any
@@ -31,7 +35,8 @@ from html.parser import HTMLParser
 from typing import Callable, Dict, List, Optional, Tuple
 
 # Paragraph roles a site can give; also the CSS classes in our books.
-KINDS = ("system", "window", "constellation", "outerGod", "quote", "note", "footnote", "break")
+KINDS = ("system", "window", "constellation", "outerGod", "quote", "note", "footnote", "break", "tablerow")
+ROW = "tablerow"
 # Consecutive paragraphs of these form one box, as atsu.moe's reader draws them.
 BOXED = ("system", "window")
 
@@ -94,6 +99,20 @@ def _canon_text(text: str, marks: list) -> Tuple[str, list]:
     return "".join(out), sorted(clean)
 
 
+def _canon_row(text: str, marks: list) -> Tuple[str, list]:
+    """_canon_text for each cell of a table's row; no mark reaches over a tab."""
+    cells, out, at, start = text.split("\t"), [], 0, 0
+    for cell in cells:
+        end = start + len(cell)
+        own, inside = _canon_text(cell, [[max(int(a), start) - start, min(int(b), end) - start, s]
+                                         for a, b, s in marks or () if a < end and b > start])
+        out.append((own, [[a + at, b + at, s] for a, b, s in inside]))
+        at, start = at + len(own) + 1, end + 1
+    while out and not out[-1][0]:
+        out.pop()
+    return "\t".join(own for own, _m in out), sorted(m for _own, inside in out for m in inside)
+
+
 def canon(blocks: list) -> list:
     out = []
     for b in blocks:
@@ -101,7 +120,7 @@ def canon(blocks: list) -> list:
             out.append(["img", b[1], _canon_text(b[2] or "", [])[0].replace("\n", " "),
                         _canon_text(b[3] or "", [])[0].replace("\n", " ")])
             continue
-        text, marks = _canon_text(b[2], b[3])
+        text, marks = (_canon_row if b[0] == "p" and b[1] == ROW else _canon_text)(b[2], b[3])
         if text:
             out.append([b[0], b[1] if b[0] == "p" and b[1] in KINDS else "", text, marks])
     return out
@@ -152,6 +171,19 @@ def _inline(text: str, marks: list, links: list = ()) -> str:
     return "".join(out)
 
 
+def _row(text: str, marks: list, links: list, width: int) -> str:
+    """One <tr>. Its last cell takes the columns that this row lacks of the table's `width`."""
+    out, at, cells = [], 0, text.split("\t")
+    for n, cell in enumerate(cells, 1):
+        end = at + len(cell)
+        inner = _inline(cell, [[a - at, b - at, s] for a, b, s in marks if a >= at and b <= end],
+                        [(a - at, b - at, x) for a, b, x in links if a >= at and b <= end])
+        span = f' colspan="{width - n + 1}"' if n == len(cells) < width else ""
+        out.append(f"<td{span}>{inner}</td>")
+        at = end + 1
+    return f"<tr>{''.join(out)}</tr>"
+
+
 def render(blocks: list, src: Callable[[str], str] = lambda s: s) -> Tuple[str, list]:
     """(XHTML for inside a chapter's section, [[id, heading], ...]). `blocks` must
     be canonical; `src` maps a picture's name to the address the page uses. Notes are
@@ -162,7 +194,7 @@ def render(blocks: list, src: Callable[[str], str] = lambda s: s) -> Tuple[str, 
     for i, b in enumerate(blocks):
         kind = b[1] if b[0] == "p" else ""
         if box and kind != box:
-            out.append("</div>")
+            out.append("</table>" if box == ROW else "</div>")
             box = ""
         opens = kind == "footnote" and i in links
         if note and (opens or kind != "footnote"):
@@ -179,13 +211,22 @@ def render(blocks: list, src: Callable[[str], str] = lambda s: s) -> Tuple[str, 
             heads.append([hid, b[2].replace("\n", " ")])
             out.append(f'<h3 id="{hid}">{_inline(b[2], b[3])}</h3>')
         else:
+            if kind == ROW:
+                if not box:
+                    rest = blocks[i:]
+                    end = next((n for n, x in enumerate(rest) if x[0] != "p" or x[1] != ROW), len(rest))
+                    width = max(x[2].count("\t") + 1 for x in rest[:end])
+                    out.append(f'<table class="{ROW}">')
+                    box = ROW
+                out.append(_row(b[2], b[3], links.get(i, ()), width))
+                continue
             if kind in BOXED and not box:
                 out.append(f'<div class="{kind}">')
                 box = kind
             cls = f' class="{kind}"' if kind and not box else ""
             out.append(f"<p{cls}>{_inline(b[2], b[3], links.get(i, ()))}</p>")
     if box:
-        out.append("</div>")
+        out.append("</table>" if box == ROW else "</div>")
     if note:
         out.append("</aside>")
     return "\n".join(out), heads
@@ -216,18 +257,29 @@ class Reader(HTMLParser):
         self.marks: list = []
         self.length = 0
         self.fig: Optional[list] = None
+        self.cells = 0  # begun in this row of a table
 
     def _flush(self) -> None:
-        text, marks = _canon_text("".join(self.text), self.marks)
+        kind = self._kind()
+        text, marks = (_canon_row if kind == ROW else _canon_text)("".join(self.text), self.marks)
         self.text, self.marks, self.length = [], [], 0
         if not text:
+            return
+        if kind == ROW:
+            self.parts[-1][1].append(["p", ROW, text, marks])
             return
         tags = [s[0] for s in self.stack]
         if "figcaption" in tags and self.fig is not None:
             self.fig[3] = " ".join(filter(None, (self.fig[3], text.replace("\n", " "))))
             return
-        kind = next((s[2] for s in reversed(self.stack) if s[2]), "")
         self.parts[-1][1].append(["h", "", text, marks] if _HEAD.intersection(tags) else ["p", kind, text, marks])
+
+    def _kind(self) -> str:
+        return next((s[2] for s in reversed(self.stack) if s[2]), "")
+
+    def _in_row(self) -> bool:
+        """Inside a row of a table of ours, where only the row ends a paragraph."""
+        return self._kind() == ROW and any(s[0] == "tr" for s in self.stack)
 
     def handle_starttag(self, tag: str, attrs: list) -> None:
         a = {k: v or "" for k, v in attrs}
@@ -241,8 +293,16 @@ class Reader(HTMLParser):
         if self.stack and self.stack[-1][3] and tag not in _VOID:
             self.stack.append((tag, "", "", True))
             return
-        if tag in _BLOCK:
+        if tag in ("td", "th") and self._in_row():
+            if self.cells:
+                self._add("\t")
+            self.cells += 1
+        elif tag in _BLOCK and tag != "tr" and self._in_row():
+            self._add("\n")  # another program's paragraphs inside a cell
+        elif tag in _BLOCK:
             self._flush()
+            if tag == "tr":
+                self.cells = 0
             if tag == "p":  # unclosed <p>
                 while self.stack and self.stack[-1][0] == "p":
                     self.stack.pop()
@@ -268,7 +328,7 @@ class Reader(HTMLParser):
             self.handle_endtag(tag)
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in _BLOCK and not (self.stack and self.stack[-1][3]):
+        if tag in _BLOCK and not (self.stack and self.stack[-1][3]) and (tag in ("tr", "table") or not self._in_row()):
             self._flush()
         for i in range(len(self.stack) - 1, -1, -1):
             if self.stack[i][0] == tag:

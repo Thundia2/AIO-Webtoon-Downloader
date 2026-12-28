@@ -7,10 +7,12 @@ adds what only a site's markup needs, so that a book's own files are read as bef
 - A <br> is a line break inside <p>, once. Two in a row end the paragraph, and so does
   one outside any <p>: chapters exist that have nothing else between their paragraphs.
 - <hr> is a scene break, and so is a line of nothing but ornaments.
+- A table with columns keeps them (_tables); one that only holds the page together does not.
+- <ruby> has the reading of a word above it: written behind it, in brackets.
 - Italics and bold can be a style= alone, and <b style="font-weight: normal"> is neither.
 
 Read by the modules of novels/sources/. Needs BeautifulSoup only where something is to be
-dropped.
+dropped and for tables.
 """
 from __future__ import annotations
 
@@ -22,6 +24,7 @@ from novels import text
 # are no ornaments; a short dash or a tilde needs company.
 _ORNAMENTS = re.compile("[*\uff0a\u2042\u203b\u2605\u2606\u2014\u2015\u2500-\u257f\u25a0-\u25ff\u2660-\u2667\u2726\u2727\u2756\u2766\u2767]")
 _STROKES = re.compile("[-\u2013~\uff5e\u301c\u223c=\uff1d#\uff03_+\u00b7\u2022\u30fc]")
+_CELL = 300  # letters; a longer cell is prose in a page's frame, not a value
 _HR = ["hr"]  # only between the reader and _breaks
 
 
@@ -44,14 +47,49 @@ def _styled(tag_style: str, css: str) -> str:
 
 
 class _Html(text.Reader):
+    reading = ""  # of a word: "open" in an <rt> before its first letter, then "said"
+
+    def _end_reading(self) -> None:
+        """An <rt> or <rp> may end without its tag, at the next one or with the <ruby>."""
+        if self.reading == "said":
+            self._add(")")
+        self.reading = ""
+        if self.stack and self.stack[-1][0] in ("rt", "rp", "rb"):
+            self.stack.pop()
+
+    def _flush(self) -> None:
+        if self.reading:  # a paragraph that ends inside a reading ends it too
+            if self.reading == "said":
+                self._add(")")
+            self.reading = ""
+        super()._flush()
+
+    def handle_data(self, data: str) -> None:
+        if self.reading == "open" and data.strip() and not self.stack[-1][3]:
+            word = "".join(self.text).rstrip()[-1:]
+            self._add(" (" if word.isascii() and word.isalnum() else "(")
+            self.reading, data = "said", data.lstrip()
+        super().handle_data(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in ("rt", "rp", "ruby"):
+            self._end_reading()
+        super().handle_endtag(tag)
+
     def handle_starttag(self, tag: str, attrs: list) -> None:
+        if tag in ("rt", "rp", "rb") and any(s[0] == "ruby" for s in self.stack):
+            self._end_reading()
+            muted = self.stack[-1][3]
+            self.stack.append((tag, "", "", muted or tag == "rp"))  # <rp>: the brackets that we write ourselves
+            self.reading = "open" if tag == "rt" and not muted else ""
+            return
         if tag in ("br", "hr") and not (self.stack and self.stack[-1][3]):
             if tag == "hr":
                 self._flush()
                 self.parts[-1][1].append(_HR)
                 return
             last = next((t for t in reversed(self.text) if t == "\n" or t.strip()), "")
-            if last == "\n" or not any(s[0] == "p" for s in self.stack):
+            if not self._in_row() and (last == "\n" or not any(s[0] == "p" for s in self.stack)):
                 self._flush()
                 return
         super().handle_starttag(tag, attrs)
@@ -61,14 +99,64 @@ class _Html(text.Reader):
             self.stack[-1] = (name, _styled(style, css), *rest)
 
 
+def _tables(soup) -> None:
+    """Writes the tables that say something by their columns, a status window or a list of
+    prices, in the form that text.read knows as a table's rows. All others stay as they are,
+    a paragraph for each cell: those with pictures, long text or only one column, and those
+    around another table."""
+    for table in soup.find_all("table"):
+        rows = [[c for c in r.find_all(["td", "th"], recursive=False)] for r in table.find_all("tr")]
+        if (table.find(["table", "img", "hr", "caption"]) or len(rows) < 2 or max(map(len, rows)) < 2
+                or not any(sum(bool(c.get_text(strip=True)) for c in r) > 1 for r in rows)
+                or any(len(c.get_text(strip=True)) > _CELL for r in rows for c in r)):
+            continue
+        fresh, below = soup.new_tag("table", attrs={"class": text.ROW}), {}  # column -> rows that a cell above still covers
+        for cells in rows:
+            tr, column, cells = soup.new_tag("tr"), 0, list(cells)
+            while cells or any(n >= column for n in below):
+                if below.get(column):
+                    below[column] -= 1
+                    if not below[column]:
+                        del below[column]
+                    tr.append(soup.new_tag("td"))
+                    column += 1
+                    continue
+                td, wide, high = soup.new_tag("td"), 1, 1
+                if cells:
+                    cell = cells.pop(0)
+                    wide, high = (min(int(v), 50) if (v := str(cell.get(k) or "")).isdecimal() and int(v) else 1 for k in ("colspan", "rowspan"))
+                    bold = cell.name == "th"
+                    for inner in cell.find_all(True):
+                        inner.attrs = {k: v for k, v in inner.attrs.items() if k == "style"}
+                        if inner.name in ("h1", "h2", "h3", "h4", "h5", "h6"):
+                            inner.name = "b"
+                            inner.insert_before(soup.new_tag("br"))
+                    into = td
+                    if bold:
+                        into = soup.new_tag("b")
+                        td.append(into)
+                    for child in list(cell.contents):
+                        into.append(child.extract())
+                tr.append(td)
+                for n in range(wide):
+                    if high > 1:
+                        below[column + n] = high - 1
+                    if n and cells:  # a wide one before others keeps them in their columns
+                        tr.append(soup.new_tag("td"))
+                column += wide
+            fresh.append(tr)
+        table.replace_with(fresh)
+
+
 def html_blocks(html: str, drop: str = "") -> list:
     """`drop`: a CSS selector of what is not the chapter's (ad boxes). Canonical."""
-    if drop:
+    if drop or "<table" in html.lower():
         from bs4 import BeautifulSoup
 
         soup = BeautifulSoup(html, "lxml")  # html.parser nests paragraphs that are not closed
-        for tag in soup.select(drop):
+        for tag in soup.select(drop) if drop else ():
             tag.decompose()
+        _tables(soup)
         html = str(soup)
     r = _Html()
     r.feed(html)

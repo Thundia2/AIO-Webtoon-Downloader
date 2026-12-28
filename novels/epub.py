@@ -96,6 +96,8 @@ p.quote, p.note { margin: 0.8em 1.5em; text-indent: 0; }
 p.note, p.footnote { font-size: 0.9em; }
 p.footnote { margin: 0.5em 0; text-indent: 0; }
 div.system, div.window { margin: 1em 0.5em; padding: 0.6em 0.8em; border: 1px solid; }
+table.tablerow { margin: 1em auto; border-collapse: collapse; }
+table.tablerow td { padding: 0.2em 0.6em; border: 1px solid; vertical-align: top; }
 div.system p, div.window p { text-indent: 0; }
 p.constellation, p.outerGod { text-indent: 0; font-style: italic; }
 .aio-gap { margin-top: 30%; text-align: center; text-indent: 0; }

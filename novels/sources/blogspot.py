@@ -479,6 +479,7 @@ _SPOKEN = re.compile("[\"\u201c\u201d\u300c\u300e]")
 _THEFT = re.compile(  # against copies of the blog; stands between the story's lines, anywhere
     r"\W*(?:this )?(?:work|chapter|content|translation|text)\W.{0,30}\bstolen from\b.{0,160}"
     r"|\W*(?:please |kindly )?(?:consider )?read(?:ing)? (?:this|it)?.{0,20}\b(?:on|at|from) the (?:original )?translator\W?s (?:own )?(?:web)?(?:site|blog|page)\b.{0,120}", re.I)
+_UNSEEN = re.compile(r"\W*TLN?\W+catch the latest updates\b.{0,30}\bat sousetsuka\W{0,3}com\W*", re.I)  # in the page's own colour, amid the story
 _WHO = re.compile(r"\W*(?:translat(?:ed|or|ors)|edit(?:ed|or|ors)|proof[ -]?read(?:er|ers)?)(?: by)?\s*[:\uff1a].{1,50}", re.I)  # may stand behind a greeting
 _HEAD, _TAIL = 8, 24  # blocks at either end where a site's own lines are looked for; behind the navigation can stand long notes
 
@@ -511,7 +512,7 @@ def _trim(blocks: list, links: FrozenSet[str], titles: FrozenSet[str]) -> Tuple[
         room -= not _ITEM.fullmatch(blocks[text[start]][2])  # the list of supporters may be a long one
     edges = [*text[:_HEAD], *text[max(start, _HEAD):]]
     for i in text:
-        if _THEFT.fullmatch(blocks[i][2].strip()):
+        if _THEFT.fullmatch(blocks[i][2].strip()) or _UNSEEN.fullmatch(blocks[i][2].strip()):
             gone[i] = "site notice"
     for i in text[_HEAD:_TAIL]:
         if _WHO.fullmatch(blocks[i][2].strip()) and not _SPOKEN.search(blocks[i][2]):
