@@ -43,7 +43,7 @@ import { LANGUAGES, QUALITY_FLOOR_HELP } from "@/lib/constants";
 import { searchDialogInitial } from "@/lib/downloadArgs";
 import { applyEdits } from "@/lib/downloadForm";
 import { useSiteCapabilities, volumesSupportedForUrl } from "@/lib/siteCapabilities";
-import { novelLink } from "@/lib/novel";
+import { novelLink, rowsOf } from "@/lib/novel";
 import { atWork, newSites, resultsToShow, settled, stateWords } from "@/lib/searchUpdates";
 import { againOptions, leftOutChecks } from "@/lib/checks";
 import { useChecks } from "@/hooks/useChecks";
@@ -563,7 +563,8 @@ export default function SearchTab({
                   <span className="font-mono tabular-nums">
                     {matchedResumable.cachedChapters}
                   </span>{" "}
-                  {matchedResumable.cachedChapters === 1 ? "chapter" : "chapters"}{" "}
+                  {(matchedResumable.kind === "volume" || (matchedResumable.kind === "novel" && rowsOf(matchedResumable) === "volumes"))
+                    ? "volume" : "chapter"}{matchedResumable.cachedChapters === 1 ? "" : "s"}{" "}
                   already cached. Skip the search and pick up where you left off.
                 </p>
               </div>

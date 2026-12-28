@@ -146,6 +146,14 @@ def test_a_choice_of_files_comes_to_the_same_here_and_in_the_engine():
         "One book per volume", "One book per volume, and each chapter as its own file", "One book per chapter"]
 
 
+def test_the_button_that_saves_names_a_book_only_where_there_is_one():
+    said = js("a[0].map(([n, f, r]) => N.finishText(n, f, r))", [
+        [2, {"group": "volume"}, "volumes"], [1, {"group": "chapter"}, "chapters"], [3, {"group": "volume"}, "within"],
+        [2, {"group": "book"}, "chapters"], [2, None, "chapters"], [0, {"group": "book"}, "chapters"], [0, {"group": "volume"}, "volumes"]])
+    assert said == ["Save 2 volumes", "Save 1 chapter", "Save 3 chapters", "Put 2 chapters in the book", "Save 2 chapters",
+                    "Finish the book", "Finish the books"]
+
+
 def test_a_chapter_of_a_volume_by_its_full_name():
     units = [{"label": "Prologue"}, {"label": "Chapter 1", "within": "Volume 2"}, {"label": "VOLUME 3 Chapter 1", "within": "Volume 3"},
              {"label": "Chapter 2", "within": "Volume 3"}, {"label": "Extra"}]

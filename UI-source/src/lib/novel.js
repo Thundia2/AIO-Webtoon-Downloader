@@ -101,6 +101,15 @@ export function filesText(files, rows) {
   return f.keep ? `${text}, and each chapter as its own file` : text;
 }
 
+// The button that writes what is downloaded and fetches nothing: "Put 2 chapters in the
+// book" only where there is one book, else "Save 2 volumes". `files`: the novel's stored
+// layout, null = not known, which claims no book. n = 0: only a book is left half written.
+export function finishText(n, files, rows) {
+  const one = rows === "chapters" && files?.group === "book";
+  if (!n) return one ? "Finish the book" : "Finish the books";
+  return one ? `Put ${count(n, rows)} in the book` : `Save ${count(n, rows)}`;
+}
+
 // Same meaning, whatever the key order (and null / missing split).
 export function sameFiles(a, b) {
   const key = (f) => JSON.stringify([f?.group, f?.group === "split" ? f.split : null, f?.group !== "chapter" && !!f?.keep]);
@@ -223,7 +232,7 @@ export const novelNew = (n) => (n ? (n.new || 0) + (n.recheck || 0) : 0);
 
 // What the button of one check row does, from the uids unticked there (`off`) and the
 // askable ones ticked there (`on`; a check row names none, listPlan's lists do):
-//   finish: nothing to download, chapters wait to go into the book
+//   finish: nothing to download, chapters wait to go into their books
 //   count:  chapters it downloads; units: their list, undefined = all the site has
 //   named:  the row names every new chapter (update_check.py names 50 at most); only
 //           then can the ticks be obeyed
@@ -282,7 +291,7 @@ export function novelFacts(n) {
   const grown = n.grown || 0;
   if (n.recheck > grown) out.push(`${n.recheck - grown} to replace with the site's text`);
   if (grown) out.push(`${grown} with more text on the site`);
-  if (n.waiting) out.push(`${n.waiting} waiting to go into the book`);
+  if (n.waiting) out.push(`${n.waiting} downloaded, waiting to be saved`);
   if (!n.waiting && n.unfinished) out.push("a book is not finished");
   if (n.locked) out.push(`${n.locked} locked`);
   if (n.ignored) out.push(`${n.ignored} crossed out`);

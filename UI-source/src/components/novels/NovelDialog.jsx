@@ -18,7 +18,7 @@ import { AlertTriangle, Download, Loader2 } from "lucide-react";
 import { Badge, Button, Checkbox } from "@/components/ui/primitives";
 import { Dialog } from "@/components/ui/overlay";
 import { cn } from "@/lib/utils";
-import { askable, count, filesFor, filesText, growing, listNotes, listPlan, novelFiles, novelRecipe, offered, rowsOf } from "@/lib/novel";
+import { askable, count, filesFor, filesText, finishText, growing, listNotes, listPlan, novelFiles, novelRecipe, offered, rowsOf } from "@/lib/novel";
 import ListError from "./ListError";
 import NovelFiles from "./NovelFiles";
 import UnitPicker, { AskHint } from "./UnitPicker";
@@ -121,7 +121,7 @@ export default function NovelDialog({ url, title, settings, onClose, onQueue, on
               : status !== "ready"
               ? "Download"
               : plan.finish
-              ? waiting > 0 ? `Put ${count(waiting, rows)} in the book` : "Finish the book"
+              ? finishText(waiting, files, rows)
               : plan.count > 0
               ? `Download ${count(plan.count, rows)}`
               : can.length > 0 || ask > 0 ? "Nothing ticked" : "Nothing to download"}

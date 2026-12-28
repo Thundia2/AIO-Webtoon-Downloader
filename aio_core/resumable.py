@@ -79,6 +79,7 @@ def scan(working_dir: str) -> list[dict]:
             cached = cached_chapters(tmp_path)
             p_format = params.get("format") if isinstance(params, dict) else None
             saved = params.get("params") if isinstance(params, dict) else None
+            novel = meta.get("novel") if kind == NOVEL and isinstance(meta.get("novel"), dict) else {}
             results.append({
                 "hid": hid,
                 "tmpDir": tmp_path,
@@ -91,6 +92,12 @@ def scan(working_dir: str) -> list[dict]:
                 "format": meta.get("format") or p_format or None,
                 # The resume bar starts from it; None in folders of older versions.
                 "epubLayout": (saved.get("epub_layout") if isinstance(saved, dict) else None) or None,
+                # A novel: what its files count and which books they become (novels/run.py
+                # run_meta.json "novel"; words: lib/novel.js). None until its list was read.
+                # A folder of an older version has no `rows`: there `form` tells (rowsOf).
+                "form": novel.get("form") or None,
+                "rows": novel.get("rows") or None,
+                "files": novel.get("settings") or None,
             })
         except (OSError, ValueError, AttributeError):
             continue  # unreadable params: not offered, as before

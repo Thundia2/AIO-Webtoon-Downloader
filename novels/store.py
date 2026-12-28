@@ -261,9 +261,10 @@ def _rank(c: Copy) -> tuple:
     return c.rec["rev"], c.rec.get("layout") or 0
 
 
-def _volume(rec: dict) -> str:
+def volume_of(rec: dict) -> str:
     """The volume whose book a unit goes into: the one it is, or the one it is a chapter of.
-    "": the site names none, and those chapters share a book (novels/epub.py OTHER)."""
+    "": the site names none, and those chapters share a book (novels/epub.py OTHER).
+    Also read by novels/run.py (grep book_of): which book a download has just left."""
     info = rec.get("info") or {}
     return info.get("volume") or info.get("within") or ""
 
@@ -637,7 +638,7 @@ class Store:
         for uid in sorted(s.live, key=lambda u: (s.recs[u]["key"], u)):
             r = s.recs[uid]
             slot = {"book": "book", "split": f"part:{r.get('part')}", "chapter": f"ch:{uid}",
-                    "volume": f"vol:{_volume(r)}"}[group]
+                    "volume": f"vol:{volume_of(r)}"}[group]
             out.setdefault(slot, []).append(uid)
             if s.settings["keep"] and group != "chapter":
                 out[f"ch:{uid}"] = [uid]
@@ -649,11 +650,11 @@ class Store:
         if len(uids) < 2:
             return []
         lo, hi = s.recs[uids[0]]["key"], s.recs[uids[-1]]["key"]
-        volume = _volume(s.recs[uids[0]]) if s.settings["group"] == "volume" else None
+        volume = volume_of(s.recs[uids[0]]) if s.settings["group"] == "volume" else None
         out = []
         for r in order:
             note = s.notes.get(r["uid"]) or {}
-            if lo < r["key"] < hi and not note.get("ignored") and volume in (None, _volume(r)):
+            if lo < r["key"] < hi and not note.get("ignored") and volume in (None, volume_of(r)):
                 out.append([r["key"], (r.get("info") or {}).get("label", ""), note.get("state", "missing")])
         return out
 

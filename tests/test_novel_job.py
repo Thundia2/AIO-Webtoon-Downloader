@@ -292,9 +292,8 @@ def test_finish_makes_a_whole_book_and_leaves_the_rest_to_a_resume(env):
     assert env.src.asked == chapters(3, 4, 5) and env.labels() == chapters(1, 2, 3, 4, 5) and env.tmps() == []
 
 
-def test_finish_when_the_folder_is_gone(env):
-    import shutil
-
+def test_finish_when_the_folder_is_gone(env, monkeypatch):
+    monkeypatch.setattr(run, "_EARLY", ())  # both chapters still wait: test_novel_early.py has the other case
     kill_at(env, "Chapter 3", order(layout={"group": "chapter"}))
     shutil.rmtree(env.root)
     no_site(env)

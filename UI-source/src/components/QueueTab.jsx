@@ -113,7 +113,7 @@ function NovelBadges({ novel }) {
   return (
     <>
       {chip("Novel")}
-      {novel.local && chip(novel.layout ? `Files: ${filesText(novel.layout)}` : novel.answers ? "Your choice of versions" : "Finish the book")}
+      {novel.local && chip(novel.layout ? `Files: ${filesText(novel.layout)}` : novel.answers ? "Your choice of versions" : "Save what is downloaded")}
       {novel.edition && chip(novel.edition)}
       {novel.units != null && chip(`${novel.units} chosen`)}
     </>
@@ -138,7 +138,7 @@ function NovelOutcome({ dl, onFinish }) {
             {open.length === 1 ? " it" : " them"}, then finish: nothing is downloaded again.
           </p>
           <Button variant="outline" size="sm" className="h-7 shrink-0 text-xs" disabled={sent} onClick={() => { setSent(true); onFinish(dl); }}>
-            {p.novel?.waiting ? `Put ${p.novel.waiting} in the book` : "Finish"}
+            {p.novel?.waiting ? `Save ${p.novel.waiting}` : "Finish"}
           </Button>
         </div>
       )}
@@ -372,7 +372,8 @@ export default function QueueTab({
                     </Badge>
                   )}
                   {isResume && item.cachedChapters > 0 && (
-                    <Badge variant="secondary">{item.cachedChapters} ch cached</Badge>
+                    // No noun: the item does not say whether these are chapters or volumes.
+                    <Badge variant="secondary">{item.cachedChapters} cached</Badge>
                   )}
                   {isResume
                     ? item.format && <Badge variant="secondary">{item.format.toUpperCase()}</Badge>

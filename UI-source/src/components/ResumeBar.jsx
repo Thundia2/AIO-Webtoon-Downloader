@@ -11,14 +11,17 @@
 // (or any other format) when resuming without re-downloading.
 //
 // A novel (kind "novel") is always EPUB and keeps its files' layout, so it has no
-// format choice; "Put N in the book" ends it with what is downloaded.
+// format choice; the layout is shown instead. It is the one the run uses, which can differ
+// from Settings (whole volumes are a book each). The second button (lib/novel.js finishText)
+// writes what is downloaded and fetches nothing.
 //
 // Props (from useDownloader):
-//   resumable: [{ hid, tmpDir, kind, params, cachedChapters, url, title, format, epubLayout }]
+//   resumable: [{ hid, tmpDir, kind, params, cachedChapters, url, title, format, epubLayout,
+//                 form, rows, files }]   (the last three: a novel's, null when not known)
 //   onResume:  ({ url, tmpDir, format, epubLayout }) => void
 //   onDelete:  (tmpDir) => void
 //   onRefresh: () => void
-//   onStartDownload: (url, {recipe}) => void   ("Put N in the book")
+//   onStartDownload: (url, {recipe}) => void   (finishText's button)
 // ============================================================
 
 import React, { useState } from "react";
@@ -26,7 +29,7 @@ import { Button, Badge } from "@/components/ui/primitives";
 import { Play, Trash2, ChevronUp, ChevronDown, RefreshCw } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { platformDefault } from "@/lib/platform";
-import { localRecipe } from "@/lib/novel";
+import { count, filesText, finishText, localRecipe, rowsOf } from "@/lib/novel";
 
 // ── CONFIGURABLE: available output formats ──
 const FORMATS = [
@@ -186,6 +189,7 @@ export default function ResumeBar({ resumable, onResume, onDelete, onRefresh, on
         <div className="px-4 pb-3 space-y-2 max-h-56 overflow-y-auto animate-slide-up">
           {resumable.map((item) => {
             const novel = item.kind === "novel";
+            const rows = novel ? rowsOf(item) : null;
             const currentFormat = getFormat(item);
             // Same lookup chain as getFormat() but WITHOUT the user override —
             // this is "what format was the original run?", not "what will we
@@ -222,7 +226,9 @@ export default function ResumeBar({ resumable, onResume, onDelete, onRefresh, on
                     </span>
                     {item.cachedChapters > 0 && (
                       <Badge variant="default" className="text-[10px]">
-                        {item.cachedChapters} {item.kind === "volume" ? "vol" : "ch"} cached
+                        {novel
+                          ? `${count(item.cachedChapters, rows)} to save`
+                          : `${item.cachedChapters} ${item.kind === "volume" ? "vol" : "ch"} cached`}
                       </Badge>
                     )}
                   </div>
@@ -232,6 +238,9 @@ export default function ResumeBar({ resumable, onResume, onDelete, onRefresh, on
                     <div className="mt-1.5 flex gap-2">
                       <Badge variant="secondary" className="text-[10px]">Novel</Badge>
                       <Badge variant="secondary" className="text-[10px]">EPUB</Badge>
+                      {item.files && (
+                        <Badge variant="secondary" className="text-[10px]">{filesText(item.files, rows)}</Badge>
+                      )}
                     </div>
                   ) : (
                   <div className="flex items-center gap-2 mt-1.5 flex-wrap">
@@ -363,12 +372,12 @@ export default function ResumeBar({ resumable, onResume, onDelete, onRefresh, on
                       variant="outline"
                       size="sm"
                       className="h-7 text-xs"
-                      title="Puts the downloaded chapters into the book and downloads nothing more"
+                      title={`Writes the downloaded ${rows === "volumes" ? "volumes" : "chapters"} to EPUB and downloads nothing more`}
                       onClick={() => onStartDownload(item.params?.url || item.url || "", {
                         recipe: localRecipe({ hid: item.hid, title: item.params?.title || item.title }),
                       })}
                     >
-                      Put {item.cachedChapters} in the book
+                      {finishText(item.cachedChapters, item.files, rows)}
                     </Button>
                   )}
                   <Button

@@ -15,7 +15,7 @@ import React, { useState } from "react";
 import { AlertTriangle, BookOpen, Download, Globe, Loader2, RefreshCw } from "lucide-react";
 import { Badge, Button } from "@/components/ui/primitives";
 import { Dialog } from "@/components/ui/overlay";
-import { askable, count, filesFor, filesText, growing, listNotes, listPlan, localRecipe, novelFiles, novelRecipe, offered, rowsOf, sameFiles, siteLabel } from "@/lib/novel";
+import { askable, count, filesFor, filesText, finishText, growing, listNotes, listPlan, localRecipe, novelFiles, novelRecipe, offered, rowsOf, sameFiles, siteLabel } from "@/lib/novel";
 import { cn } from "@/lib/utils";
 import { useSiteCapabilities } from "@/lib/siteCapabilities";
 import ListError from "./ListError";
@@ -140,7 +140,9 @@ export default function NovelUpdates({ entry, settings, onStartDownload, onSwitc
           ) : can.length > 0 ? (
             <p className="text-xs font-semibold text-orange-600 dark:text-orange-400">{count(can.length, rows)} to download</p>
           ) : waiting > 0 || listing.unfinished ? (
-            <p className="text-xs font-semibold text-orange-600 dark:text-orange-400">Downloaded chapters are waiting to go into the book</p>
+            <p className="text-xs font-semibold text-orange-600 dark:text-orange-400">
+              {waiting > 0 ? `${count(waiting, rows, "downloaded")} waiting to be saved` : "A book is not finished"}
+            </p>
           ) : (
             <p className={cn("text-xs", notes.facts.length ? "text-muted-foreground" : "text-success")}>
               {notes.facts.length ? notes.none : "Nothing new on the site"}
@@ -151,7 +153,7 @@ export default function NovelUpdates({ entry, settings, onStartDownload, onSwitc
               `${count(listing.units_total, rows)} on the site`,
               growing(units),
               `${listing.held.toLocaleString("en-US")} in your book`,
-              waiting > 0 && `${waiting} waiting for the book`,
+              waiting > 0 && `${waiting} waiting to be saved`,
               ...notes.facts,
             ].filter(Boolean).join(" · ")}
           </p>
@@ -172,7 +174,7 @@ export default function NovelUpdates({ entry, settings, onStartDownload, onSwitc
               onClick={() => (plan.finish ? local() : download())}
             >
               <Download className="h-3 w-3" />
-              {plan.finish ? "Finish the book" : plan.count === 0 ? "Tick chapters to download" : `Download ${count(plan.count, rows)}`}
+              {plan.finish ? finishText(waiting, files, rows) : plan.count === 0 ? "Tick chapters to download" : `Download ${count(plan.count, rows)}`}
             </Button>
           )}
         </div>

@@ -9,6 +9,11 @@ Order of a run: read the site -> find the series' folder -> compare -> claim the
 folder -> fetch each chapter into tmp -> put everything waiting there into the
 books -> clean up. Locks: run, then book, then the ledger's.
 
+Where a unit is a book by itself, or part of a volume's book (_EARLY), the books are written
+during the fetching too, each time the download moves on to another book (_fetch, _early):
+a run that is stopped then leaves books, and its tmp folder only what no book has yet. The
+same pass as at the end, which may run any number of times (novels/store.py converge).
+
 Comparing can fetch a few chapters that are held already (_compare): ids and titles of a
 changed list cannot say which chapter is which. When the texts fit no pairing, the run
 stops before anything is changed and notes what it compared, so that later checks say so
@@ -54,7 +59,7 @@ from novels.pending import CHOICE, Pending
 from novels.sources import (CHAPTERS, UNKNOWN, VOLUMES, WITHIN, BadBody, Empty, Gone, Locked, Net, Page, Series, Source, SourceError,
                             best_edition, rows_are)
 from novels.sources.registry import canonical, label
-from novels.store import DEFAULT_SETTINGS, INDEX, SCHEMA, Busy, Newer, Stale, State, Store
+from novels.store import DEFAULT_SETTINGS, INDEX, SCHEMA, Busy, Newer, Stale, State, Store, volume_of
 from novels.text import Body, canon, words, xml_safe
 from novels.titles import row_name
 
@@ -85,6 +90,17 @@ _ERROR_PAGE = re.compile(
     r"|\benable javascript\b|\bchecking your browser\b|\bverify (?:that )?you are (?:a )?human\b", re.I)
 _SIGN_IN = re.compile(r"\b(?:log|sign) ?in to (?:read|continue|view)\b", re.I)
 _ODD = (ValueError, TypeError, KeyError, IndexError, AttributeError)  # an answer of a shape the source does not expect
+# The layouts (settings "group") whose books are written while the run still fetches: a unit
+# is a whole book there, or one of the few chapters of a volume's. Not one growing book or
+# split books: each write copies the whole book again, so those wait for the end of the run.
+_EARLY = ("chapter", "volume")
+# After such a write the next one waits this many times as long as it took. A write reads the
+# index and looks at every book of the folder, so over a novel of thousands of chapter books
+# the writes would otherwise cost more than the downloads. Tests set 0: every one is due.
+_EARLY_REST = 3
+# How long such a write waits for the books when something else has them (an edit of the
+# details in the app). The end of the run waits as long as locks.book_lock says.
+_EARLY_WAIT = 5.0
 
 
 @dataclass
@@ -289,6 +305,10 @@ class Run:
         self.local = False
         self.things = "chapters"               # what the rows are, for the log
         self.sizes: Dict[str, Tuple[str, int]] = {}  # book -> (its slot, chapters in it)
+        self.saved = 0                         # units that left tmp for a book in this run (_taken)
+        self.short: List[tuple] = []           # (name, words got, words stated) of those the site cut short
+        self.early_at = self.early_took = 0.0  # the last write during the fetching: when it ended, how long it took
+        self.readers = False                   # _reader_files has done its part in this run
         # What a typed --chapters meant, [{uid, sid, label}]: kept in run_meta.json, so that a
         # resume takes the same chapters though the list has changed, or "-3" moved on.
         self.chosen: Optional[List[dict]] = None
@@ -582,7 +602,8 @@ class Run:
             print("There is nothing to finish for this novel.")
             return h.emit("done", ok=True, aborted=False, output_dir=folder or root)
         if waiting:
-            print(f"  {len(waiting)} downloaded {self.things} are put into the book.")
+            one = (settings or stored).get("group", "book") == "book"
+            print(f"  {len(waiting)} downloaded {self.things} are {'put into the book' if one else 'saved as books'}.")
         folder = h.claim_folder(s.title, root=root, on_claim=lambda f: claim(f, settings, state), **self._where())
         try:
             with open(os.path.join(tmp, "cover.jpg"), "rb") as f:
@@ -732,11 +753,21 @@ class Run:
 
         self.folder = folder = h.claim_folder(s.title, root=root, on_claim=lambda f: claim(f, settings, state, had != edition), **where)
         self.details = {"title": s.title, "url": s.url, "form": s.form, "authors": s.authors, "description": s.description,
-                        "tags": s.tags, "status": s.status, "cover": s.cover, "edition": edition, "settings": settings or stored}
+                        "tags": s.tags, "status": s.status, "cover": s.cover, "edition": edition, "settings": settings or stored,
+                        # What the waiting files count, for the app's resume bar (aio_core/resumable.py scan).
+                        "rows": kind}
         self._leave_params(tmp)
         self._fetch_cover(tmp, state)
 
-        states = {**told, **self._fetch(todo, row_of, synced, units, waiting, pending, redo, state)}
+        group = (settings or stored).get("group")
+        # Not while books are being rearranged: `state` names the old files, and _held still
+        # reads from them (to compare a longer version) when an early write has removed them.
+        moving = bool(live) and settings is not None and _layout_of(settings) != _layout_of(stored)
+        book_of = None
+        if group in _EARLY and not moving:
+            book_of = lambda u: u if group == "chapter" else volume_of(synced.records[u])
+        states = {**told, **self._fetch(todo, row_of, synced, units, waiting, pending, redo, state, book_of,
+                                        lambda so_far: self._early(folder, pending, settings, synced, so_far))}
         self._leave_meta(tmp, fetched=True)
         h.emit("phase", phase="building_final")
         res = self._settle(folder, pending, settings, synced, states)
@@ -793,14 +824,24 @@ class Run:
             atomic_io.write_bytes(path, self.picture)
 
     def _fetch(self, todo: List[str], row_of: Dict[str, dict], synced: identity.Synced, units: Dict[str, plan.Unit],
-               waiting: Dict[str, dict], pending: Pending, redo: set, state: Optional[State]) -> Dict[str, dict]:
+               waiting: Dict[str, dict], pending: Pending, redo: set, state: Optional[State],
+               book_of: Optional[Callable[[str], str]] = None,
+               write: Optional[Callable[[Dict[str, dict]], bool]] = None) -> Dict[str, dict]:
+        """`book_of`: the book a unit goes into, in the layouts whose books are written during
+        the run (_EARLY); None in the others. `write`: _early, given what is known so far."""
         states: Dict[str, dict] = {}
         bad, shut = 0.0, 0
         parts = self.facts.get("parts") or {}
         sizes: List[Tuple[str, int]] = []  # (label, words) of the chapters fetched here
+        # unsaved: tmp holds something that no book has. last: the book of what was saved there
+        # last; None at first, so that what an earlier run left is written before anything is asked for.
+        unsaved, last = bool(waiting), None
         for n, uid in enumerate(todo, 1):
             row = row_of[uid]
             name = row_name(row)
+            # Here and not after a save: a chapter that fails or is locked ends its book as well.
+            if book_of and unsaved and book_of(uid) != last and time.monotonic() - self.early_at >= _EARLY_REST * self.early_took:
+                unsaved = not write(states)
             self.h.beat("chapter", name)
             self.h.emit("chapter_start", chapter=n, label=name, resumed=uid in waiting)
             if uid in waiting:
@@ -877,6 +918,7 @@ class Run:
             if uid in redo:
                 rec["redo"] = True  # novels/pending.py ops
             pending.save(rec, hash_, body)
+            unsaved, last = True, book_of(uid) if book_of else None
             states[uid] = {**_FORGET, "state": "have", **({"recheck": ""} if uid in redo else {})}
             print(f"  [{n}/{len(todo)}] {name}")
             self.h.emit("chapter_saved", chapter=n, label=name, format="text")
@@ -1025,12 +1067,35 @@ class Run:
                 break
         return None, ""
 
+    def _early(self, folder: str, pending: Pending, settings: Optional[dict], synced: identity.Synced,
+               states: Dict[str, dict]) -> bool:
+        """Writes the books of what is downloaded so far, while the run goes on (_EARLY). The
+        same pass as at the end of the run, which then finds these books as they should be.
+        False: something still waits in tmp (the books are in use, or one is open in another
+        program); a later call or the end of the run writes it, and nothing is fetched twice.
+        Not enough disk space ends the run here (_room): fetching more would not help."""
+        began = time.monotonic()
+        try:
+            try:
+                res = self._settle(folder, pending, settings, synced, dict(states), wait=_EARLY_WAIT)
+            except (Busy, locks.Locked) as e:
+                print(f"  [i] The books are written later: {e}.")
+                return False
+            self._taken(pending, res)
+            self._written(folder, res)
+            return not res.waiting
+        finally:
+            self.codec.close()  # an open book cannot be replaced on Windows, and the next write may replace it
+            self.early_at = time.monotonic()
+            self.early_took = self.early_at - began
+
     def _settle(self, folder: str, pending: Pending, settings: Optional[dict], synced: Optional[identity.Synced],
-                states: Dict[str, dict]) -> Any:
-        """`synced` None: a local run, which has learned nothing about the list."""
+                states: Dict[str, dict], wait: float = 120.0) -> Any:
+        """`synced` None: a local run, which has learned nothing about the list. `wait`: seconds
+        for the books when something else has them, then locks.Locked."""
         s = self.series
         store = self._store(folder, settings or {})
-        with locks.book_lock(folder):
+        with locks.book_lock(folder, timeout=wait):
             now = store.load()
             self.codec.title = (settings or now.settings).get("title") or s.title
             # `late_cover`: for the rare book that needs it when no file here has it any more.
@@ -1080,25 +1145,14 @@ class Run:
         """`whole` False: the download this tmp folder belongs to has chapters left to
         fetch, so its selection must stay for a resume."""
         h = self.h
-        waited = pending.left()
-        short = [(row_name(waited[u]["info"]), *waited[u]["short"]) for u in res.done if waited.get(u, {}).get("short")]
-        for uid in (*res.done, *res.refused):
-            pending.drop(uid)
-        for f in res.written:
-            slot, n = self.sizes.get(f, ("", 0))  # of a volume that grows by chapters: how far it is
-            so_far = f" ({slot[4:] or epub.OTHER}, {n} chapter{'' if n == 1 else 's'} so far)" if slot.startswith("vol:") else ""
-            print(f"EPUB saved \u2192 {f}{so_far}")
-            h.emit("file_saved", format="epub", path=os.path.join(folder, *f.split("/")))
-        for f in res.kept:
-            print(f"[i] An older file with text of its own was moved to '{f}'.")
+        self._taken(pending, res)
+        self._written(folder, res)
         for f in res.extras:
             print(f"[i] '{f}' is a second copy of one of this novel's books. It was left alone.")
         for f in res.foreign:
             print(f"[i] '{f}' was rebuilt by another program and nothing of it could be recognised. It was left alone.")
         for f in res.others:
             print(f"[i] '{f}' belongs to another novel or another translation. It was left alone.")
-        if res.written:
-            self._reader_files(folder)
         h.warn_duplicates(folder, hid=self.hid, site=self.site, url=self.series.url)
         if self.missed:
             print(f"[!] {len(self.missed)} {self.things} could not be downloaded. The next run tries them again.")
@@ -1111,7 +1165,7 @@ class Run:
             print(f"[i] {self.asked} longer versions wait for your decision. Your books are unchanged until then.")
         if self.unasked:
             print(f"[i] {self.unasked} {self.things} behind these were not asked for. The next run goes on there.")
-        self._tell(saved=len(res.done), waiting=len(res.waiting))
+        self._tell(saved=self.saved, waiting=len(res.waiting))
         if res.held:
             names = ", ".join(f"'{f}'" for f in res.held)
             print(f"[!] Downloaded, but {names} is open in another program. Close it and "
@@ -1123,19 +1177,46 @@ class Run:
             h.rm_tree(tmp)
         print("\nDone.")
         # Last in the log, where the user looks for it.
-        if short:
-            print(f"\n[!] Parts of {len(short)} saved {self.things} may be missing: the site sent fewer words than it states.")
-            for what, got, stated in short:
+        if self.short:
+            print(f"\n[!] Parts of {len(self.short)} saved {self.things} may be missing: the site sent fewer words than it states.")
+            for what, got, stated in self.short:
                 print(f"  {what}: {100 - 100 * got / stated:.0f}% missing ({got:,} of {stated:,} words)")
         h.emit("done", ok=True, aborted=False, output_dir=folder)
+
+    def _taken(self, pending: Pending, res: Any) -> None:
+        """After every _settle: what a book holds now leaves tmp. Counted and remembered for
+        the end of the run, which may be many writes later (_early)."""
+        waited = pending.left()
+        self.short += [(row_name(waited[u]["info"]), *waited[u]["short"]) for u in res.done if waited.get(u, {}).get("short")]
+        for uid in (*res.done, *res.refused):
+            pending.drop(uid)
+        self.saved += len(res.done)
+
+    def _written(self, folder: str, res: Any) -> None:
+        """After every _settle: tells of the books it wrote and of files it moved out of their way."""
+        for f in res.written:
+            slot, n = self.sizes.get(f, ("", 0))  # of a volume that grows by chapters: how far it is
+            so_far = f" ({slot[4:] or epub.OTHER}, {n} chapter{'' if n == 1 else 's'} so far)" if slot.startswith("vol:") else ""
+            print(f"EPUB saved \u2192 {f}{so_far}")
+            self.h.emit("file_saved", format="epub", path=os.path.join(folder, *f.split("/")))
+        for f in res.kept:
+            print(f"[i] An older file with text of its own was moved to '{f}'.")
+        if res.written:
+            self._reader_files(folder)
 
     def _reader_files(self, folder: str) -> None:
         """One book per chapter is the layout for Mihon-style readers: Tsundoku takes
         the series' details from ComicInfo.xml, else from the first .json it finds,
-        which would be our ledger. Written once; the user may edit them."""
+        which would be our ledger. Written once; the user may edit them. Looked at once per
+        run when there is a book to take the cover from: it reads the folder's index, and a
+        run of this layout writes after every chapter (_early)."""
+        if self.readers:
+            return
         state = Store(folder, self.codec).load()
         if state.settings["group"] != "chapter" or not state.files:
+            self.readers = state.settings["group"] != "chapter"
             return
+        self.readers = True
         s, path = self.series, os.path.join(folder, "ComicInfo.xml")
         if not os.path.exists(path):
             tags = {"Series": s.title, "Writer": ", ".join(s.authors), "Summary": s.description, "Genre": ", ".join(s.tags),
