@@ -11,10 +11,10 @@
 //   - for `stream` ops, sends filtered stderr lines to the core as
 //     `core.engine.lines` notifications, flushed BEFORE the reply (both go
 //     down the same pipe, so the core sees every line before the end);
-//   - for `stream` ops, sends each record on stdout ("\x1e" + one JSON object per
-//     line; aio_search_cli.py _RECORD_MARK) as `core.engine.record` at once and
+//   - for `stream` ops, sends each record on stdout ("\x1e" + one JSON object, at the
+//     end of a line; aio_search_cli.py _Records) as `core.engine.record` at once and
 //     leaves it out of the reply's stdout: a search's results, shown while it
-//     still passes checks;
+//     goes on;
 //   - enforces the op's timeout with a TREE kill counted from the grant (the
 //     old list-chapters timeout was proc.kill(), which left Playwright's
 //     Chromium holding the browser profile);
@@ -77,8 +77,8 @@ class EngineHost {
 
   /**
    * A live op of this owner (Device Sync: owner "search-tab" = a Search-tab search).
-   * Not one that has given a record: that search is on screen and only goes on
-   * passing checks, for minutes (aio_core/engine.py `delivered`, the same rule).
+   * Not one whose last record is without more: "work": that search is on screen and only
+   * goes on passing checks, for minutes (aio_core/engine.py Op.delivered, the same rule).
    */
   hasLive(owner) {
     for (const e of this._ops.values()) if (e.p.owner === owner && !e.delivered) return true;
@@ -239,15 +239,18 @@ class EngineHost {
     });
   }
 
-  // One stdout line of a stream op: a record to the core, anything else to the reply.
+  // One stdout line of a stream op: a record to the core, anything else to the reply. The mark can
+  // stand behind text that another thread had not ended yet (runs-host.js, the same rule).
   _out(e, line) {
-    if (line.startsWith(EVENT_MARK)) {
+    const at = line.indexOf(EVENT_MARK);
+    if (at >= 0) {
       let record = null;
       try {
-        record = JSON.parse(line.slice(1));
+        record = JSON.parse(line.slice(at + 1));
       } catch {}
       if (record && typeof record === "object" && !Array.isArray(record)) {
-        e.delivered = true;
+        if (at > 0) e.stdout.push(line.slice(0, at));
+        e.delivered = record.more !== "work";
         this._flush(e); // the lines before it
         this._core.notify("core.engine.record", { opId: e.p.opId, record });
         return;

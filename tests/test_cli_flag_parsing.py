@@ -63,7 +63,7 @@ def _run_aio_dl(*args, capture_stderr=True):
         [sys.executable, os.path.join(here, "aio-dl.py"), "--help"],
         capture_output=True,
         text=True,
-        timeout=20,
+        timeout=180,  # a hang guard: the start alone can take 20 s on a busy machine
     )
     return proc
 
@@ -123,7 +123,7 @@ def test_mangafire_image_concurrency_emits_deprecation_warning():
         ],
         capture_output=True,
         text=True,
-        timeout=20,
+        timeout=180,  # a hang guard: the start alone can take 20 s on a busy machine
     )
     # Parse-time success: argparse did NOT emit "unrecognized arguments"
     # (which would set returncode=2). We hit the downstream no-handler

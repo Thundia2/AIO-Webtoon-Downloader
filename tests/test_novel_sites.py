@@ -21,7 +21,7 @@ import sites
 from aio_core.engine import EngineModel, Op
 from aio_core.library import update_check as U
 from aio_core.progress import FAILURE_TEXT, Reducer
-from novels.search import Hit, of_link, search
+from novels.search import Hit, card, link_hit, search
 from novels.sources import (BadBody, Check, Edition, Empty, Gone, Locked, Net, Page, Series, Source, SourceError, Unbuilt,
                             status_word)
 from novels.sources.registry import BY_NAME, HOSTS, SITES, canonical, is_novel_link, label
@@ -431,7 +431,7 @@ def test_hanging_sites_share_one_deadline():
         (Finds("fast", [Hit("fast", "u", "T", ai=True), Hit("fast", "v", "T")]), None)], 0.4)
     took = time.monotonic() - start
     hang.set()
-    assert took < 1.2 and [h["url"] for h in hits] == ["v", "u"]
+    assert took < 0.4 * len(names) / 2 and [h["url"] for h in hits] == ["v", "u"]
     assert [(e["site"], e["label"], e["kind"]) for e in errors] == [(n, label(n), "slow") for n in names]
 
 
@@ -459,71 +459,8 @@ def test_a_link_as_a_hit():
         def series(self, url, net):
             return Series("i", "T", "https://atsu.moe/manga/i", editions=[Edition("a", "A", 9, ai=True), Edition("b", "B", 5, locked=2)],
                           status="OnGoing", description="d" * 900)
-    hit = of_link("u", One(), None)
+    hit = card(link_hit("u", One(), None))
     assert (hit["count"], hit["locked"], hit["ai"], hit["label"], hit["status"], len(hit["description"])) == (5, 2, False, "atsu.moe", "Ongoing", 600)
-
-
-@pytest.fixture
-def ask(aio, monkeypatch, capsys):  # noqa: F811
-    """--search through the real main(), the site's answers by `reply(url)`."""
-    import aio_search_cli
-
-    def no(*a, **k):
-        raise AssertionError("comics were searched")
-
-    def run(query, reply, *argv):
-        class Web:
-            headers, cookies = {}, requests.cookies.RequestsCookieJar()
-
-            def get(self, url, params=None, **_k):
-                return reply(requests.Request("GET", url, params=params).prepare().url)
-            request = None
-        monkeypatch.setattr(aio_search_cli, "search_all", no)
-        monkeypatch.setattr(aio_search_cli, "create_http_session", Web)
-        monkeypatch.setattr(aio_search_cli.time, "sleep", lambda s: None)
-        monkeypatch.setattr(sys, "argv", ["aio-dl.py", "--search", query, "--search-json", *argv])
-        aio.main()
-        return json.loads(capsys.readouterr().out)
-    return run
-
-
-def _atsu(medium="Novel"):
-    def reply(url):
-        if "allChapters" in url:
-            return Answer({"chapters": [{"id": "c", "scanlationMangaId": "g", "index": 1, "title": "One", "pageCount": 0}]})
-        return Answer({"mangaPage": {"id": "xyz", "title": "A Tale", "medium": medium, "chapters": [{"pageCount": 0}]}})
-    return reply
-
-
-@pytest.mark.parametrize("argv", [(), ("--search-kind", "novels"), ("--search-kind", "both")])
-def test_a_pasted_novel_link_is_found_and_not_searched(ask, argv):
-    data = ask("https://www.atsu.moe/manga/xyz", _atsu(), *argv)
-    assert data["candidates"] == [] == data["novel_errors"] and data["query"] == "https://www.atsu.moe/manga/xyz"
-    (hit,) = data["novels"]
-    assert (hit["title"], hit["count"], hit["url"], hit["label"]) == ("A Tale", 1, "https://atsu.moe/manga/xyz", "atsu.moe")
-
-
-def test_a_pasted_link_that_cannot_be_read_says_why(ask, unbuilt):
-    data = ask("https://atsu.moe/manga/xyz", lambda url: Answer("busy", 503))
-    assert data["novels"] == [] and [(e["site"], e["kind"]) for e in data["novel_errors"]] == [("atsumaru", "slow")]
-    data = ask("https://novelbuddy.com/x", None)
-    assert [(e["label"], e["kind"]) for e in data["novel_errors"]] == [("Novel Buddy", "unsupported")]
-
-
-def test_a_comics_link_in_the_search_ends_as_before(ask):
-    with pytest.raises(SystemExit, match="URL-mode is only supported"):
-        ask("https://atsu.moe/manga/xyz", _atsu("Comic"))
-    with pytest.raises(SystemExit, match="URL-mode is only supported"):
-        ask("https://asurascans.com/comics/x", None)
-
-
-def test_a_picked_novel_link_goes_on_to_the_download(ask, aio, monkeypatch):  # noqa: F811
-    import aio_search_cli
-
-    monkeypatch.setattr(aio_search_cli, "create_http_session", lambda: None)
-    monkeypatch.setattr(aio_search_cli, "_novel_link", lambda *a: {"novels": [{"url": "https://atsu.moe/manga/xyz"}], "novel_errors": []})
-    args = type("A", (), {"search": "https://atsu.moe/manga/xyz", "auto_pick": True})
-    assert aio_search_cli.run_search_mode(args, None) == "https://atsu.moe/manga/xyz"
 
 
 # -- an old address of a saved novel ----------------------------------------------------------

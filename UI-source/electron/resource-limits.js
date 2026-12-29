@@ -36,9 +36,9 @@ const NET_DEFAULTS = Object.freeze({
 // Hard-override presets. A level != "unlimited" REPLACES these knobs.
 // Numbers are starting points (tunable). MUST match src/lib/resourceLimits.js.
 const NETWORK_PRESETS = Object.freeze({
-  high: { imageConcurrency: 6, imageWorkers: 3, imagePrefetchParallel: 2, imagePrefetchDepth: 2, searchParallelism: 5 },
-  balanced: { imageConcurrency: 4, imageWorkers: 2, imagePrefetchParallel: 1, imagePrefetchDepth: 1, searchParallelism: 3 },
-  low: { imageConcurrency: 2, imageWorkers: 1, imagePrefetchParallel: 1, imagePrefetchDepth: 1, searchParallelism: 2 },
+  high: { imageConcurrency: 6, imageWorkers: 3, imagePrefetchParallel: 2, imagePrefetchDepth: 2, searchParallelism: 5, searchMaxSites: 16 },
+  balanced: { imageConcurrency: 4, imageWorkers: 2, imagePrefetchParallel: 1, imagePrefetchDepth: 1, searchParallelism: 3, searchMaxSites: 8 },
+  low: { imageConcurrency: 2, imageWorkers: 1, imagePrefetchParallel: 1, imagePrefetchDepth: 1, searchParallelism: 2, searchMaxSites: 4 },
 });
 
 // Max-CPU presets → --max-cpu-percent value. 100 == prior behaviour (the pool

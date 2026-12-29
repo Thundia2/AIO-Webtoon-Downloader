@@ -1648,8 +1648,8 @@ class ComixSiteHandler(BaseSiteHandler):
     # chapters + images through the browser. The header typeahead is the only
     # working keyword surface: type into the search box, scrape the rendered
     # dropdown (see _ComixBrowserSession.fetch_search_via_dom for the DOM). The
-    # URL-seed path still works too (aio_search_cli.py:_try_extract_seed_hit
-    # resolves a pasted /title/ URL via fetch_comic_context, no browser).
+    # pasted link of a /title/ page needs none of this (sites/series_link.py reads it with
+    # fetch_comic_context, no browser).
     def search(
         self,
         query: str,

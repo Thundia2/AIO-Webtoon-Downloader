@@ -5,7 +5,7 @@
 // wait in a closed list at the end.
 //
 // props: novels (the payload's hits, not empty), names (the payload's, when a title database
-// knew the series), query, linked (the query is a link to this one novel), taken
+// knew the series), query, linked (the query is the title of a pasted link), taken
 // (hooks/useTakenOut.js), onOpen(hit), language and searchedAt (the
 // search's, for ChapterCompare), reference (settings.novelReference, for the same)
 // ============================================================
@@ -22,7 +22,7 @@ import NovelCard from "./NovelCard";
 
 export default function NovelResults({ novels, names, query, linked, taken, onOpen, language, searchedAt, reference }) {
   const { main, loose } = useMemo(() => novelRows(novels, (h) => taken.isOut("novel", h)), [novels, taken.entries, query]);
-  const change = linked ? {} : {
+  const change = {
     // The engine's "removed" is of the search; what was put back since counts from the next.
     isOut: (h) => taken.isOut("novel", h),
     onTakeOut: (h) => taken.takeOut("novel", h),
@@ -37,7 +37,7 @@ export default function NovelResults({ novels, names, query, linked, taken, onOp
     <section className="space-y-4 animate-slide-up" aria-label="Novels">
       <div className="break-words">
         <span className="text-sm font-semibold">{main.length ? `${main.length} novel${main.length === 1 ? "" : "s"}` : "No close match"}</span>
-        <span className="ml-2 text-xs text-muted-foreground">{linked ? "from your link" : `for "${query}"`}</span>
+        <span className="ml-2 text-xs text-muted-foreground">{`for "${query}"${linked ? " · from your link" : ""}`}</span>
       </div>
       <Rows rows={main} labels={labels} onOpen={onOpen} compare={compare} {...change} />
       {loose.length > 0 && (
@@ -64,7 +64,7 @@ export default function NovelResults({ novels, names, query, linked, taken, onOp
 
 const LANES = { ln: "Light novel", wn: "Web novel" };
 
-function Rows({ rows, labels, onOpen, compare, isOut = () => true, onTakeOut, onPutBack }) {
+function Rows({ rows, labels, onOpen, compare, isOut, onTakeOut, onPutBack }) {
   return (
     <div className="space-y-6">
       {rows.map((r, i) => {
@@ -99,7 +99,7 @@ function Rows({ rows, labels, onOpen, compare, isOut = () => true, onTakeOut, on
                     lane={r.mixed ? LANES[h.lane] : undefined}
                     ownTitle={ownTitle(h, r.title)}
                     onOpen={onOpen}
-                    onTakeOut={r.hits.length > 1 ? onTakeOut : undefined}
+                    onTakeOut={r.hits.length > 1 && !h.pasted ? onTakeOut : undefined}
                     onPutBack={h.removed && !back ? onPutBack : undefined}
                   />
                 </div>

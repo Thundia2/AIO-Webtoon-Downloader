@@ -7377,7 +7377,7 @@ _RESUME_TRANSIENT_DESTS = frozenset({
     # output-mode plumbing for --search alone.
     #
     # NOTE: seeded_only / search_language / search_parallelism /
-    # search_timeout / search_min_match are NOT here — they ALSO drive
+    # search_max_sites / search_timeout / search_min_match are NOT here — they ALSO drive
     # find_alternatives_for_direct_url during a regular --multi-source
     # download (aio_search_cli.py ~line 654), so they must persist on
     # resume. Classifying them as transient hid the user's
@@ -9675,7 +9675,9 @@ def main():
         default=None,
         metavar="QUERY",
         help="Search across all search-capable sites for a manga title and "
-             "print ranked candidates as JSON. Without --auto-pick, exits after "
+             "print ranked candidates as JSON. A link to a series on any "
+             "supported site is searched by that series' title, with its own "
+             "entry in the result. Without --auto-pick, exits after "
              "printing. With --auto-pick, picks the top result and downloads it.",
     )
     p.add_argument(
@@ -9697,6 +9699,15 @@ def main():
         type=int,
         default=6,
         help="Number of sites probed in parallel for --search (default: 6).",
+    )
+    p.add_argument(
+        "--search-max-sites",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Ask at most N sites at the same time in --search, comics and "
+             "novels each; the others wait for their turn (default: 16 for "
+             "comics, all for novels).",
     )
     p.add_argument(
         "--search-timeout",

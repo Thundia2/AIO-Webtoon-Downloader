@@ -105,6 +105,11 @@ HAND_TAB = [
 
 @needs_oracle
 def test_tab_and_sync_argv_match_old_js(tmp_path):
+    def argv(query, opts):
+        """Without the limit on sites, which the old code did not have."""
+        out = S.build_search_args(query, opts)
+        at = out.index("--search-max-sites") if "searchMaxSites" in opts else len(out)
+        return out[:at] + out[at + 2:]
     r = random.Random(5)
     tab = [{"query": "Frieren", "settings": s, "opts": o} for s, o in HAND_TAB]
     tab += [{"query": r.choice(["One Piece", "  spaced  ", "Ébc ～"]), "settings": _rand_settings(r),
@@ -118,10 +123,10 @@ def test_tab_and_sync_argv_match_old_js(tmp_path):
     for c, want in zip(tab, old["tab"]):
         shown = S.tab_options(c["settings"], c["opts"])
         assert _num(shown) == _num(want["shown"]), c
-        assert S.build_search_args(c["query"], S.tab_argv_options(c["settings"], shown)) == want["argv"], c
+        assert argv(c["query"], S.tab_argv_options(c["settings"], shown)) == want["argv"], c
     for c, want in zip(sync, old["sync"]):
         opts = S.sync_options(c["settings"])
-        assert S.build_search_args(c["query"], opts) == want["argv"], c
+        assert argv(c["query"], opts) == want["argv"], c
         assert (opts.get("multiSource") is True) == want["multiSource"], c
 
 
@@ -236,6 +241,24 @@ def test_capped_parallelism_uses_the_shared_presets():
     assert S.capped_parallelism(None, None) is None
     for lvl, p in NETWORK_PRESETS.items():
         assert S.capped_parallelism(9, lvl.upper()) == p["searchParallelism"]
+        assert S.max_sites({"networkLimit": lvl}) == {"searchMaxSites": p["searchMaxSites"]}
+    assert S.max_sites({}) == {} == S.max_sites({"networkLimit": "unlimited"})
+    assert [NETWORK_PRESETS[lvl]["searchMaxSites"] for lvl in ("low", "balanced", "high")] == [4, 8, 16]  # user decision
+
+
+def test_a_look_up_without_an_age_leaves_it_to_the_engine():
+    assert S.build_search_args("x", {"namesLookup": True})[-1] == "--names-lookup"
+
+
+def test_the_user_ends_a_sites_pause(rig):
+    from novels import pauses
+    _, _, svc, _, _ = rig
+    for _ in range(pauses.AFTER):
+        pauses.failed("lnori")
+    assert pauses.paused("lnori")
+    assert call(svc, "core.search.askSite", site="lnori") == {"ok": True} and not pauses.paused("lnori")
+    with pytest.raises(ValueError):
+        call(svc, "core.search.askSite", site="")
 
 
 # ── the session against the real scheduler ──
@@ -326,7 +349,7 @@ def test_search_runs_streams_and_finishes(rig, tmp_path):
     sid = call(svc, "core.search.start", query="Frieren", opts={"seededOnly": True})["searchId"]
     params = host.wait_exec(1)
     assert params["kind"] == "search" and params["owner"] == "search-tab" and params["stream"] is True
-    assert params["argv"] == ["--search", "Frieren", "--search-json", "--search-parallelism", "2", "--seeded-only",
+    assert params["argv"] == ["--search", "Frieren", "--search-json", "--search-parallelism", "2", "--search-max-sites", "4", "--seeded-only",
                               "--collapse-splits", "--disable-sites", "asura", "--search-stream"]
     started = ev.of("search.progress", "started")[0]
     assert started["opts"] == {"collapseSplits": True, "disabledSites": ["asura"], "seededOnly": True}
@@ -404,6 +427,65 @@ def test_a_wait_that_ends_early_keeps_the_results(rig, end):
     ev.wait(lambda e: any(p["waiting"] == [] for p in e.of("search.progress", "waiting")))
     snap = call(svc, "core.search.state")["search"]
     assert snap["status"] == "done" and snap["results"] == {"candidates": [{"title": "F"}]} and snap["waiting"] == []
+
+
+FIRST = {"candidates": [], "novels": [{"title": "N"}], "pending": ["comics"], "novel_errors": []}
+
+
+def test_a_running_search_shows_what_it_has(rig):
+    """The novels of a search for both kinds, while the comics are searched."""
+    host, ev, svc, engine, _ = rig
+    op_id, record = _streaming(rig)
+    e = record(results=FIRST, waiting=WALLED, more="work")
+    assert (e["kind"], e["results"], e["waiting"]) == ("partial", FIRST, WALLED) and "siteHealth" not in e
+    snap = call(svc, "core.search.state")["search"]
+    assert (snap["status"], snap["results"]) == ("running", FIRST) and "endedAt" not in snap
+    e = record(waiting=[], more="work")
+    assert e["kind"] == "waiting" and call(svc, "core.search.state")["search"]["status"] == "running"
+
+    whole = {"candidates": [{"title": "F"}], "novels": [{"title": "N"}], "site_health": [{"site": "slow", "status": "down"}]}
+    e = record(results=whole, waiting=[])
+    assert (e["kind"], e["status"], e["results"]) == ("done", "done", whole) and e["siteHealth"]["slow"]["strikes"] == 2
+
+
+def _flags(engine, op_id):
+    def read():
+        op = engine.model.running[op_id]
+        return op.delivered, op.idle
+    return engine.call(read).result(5)
+
+
+def test_only_a_search_at_work_holds_device_sync_and_its_place(rig):
+    """A person, then work, then the end. What only waits may be ended for something else (idle)."""
+    _host, _ev, svc, engine, _ = rig
+    op_id, record = _streaming(rig)
+    person = [{**WALLED[0], "state": "person"}]
+    e = record(results=FIRST, waiting=person, more="person")
+    assert e["kind"] == "partial" and _flags(engine, op_id) == (True, True)
+    record(waiting=[], more="work")
+    assert _flags(engine, op_id) == (False, False)
+    record(waiting=person, more="work")
+    assert _flags(engine, op_id) == (False, False), "a check beside the work is no reason to end it"
+    e = record(waiting=[])
+    assert (e["kind"], e["status"], e["results"]) == ("done", "done", FIRST), "nothing new is an end too"
+    assert _flags(engine, op_id) == (True, False)
+
+
+@pytest.mark.parametrize("end,status", [("cancel", "cancelled"), ("crash", "error"), ("silence", "error"), ("answer", "done")])
+def test_a_running_search_that_ends_keeps_what_was_shown(rig, end, status):
+    host, ev, svc, _engine, _ = rig
+    op_id, record = _streaming(rig)
+    record(results=FIRST, waiting=WALLED, more="work")
+    if end == "cancel":
+        assert call(svc, "core.search.cancel") == {"ok": True, "wasRunning": True}
+    else:  # "answer": an install without a browser prints the end as one answer, not as a record
+        host.finish(op_id, {"crash": {"exitCode": 1}, "silence": {"stdout": ""}, "answer": {"stdout": '{"candidates": [1]}'}}[end])
+    ev.wait(lambda e: e.of("search.progress", "done"))
+    e = ev.of("search.progress", "done")[0]
+    kept = {"candidates": [1]} if end == "answer" else FIRST
+    assert (e["status"], e["results"], e["waiting"], bool(e["error"])) == (status, kept, [], status != "done")
+    snap = call(svc, "core.search.state")["search"]
+    assert (snap["status"], snap["results"], snap["waiting"]) == (status, kept, [])
 
 
 def test_a_record_just_before_the_end_is_not_lost(rig):
@@ -493,6 +575,24 @@ def test_restart_restores_an_interrupted_search(rig, tmp_path):
     svc3.stop()
 
 
+def test_a_core_that_dies_mid_search_keeps_what_was_shown(rig, tmp_path):
+    _host, _ev, _svc, _engine, _ = rig
+    _op_id, record = _streaming(rig)
+    record(results=FIRST, waiting=WALLED, more="work")
+    call(_svc, "core.search.state")  # the record is written after its event
+    ev2 = Events()
+    eng2 = Engine(FakeHost().request)
+    svc2 = S.Search(str(tmp_path), eng2, lambda: {}, ev2)
+    try:
+        svc2.adopted("session-1")
+        ev2.wait(lambda e: e.of("search.progress", "snapshot"))
+        s = ev2.of("search.progress", "snapshot")[0]["snapshot"]["search"]
+        assert (s["status"], s["results"], s["waiting"]) == ("error", FIRST, [])
+    finally:
+        svc2.stop()
+        eng2.stop()
+
+
 def test_sync_find_waits_for_the_tab_search_and_reports(rig):
     host, ev, svc, engine, _ = rig
     call(svc, "core.search.start", query="tab", opts={})
@@ -536,7 +636,7 @@ def test_sync_argv_is_find_sources_rule(rig):
     _, _, _, _, stored = rig
     assert S.build_search_args("Sync Q", S.sync_options(stored)) == [
         "--search", "Sync Q", "--search-json", "--search-timeout", "30", "--search-parallelism", "2",
-        "--seeded-only", "--multi-source", "--collapse-splits", "--disable-sites", "asura"]
+        "--search-max-sites", "4", "--seeded-only", "--multi-source", "--collapse-splits", "--disable-sites", "asura"]
 
 
 def test_bad_queries_are_refused(rig):

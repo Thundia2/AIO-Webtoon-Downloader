@@ -35,11 +35,15 @@ cancel, core loss and quit.
 
 Events (`search.progress` → renderer channel search-progress), each with a
 session `seq`: started {searchId, query, opts, startedAt} · lines {searchId,
-lines:[{line, level, ts}]} · done {searchId, status, results, error,
+lines:[{line, level, ts}]} · partial {searchId, results, waiting} · done {searchId, status, results, error,
 siteHealth, waiting} · waiting {searchId, waiting} · logsCleared · snapshot {snapshot} (a restored session after a
 core restart; adopted whatever its seq).
 
-A search is DONE with its first record, and its process may live on: it passes
+A record with `more` (aio_search_cli.py _Records) is of a search still RUNNING: what it has so far
+is shown (partial; `pending` in the results names the kinds to come), and a cancel or an error
+keeps it. Site health is folded from finished results only.
+
+A search is DONE with its first record without `more`, and its process may live on: it passes
 the checks of sites that showed one (sites/check_feed.py) and prints the results
 again when they answer. `waiting` = [{site, label, state}], the sites still in
 work. So "is the process alive" is _op_id, never the status: later records, log
@@ -63,6 +67,7 @@ from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Callable, Optional
 
+from novels import pauses
 from works import store as names_store
 
 from . import jsval, reference
@@ -98,6 +103,12 @@ def capped_parallelism(current: Any, level: Any) -> Any:
     no flag → Python's default)."""
     lvl = norm_level(level)
     return current if lvl == "unlimited" else NETWORK_PRESETS[lvl]["searchParallelism"]
+
+
+def max_sites(stored: dict) -> dict:
+    """How many sites a search asks at once, only under a preset (user decision 2026-12-28)."""
+    lvl = norm_level(stored.get("networkLimit"))
+    return {} if lvl == "unlimited" else {"searchMaxSites": NETWORK_PRESETS[lvl]["searchMaxSites"]}
 
 
 def _disabled(stored: dict) -> dict:
@@ -152,7 +163,8 @@ def tab_argv_options(stored: dict, shown: dict) -> dict:
     """What the Search tab's search actually runs with: its shown options with
     the network cap applied (was main.js search:run's throttledOpts)."""
     return {**shown, "searchParallelism": capped_parallelism(shown.get("searchParallelism", jsval.UNDEFINED),
-                                                             stored.get("networkLimit"))}
+                                                             stored.get("networkLimit")),
+            **max_sites(stored)}
 
 
 def sync_options(stored: dict) -> dict:
@@ -170,7 +182,7 @@ def sync_options(stored: dict) -> dict:
         names = {**names, "namesMaxAgeHours": max(24, names["namesMaxAgeHours"]), "namesSweep": True}
     return {**so, **names, "seededOnly": so.get("seededOnly") is not False,
             "collapseSplits": stored.get("collapseSplits") is True, **reference.chapter_options(stored), **_disabled(stored),
-            "searchParallelism": capped_parallelism(current, stored.get("networkLimit"))}
+            "searchParallelism": capped_parallelism(current, stored.get("networkLimit")), **max_sites(stored)}
 
 
 def _join(items: list) -> str:
@@ -190,7 +202,7 @@ def build_search_args(query: str, opts: dict) -> list:
     if jsval.truthy(g("searchLanguage")):
         args += ["--search-language", jsval.string(g("searchLanguage"))]
     for key, flag in (("searchTimeout", "--search-timeout"), ("searchMinMatch", "--search-min-match"),
-                      ("searchParallelism", "--search-parallelism"),
+                      ("searchParallelism", "--search-parallelism"), ("searchMaxSites", "--search-max-sites"),
                       ("multiSourceQualityMin", "--multi-source-quality-min")):
         if not jsval.nullish(g(key)):
             args += [flag, jsval.string(g(key))]
@@ -199,7 +211,9 @@ def build_search_args(query: str, opts: dict) -> list:
         if g("blogSearch") is False:
             args.append("--no-blog-search")
     if g("namesLookup") is True:
-        args += ["--names-lookup", "--names-max-age-hours", jsval.string(g("namesMaxAgeHours"))]
+        args.append("--names-lookup")
+        if not jsval.nullish(g("namesMaxAgeHours")):
+            args += ["--names-max-age-hours", jsval.string(g("namesMaxAgeHours"))]
         if g("namesSweep") is True:
             args.append("--names-sweep")
     if isinstance(g("notThisSeries"), str):
@@ -370,6 +384,7 @@ class Search:
             "core.search.cancel": lambda p: sub(self._cancel),
             "core.search.state": lambda p: sub(self.snapshot),
             "core.search.clearLogs": lambda p: sub(self._clear_logs),
+            "core.search.askSite": self._ask_site,
             "core.search.compare": lambda p: sub(self._compare, p),
             "core.search.cancelCompare": lambda p: sub(self._cancel_compare, p),
             "core.search.find": self._find,
@@ -473,18 +488,24 @@ class Search:
         self._persist(False)
 
     def _record(self, search_id: str, record: dict) -> None:
-        """{results?, waiting}: the results so far (left out when unchanged) and the
-        sites that may still add to them."""
+        """{results?, waiting, more?}: the results so far (left out when unchanged), the
+        sites that may still add to them, and whether the search itself goes on:
+        "work", or "person" when it cannot before somebody passes a check."""
         if not self._current(search_id):
             return
         waiting = record.get("waiting")
         waiting = waiting if isinstance(waiting, list) else []
         self.search = {**self.search, "waiting": waiting}
-        # Only sites a person has to help with ("person": sites/check_feed.py PERSON).
-        self.engine.set_idle(self._op_id, bool(waiting) and all(jsval.get(w, "state") == "person" for w in waiting))
+        more = record.get("more")
+        # Only sites that nothing happens to before the user does something (sites/check_feed.py LISTENING).
+        self.engine.set_idle(self._op_id, more != "work" and bool(waiting) and all(jsval.get(w, "state") in ("person", "paused") for w in waiting))
         result = record.get("results")
-        if isinstance(result, dict):
-            self._show("done", result, None)
+        result = result if isinstance(result, dict) else None
+        if more and result is not None:
+            self.search = {**self.search, "status": "running", "results": result}
+            self._emit("partial", {"searchId": search_id, "results": result, "waiting": waiting})
+        elif not more and (result is not None or self.search["status"] == "running"):
+            self._show("done", result if result is not None else self.search["results"], None)
         else:
             self._emit("waiting", {"searchId": search_id, "waiting": self.search["waiting"]})
         self._persist(True)
@@ -501,7 +522,8 @@ class Search:
                 self._emit("waiting", {"searchId": search_id, "waiting": []})
             self._persist(True)
             return
-        self._show(*read_result(reply))
+        status, result, error = read_result(reply)
+        self._show(status, result if status == "done" else self.search["results"], error)
         self._persist(True)
 
     def _show(self, status: str, result: Any, error: Optional[str]) -> None:
@@ -514,13 +536,23 @@ class Search:
     def _cancel(self) -> dict:
         if not self._op_id:
             return {"ok": True, "wasRunning": False}
-        self.engine.cancel(self._op_id)  # _done: "cancelled", or the results it has stay
+        self.engine.cancel(self._op_id)  # _done: "cancelled"; the results it has stay
         return {"ok": True, "wasRunning": True}
 
     def _clear_logs(self) -> dict:
         self.logs.clear()
         self._emit("logsCleared", {})
         self._persist(False)
+        return {"ok": True}
+
+    @staticmethod
+    def _ask_site(p: dict) -> dict:
+        """"Ask it now" on a novel site that searches leave out for an hour: a search that still listens asks
+        it at once (sites/check_feed.py wait_for_click), any other the next time."""
+        site = p.get("site")
+        if not isinstance(site, str) or not site:
+            raise ValueError("site must be a non-empty string")
+        pauses.clear(site)
         return {"ok": True}
 
     # ── "Compare chapters" ──

@@ -228,28 +228,31 @@ def test_what_a_site_answers_too_late_is_in_the_last_result(monkeypatch):
     assert {h["site"] for h in n.payload()["novels"]} == {"a", "late"} and n.payload()["novel_errors"] == [] and not n._search.late()
 
 
-def test_a_late_answer_that_cannot_be_read_loses_nothing(monkeypatch, capsys):
-    """With --search-kind both the comics are printed after it."""
+@pytest.mark.parametrize("count,said", [("9", ["changed"]), (9, ["crashed"])])
+def test_a_late_answer_that_breaks_something_loses_nothing(monkeypatch, capsys, count, said):
+    """A count that is no number is the site's error; rows that cannot be made of a good answer are
+    this program's. With --search-kind both the comics are printed after either."""
     import aio_search_cli as cli
     done = threading.Event()
 
     class Late(Asked):
         def search(self, query, net):
             assert done.wait(10)
-            return super().search(query, net)
-    late = Late("late", hit("late", "Moth King", "9"))  # a count that is no number
+            return [hit("late", "Moth King", count)]
+    late = Late("late")
     monkeypatch.setattr(cli, "novel_sources", lambda: [(types.SimpleNamespace(name=s.site), s) for s in (Asked("a", hit("a", "Moth King", 3)), late)])
     n = cli._NovelSearch("moth king", types.SimpleNamespace(disable_sites=None, blog_search=False), lambda h: None, None, 0.3, None, None)
     n.run()
     before = n.payload()
     done.set()
     (a,) = [a for a in n._search._asked if a.source is late]
-    assert a.first.wait(10) and n._search.late()
+    assert a.first.wait(10) and n._search.late() == (said == ["crashed"])
+    monkeypatch.setattr(S, "_arrange", lambda *a, **k: 1 / 0)
     n.update()
-    assert "could not be added: TypeError" in capsys.readouterr().err
+    assert ("could not be added: ZeroDivisionError" in capsys.readouterr().err) == (said == ["crashed"])
     assert n.payload()["novels"] == before["novels"] and [h["site"] for h in before["novels"]] == ["a"]
     assert [e["site"] for e in before["novel_errors"]] == ["late"]
-    assert [e["kind"] for e in n.payload()["novel_errors"]] == ["crashed"], "it did answer: the site is not slow"
+    assert [e["kind"] for e in n.payload()["novel_errors"]] == said, "it did answer: the site is not slow"
 
 
 def test_which_names_come_first_waits_for_the_other_sites():

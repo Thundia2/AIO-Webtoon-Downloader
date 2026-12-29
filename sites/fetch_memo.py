@@ -58,8 +58,8 @@ Cross-file (grep fetch_memo):
   - sites/search_orchestrator.py — search_all(fetch_memo=) threads it into
     _run_match_phase (scrapers + the session).
   - aio_search_cli.py — builds one per operation (persist=True in each), passes it to search_all +
-    _fetch_chapters_for_winner; _try_extract_seed_hit pre-populates it via
-    put_context/put_chapters (the URL-seed path already paid for that data).
+    _fetch_chapters_for_winner.
+  - sites/series_link.py — read() leaves a pasted link's page and session here.
 """
 
 from __future__ import annotations
@@ -175,13 +175,20 @@ class FetchMemo:
         return ctx
 
     def put_context(self, site: str, url: str, context: Any) -> None:
-        """Pre-register an already-fetched context (URL-seed path — the seed
-        resolution in aio_search_cli._try_extract_seed_hit fetched it before
-        the memo's phases run). No-op on None/empty inputs."""
+        """Pre-register an already-fetched context (a pasted link's: sites/series_link.py
+        read it before the memo's phases run). No-op on None/empty inputs."""
         if not site or not url or context is None:
             return
         with self._lock:
             self._contexts.setdefault((site, url), context)
+
+    def also_as(self, site: str, url: str, other: str) -> None:
+        """What was read as `url` is the page `other` too: a pasted link takes the address that its
+        site's own search gives (sites/search_orchestrator.py _with_seed)."""
+        with self._lock:
+            for kept in (self._contexts, self._scrapers):
+                if (site, url) in kept:
+                    kept.setdefault((site, other), kept[site, url])
 
     # ---------------------------------------------------------------- disk
     def _load(self, key: Tuple[str, str, str]) -> Optional[List[Dict]]:
@@ -238,19 +245,10 @@ class FetchMemo:
             self._save(key, chapters)
         return chapters
 
-    def put_chapters(
-        self, site: str, url: str, language: str, chapters: List[Dict],
-    ) -> None:
-        """Pre-register an already-fetched chapter list (URL-seed path).
-        Stores a private copy; empty lists are ignored (same no-negative-
-        caching rule as get_chapters)."""
-        if not site or not url or not chapters:
-            return
+    def known_chapters(self, site: str, url: str, language: str) -> Optional[List[Dict]]:
+        """The list if this run has it already, without asking for it; to be read only."""
         with self._lock:
-            self._chapters.setdefault(
-                (site, url, language or "en"), _copy_chapters(chapters),
-            )
-        self._save((site, url, language or "en"), chapters)
+            return self._chapters.get((site, url, language or "en"))
 
     # ----------------------------------------------------------- reporting
     def stats_line(self) -> str:

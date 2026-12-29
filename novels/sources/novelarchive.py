@@ -281,6 +281,14 @@ class NovelArchive(Source):
         key = _line(unquote(key).replace("-", " "))
         return entry, key if kind == "volumes" and key else "" if kind == "single" else None
 
+    def same(self, a: str, b: str) -> bool:
+        """A series of volumes is known by its key, whichever volume the address names."""
+        try:
+            (entry, key), (entry_b, key_b) = self._link(a), self._link(b)
+        except SourceError:
+            return False
+        return key == key_b if key and key_b else entry == entry_b and not (key or key_b)
+
     def series(self, url: str, net: Net) -> Series:
         entry, key = self._link(url)
         try:

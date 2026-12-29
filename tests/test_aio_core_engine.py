@@ -102,13 +102,26 @@ def test_sync_search_waits_for_sweep_and_search_tab():
 
 def test_a_search_with_its_results_out_no_longer_holds_device_sync():
     """It lives on to pass checks, for minutes; a queued Device Sync search starts
-    at its first record. A newer Search-tab search still replaces it."""
+    once a record says so. A newer Search-tab search still replaces it."""
     m = EngineModel()
     m.submit(op("t", lane="search-tab", kind="search", owner="tab"))
     m.submit(op("s", lane="sync-search", kind="search", owner="sync"))
-    assert execs(m.delivered("t")) == ["s"]
-    assert m.delivered("t") == [] and m.delivered("gone") == []
+    assert m.set_delivered("t", False) == [], "its first part is out, and it works on"
+    assert execs(m.set_delivered("t", True)) == ["s"]
+    assert m.set_delivered("t", True) == [] and m.set_delivered("gone", True) == []
     assert ("cancel", "t") in kinds(m.submit(op("t2", lane="search-tab", kind="search", owner="tab")))
+
+
+def test_a_search_that_goes_back_to_work_holds_device_sync_again():
+    """It waited for a person, then searches on: what Device Sync began goes on, the next one waits."""
+    m = EngineModel()
+    m.submit(op("t", lane="search-tab", kind="search", owner="tab"))
+    m.set_delivered("t", True)
+    assert execs(m.submit(op("s", lane="sync-search", kind="search", owner="sync"))) == ["s"]
+    assert m.set_delivered("t", False) == []
+    m.finished("s", OK)
+    assert m.submit(op("s2", lane="sync-search", kind="search", owner="sync")) == [] and m.waiting_for("s2") == "search"
+    assert execs(m.set_delivered("t", True)) == ["s2"]
 
 
 def test_a_full_engine_grants_by_priority():
@@ -516,7 +529,7 @@ def listening(capacity=2):
     """A full engine, one place held by a search that only listens for a check."""
     m = EngineModel(capacity=capacity)
     m.submit(op("se", lane="search-tab", kind="search", owner="search-tab"))
-    m.delivered("se")
+    m.set_delivered("se", True)
     assert m.set_idle("se", True) == [] and m.set_idle("se", True) is None
     return m
 

@@ -8,6 +8,8 @@
 //   - live stderr feed during search
 //   - results: candidate list, each with source cards
 //   - chapter coverage map (multi-source only)
+//   - a pasted link: searched by its series' title (sites/series_link.py); LinkLine names it,
+//     LinkProblem says why it could not be read, its own entry has the badge "Your link"
 //   - novels: their own rows above the comics (payload `novels`,
 //     novels/NovelResults.jsx), each card opening novels/NovelDialog.jsx. What is searched is the Comics | Novels | Both
 //     switch (searchOpts.searchKind; aio_core/search.py --search-kind)
@@ -46,6 +48,7 @@ import { useSiteCapabilities, volumesSupportedForUrl } from "@/lib/siteCapabilit
 import { novelLink, rowsOf } from "@/lib/novel";
 import { atWork, newSites, resultsToShow, settled, stateWords } from "@/lib/searchUpdates";
 import { againOptions, leftOutChecks } from "@/lib/checks";
+import { isLink, linkProblem, withScheme } from "@/lib/links";
 import { disableProblem, kindsOf, recommended } from "@/lib/siteHealth";
 import { useChecks } from "@/hooks/useChecks";
 import PassCheck from "./PassCheck";
@@ -62,13 +65,6 @@ import { useTakenOut } from "@/hooks/useTakenOut";
 import { comicRows } from "@/lib/takenOut";
 import FindBanner from "./sync/FindBanner";
 import { useBackHandler } from "@/hooks/useBackHandler";
-
-// Detect HTTP/S URLs in the search query — when matched, we cross-reference
-// against the resumable list (tmp_* folders) so the user can pick up a
-// partial download from where they left off without running a full search.
-// Matches anything starting with http(s)://, no further validation; the CLI
-// will give a clear error if the URL doesn't resolve to a known handler.
-const URL_RE = /^https?:\/\//i;
 
 // Normalize URLs for matching: strip trailing slash, lowercase scheme+host,
 // drop query string + fragment. Helps when the user pastes a URL with
@@ -270,7 +266,10 @@ export default function SearchTab({
   // A Device Sync find links a comic folder, so it never searches novels.
   const kind = findFor ? "comics" : opts.searchKind;
   const isRunning = searchState?.status === "running";
-  const hasResults = searchState?.status === "done" && searchState.results;
+  // Results can be there before the search has finished, and stay when it is cancelled or breaks
+  // (`pending` in them: the kinds that are missing).
+  const finished = searchState?.status === "done";
+  const hasResults = !!searchState?.results;
 
   // What is on screen, which is not always the newest: lib/searchUpdates.js. A new
   // search has no results at first, which clears it.
@@ -374,10 +373,10 @@ export default function SearchTab({
   // lowercase host) so tiny formatting drift doesn't miss the cache.
   const sites = useSiteCapabilities();
   const matchedResumable = useMemo(() => {
-    const q = (query || "").trim();
-    if (!q || !URL_RE.test(q) || !Array.isArray(resumable) || resumable.length === 0) {
+    if (!isLink(query, sites) || !Array.isArray(resumable) || resumable.length === 0) {
       return null;
     }
+    const q = withScheme(query);
     const whole = ["only", "path"].includes(novelLink(q, sites));  // never for a comic
     const target = normalizeUrl(q, whole);
     return (
@@ -414,8 +413,8 @@ export default function SearchTab({
   );
 
   // The callout speaks of the search whose results are on screen, not of what the switch says now.
-  // A pasted novel link asked no other site, whatever the switch said.
-  const linkOnly = !!latest?.novels && URL_RE.test(latest.query);
+  // A pasted link that could not be read asked no other site.
+  const linkOnly = !!latest?.link?.error;
   const searchedKinds = useMemo(
     () => (linkOnly ? [] : kindsOf(searchState?.opts?.searchKind)),
     [linkOnly, searchState?.opts?.searchKind],
@@ -447,6 +446,99 @@ export default function SearchTab({
       return next;
     });
   };
+
+  // The log of the search. Below the first results once there are some: the rest comes in there, and
+  // nothing above moves when the log goes.
+  const logFeed = (isRunning || (searchLogs.length > 0 && !finished)) && (
+    <div className="rounded-lg border bg-card/50 overflow-hidden animate-slide-up">
+      <div className="flex items-center justify-between px-3 py-1.5 border-b bg-muted/30">
+        <div className="flex items-center gap-2">
+          {isRunning && <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />}
+          <span className="text-xs font-medium">
+            {isRunning ? "Searching…" : "Search log"}
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-[10px] text-muted-foreground tabular-nums">
+            {searchLogs.length} lines
+          </span>
+          {/* Clear log feed. Disabled while a search is running so
+              the user doesn't accidentally wipe progress mid-flight
+              — the runSearch effect clears these on its own when a
+              new query starts, so this button is for explicitly
+              discarding the prior search's tail. */}
+          {!isRunning && searchLogs.length > 0 && clearSearchLogs && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={clearSearchLogs}
+              className="h-5 px-1.5 text-[10px] gap-1"
+              title="Clear search log"
+            >
+              <Trash2 className="w-3 h-3" />
+              Clear
+            </Button>
+          )}
+        </div>
+      </div>
+      <div
+        ref={logFeedRef}
+        className="font-mono text-[10px] leading-relaxed px-3 py-1.5 max-h-32 overflow-y-auto bg-background"
+      >
+        {searchLogs
+          .filter((entry) =>
+            // Verbose toggle (settings.verboseAlways) hides dimmed verbose
+            // lines from the panel — same rule as LogPanel.jsx so the user
+            // gets a consistent experience across both log surfaces.
+            settings?.verboseAlways !== false || entry.level !== "verbose"
+          )
+          .map((entry, i) => (
+            <div
+              key={i}
+              className={cn(
+                "whitespace-pre-wrap break-all",
+                entry.level === "error" && "text-red-500",
+                entry.level === "warning" && "text-yellow-500",
+                entry.level === "success" && "text-green-500",
+                entry.level === "info" && "text-muted-foreground",
+              )}
+            >
+              {entry.line}
+            </div>
+          ))}
+      </div>
+    </div>
+  );
+
+  // What there is to say about the sites. In a search for both kinds it stands between the novels and
+  // the comics: the novels are on screen first, and nothing may push them down when the comics join.
+  const noticesInside = searchState?.opts?.searchKind === "both" && shown?.novels?.length > 0;
+  const comicNotices = (
+    <>
+      {/* ── Slow/down-site advisory — slides in above the results. Gated on
+          finished results so it never competes with the running search, and
+          on a non-empty recommendation set (strikes ≥ threshold / down, minus
+          disabled + dismissed). `key` remounts it — resetting the per-site
+          checkboxes to all-checked — whenever the recommended set changes. */}
+      {finished && hasResults && recommendedSites.length > 0 && (
+        <SlowSitesCallout
+          key={recommendedSites.map((s) => s.key).join(",")}
+          sites={recommendedSites}
+          roster={{
+            kinds: searchedKinds,
+            counts: { comic: latest.eligible_count, novel: latest.novel_eligible_count },
+            capabilities: sites,
+          }}
+          onDisable={handleDisableAndReSearch}
+          onDismiss={handleDismissCallout}
+          onManageSources={onManageSources}
+        />
+      )}
+
+      {/* ── Sites left out for a reason that is not the site's health ── */}
+      {hasResults && <SkippedSitesNotice health={settled(latest.site_health, waiting)} />}
+    </>
+  );
 
   return (
     <div className="flex flex-col h-full">
@@ -491,7 +583,7 @@ export default function SearchTab({
                 onKeyDown={(e) => {
                   if (e.key === "Escape") handleClear();
                 }}
-                placeholder='e.g. "Frieren", "Witch Hat Atelier", "One Piece"'
+                placeholder='e.g. "Frieren", "One Piece", or the link of a series'
                 disabled={isRunning}
                 className="pl-9 pr-9 h-10 text-sm"
               />
@@ -785,67 +877,7 @@ export default function SearchTab({
           </div>
         </Collapsible>
 
-        {/* ── Live progress feed during search ── */}
-        {(isRunning || (searchLogs.length > 0 && !hasResults)) && (
-          <div className="rounded-lg border bg-card/50 overflow-hidden animate-slide-up">
-            <div className="flex items-center justify-between px-3 py-1.5 border-b bg-muted/30">
-              <div className="flex items-center gap-2">
-                {isRunning && <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />}
-                <span className="text-xs font-medium">
-                  {isRunning ? "Searching…" : "Search log"}
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-[10px] text-muted-foreground tabular-nums">
-                  {searchLogs.length} lines
-                </span>
-                {/* Clear log feed. Disabled while a search is running so
-                    the user doesn't accidentally wipe progress mid-flight
-                    — the runSearch effect clears these on its own when a
-                    new query starts, so this button is for explicitly
-                    discarding the prior search's tail. */}
-                {!isRunning && searchLogs.length > 0 && clearSearchLogs && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={clearSearchLogs}
-                    className="h-5 px-1.5 text-[10px] gap-1"
-                    title="Clear search log"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                    Clear
-                  </Button>
-                )}
-              </div>
-            </div>
-            <div
-              ref={logFeedRef}
-              className="font-mono text-[10px] leading-relaxed px-3 py-1.5 max-h-32 overflow-y-auto bg-background"
-            >
-              {searchLogs
-                .filter((entry) =>
-                  // Verbose toggle (settings.verboseAlways) hides dimmed verbose
-                  // lines from the panel — same rule as LogPanel.jsx so the user
-                  // gets a consistent experience across both log surfaces.
-                  settings?.verboseAlways !== false || entry.level !== "verbose"
-                )
-                .map((entry, i) => (
-                  <div
-                    key={i}
-                    className={cn(
-                      "whitespace-pre-wrap break-all",
-                      entry.level === "error" && "text-red-500",
-                      entry.level === "warning" && "text-yellow-500",
-                      entry.level === "success" && "text-green-500",
-                      entry.level === "info" && "text-muted-foreground",
-                    )}
-                  >
-                    {entry.line}
-                  </div>
-                ))}
-            </div>
-          </div>
-        )}
+        {!hasResults && logFeed}
 
         {/* ── Error state ── */}
         {searchState?.status === "error" && (
@@ -855,28 +887,19 @@ export default function SearchTab({
           </div>
         )}
 
-        {/* ── Slow/down-site advisory — slides in above the results. Gated on
-            having results so it never competes with the live search feed, and
-            on a non-empty recommendation set (strikes ≥ threshold / down, minus
-            disabled + dismissed). `key` remounts it — resetting the per-site
-            checkboxes to all-checked — whenever the recommended set changes. */}
-        {hasResults && recommendedSites.length > 0 && (
-          <SlowSitesCallout
-            key={recommendedSites.map((s) => s.key).join(",")}
-            sites={recommendedSites}
-            roster={{
-              kinds: searchedKinds,
-              counts: { comic: latest.eligible_count, novel: latest.novel_eligible_count },
-              capabilities: sites,
-            }}
-            onDisable={handleDisableAndReSearch}
-            onDismiss={handleDismissCallout}
-            onManageSources={onManageSources}
+        {latest?.link && !latest.link.error && <LinkLine link={latest.link} running={isRunning} />}
+        {latest?.link?.error && (
+          <LinkProblem
+            link={latest.link}
+            waiting={searchState.waiting}
+            checks={checks}
+            startedAt={searchState.startedAt}
+            running={isRunning}
+            onSearchAgain={() => runSearch(searchState.query, againOptions(searchState.opts))}
           />
         )}
 
-        {/* ── Sites left out for a reason that is not the site's health ── */}
-        {hasResults && <SkippedSitesNotice health={settled(latest.site_health, waiting)} />}
+        {!noticesInside && comicNotices}
         {hasResults && (
           <LeftOutChecks
             {...leftOutChecks({
@@ -886,18 +909,23 @@ export default function SearchTab({
               checks,
               startedAt: searchState.startedAt,
             })}
+            running={isRunning}
             onSearchAgain={() => runSearch(searchState.query, againOptions(searchState.opts))}
           />
         )}
-        {hasResults && waiting.length > 0 && <CheckProgress waiting={waiting} onStop={cancelSearch} />}
+        {/* While the search runs, its Cancel button is the one that stops this. */}
+        {hasResults && !latest.link?.error && waiting.length > 0 && <CheckProgress waiting={waiting} onStop={isRunning ? undefined : cancelSearch} />}
         {arrived && <ArrivedLine sites={arrived} onShow={() => setHeld(latest)} />}
 
         {/* ── Results ── */}
-        {hasResults && (
+        {hasResults && !shown.link?.error && (
           <SearchResults
             results={shown}
+            status={searchState.status}
+            notices={noticesInside ? comicNotices : null}
             novelErrors={settled(latest.novel_errors, waiting)}
             waiting={waiting}
+            paused={(searchState.waiting || []).filter((w) => w.state === "paused").map((w) => w.site)}
             opts={searchState.opts}
             searchedAt={searchState.startedAt}
             officialBySite={officialBySite}
@@ -908,6 +936,7 @@ export default function SearchTab({
             onTakenOut={(entries) => onSaveSettings?.({ notThisSeries: entries })}
           />
         )}
+        {hasResults && logFeed}
       </div>
       {novelHit && (
         <NovelDialog
@@ -936,6 +965,96 @@ export default function SearchTab({
         />
       )}
     </div>
+  );
+}
+
+// The series a pasted link leads to: what the other sites are asked for.
+function LinkLine({ link, running }) {
+  return (
+    <p className="break-words text-xs text-muted-foreground" aria-live="polite">
+      Your link leads to <span className="font-medium text-foreground">{link.title}</span> on {link.label}.
+      {running && " Looking for it on the other sites."}
+    </p>
+  );
+}
+
+// A pasted link that could not be read. Behind a browser check the search waits for a while, and
+// goes on once the check is passed (aio_search_cli.py _past_its_check).
+function LinkProblem({ link, waiting, checks, startedAt, running, onSearchAgain }) {
+  const name = link.label || link.site;
+  if (link.error.kind !== "check") return <SkippedLine title={link.error.message}>{linkProblem(link.error)}</SkippedLine>;
+  if (atWork(waiting).length > 0) {
+    return <SkippedLine title={link.error.message}>{name} shows a browser check. Getting past it, then your link is read.</SkippedLine>;
+  }
+  const { todo, again, refused } = leftOutChecks({ novelErrors: [link.error], waiting, checks, startedAt });
+  return (
+    <SkippedLine title={link.error.message}>
+      {todo.length > 0 && (
+        <>
+          {name} shows a browser check, so your link can't be read yet.{" "}
+          {todo[0].listening ? "Pass it yourself and the search goes on." : "Pass it yourself, then search again."}
+          <PassCheck className="mt-2" pages={[todo[0].page]} />
+        </>
+      )}
+      {again.length > 0 && !running && (
+        <>
+          You passed the check of {name}. This search had already ended.
+          <span className="mt-2 block">
+            <Button type="button" variant="outline" size="sm" className="h-7 gap-1.5 text-xs" onClick={onSearchAgain}>
+              <Search className="h-3.5 w-3.5" /> Search again
+            </Button>
+          </span>
+        </>
+      )}
+      {todo.length === 0 && (again.length === 0 || running) && (refused.length > 0
+        ? `The browser check of ${name} was passed, but the site still refused this app. Search by the title instead.`
+        : again.length > 0
+          ? "Reading your link."
+          : `${name} shows a browser check that this app cannot get past. Search by the title instead.`)}
+    </SkippedLine>
+  );
+}
+
+// Novel sites that the search did not ask because they had not answered the last ones (novels/pauses.py).
+// The button ends that: a search that still listens (`listening`, sites) adds what they have, else the
+// next one asks them. The shape of LeftOutChecks (user decision 2026-12-28).
+function PausedSites({ errors, listening }) {
+  const [asked, setAsked] = useState(() => new Set());
+  const [error, setError] = useState(null);
+  const ask = async (e) => {
+    setError(null);
+    try {
+      await window.electronAPI.askNovelSite(e.site);
+      setAsked((prev) => new Set(prev).add(e.site));
+    } catch (err) {
+      setError(err?.message || String(err));
+    }
+  };
+  const left = errors.filter((e) => !asked.has(e.site));
+  const later = errors.filter((e) => asked.has(e.site));
+  return (
+    <>
+      {left.length > 0 && (
+        <SkippedLine title={left.map((e) => e.label).join(", ")}>
+          Not asked for novels: {shortList(left.map((e) => e.label))}. {left.length === 1 ? "It" : "They"} did not answer the last searches, so{" "}
+          {left.length === 1 ? "it is" : "they are"} left out for up to an hour.
+          <span className="mt-2 flex flex-wrap gap-2">
+            {left.map((e) => (
+              <Button key={e.site} type="button" variant="outline" size="sm" className="h-7 gap-1.5 text-xs" onClick={() => ask(e)}
+                title={listening.includes(e.site) ? "Asks the site now and adds what it has" : "Asks the site in the next search"}>
+                <RotateCw className="h-3.5 w-3.5" /> {listening.includes(e.site) ? `Ask ${e.label} now` : `Ask ${e.label} next time`}
+              </Button>
+            ))}
+          </span>
+          {error && <span className="mt-1 block text-[11px] text-muted-foreground" aria-live="polite">{error}</span>}
+        </SkippedLine>
+      )}
+      {later.length > 0 && (
+        <SkippedLine>
+          {shortList(later.map((e) => e.label))}: {later.every((e) => listening.includes(e.site)) ? "about to be asked." : "asked in your next search."}
+        </SkippedLine>
+      )}
+    </>
   );
 }
 
@@ -982,7 +1101,7 @@ function SkippedSitesNotice({ health }) {
 // Sites behind a browser check, comics and novels together (lib/checks.js leftOutChecks).
 // While the search listens (10 minutes after its last pass), a passed site joins the results
 // by itself; after that the pass is kept and the user searches again (user decision 2026-12-23).
-function LeftOutChecks({ stuck, refused, todo, again, onSearchAgain }) {
+function LeftOutChecks({ stuck, refused, todo, again, running, onSearchAgain }) {
   const names = todo.map((t) => t.name);
   const joins = todo.every((t) => t.listening);
   return (
@@ -994,7 +1113,7 @@ function LeftOutChecks({ stuck, refused, todo, again, onSearchAgain }) {
           <PassCheck className="mt-2" pages={todo.map((t) => t.page)} />
         </SkippedLine>
       )}
-      {again.length > 0 && (
+      {again.length > 0 && !running && (
         <SkippedLine title={again.join(", ")}>
           You passed the check of {shortList(again)}. This search had already ended.
           <span className="mt-2 block">
@@ -1019,9 +1138,9 @@ function LeftOutChecks({ stuck, refused, todo, again, onSearchAgain }) {
   );
 }
 
-// The sites the finished search is still getting past a check, each with where it
+// The sites the finished search is still getting past a check, or asking after all (PausedSites), each with where it
 // is (sites/check_feed.py; user decision 2026-12-23). They join the results through
-// ArrivedLine. Stop ends that and keeps the results.
+// ArrivedLine. Stop (not without onStop) ends that and keeps the results.
 function CheckProgress({ waiting, onStop }) {
   const rows = waiting.slice(0, 6);
   return (
@@ -1029,7 +1148,7 @@ function CheckProgress({ waiting, onStop }) {
       <Loader2 className="w-3.5 h-3.5 mt-0.5 shrink-0 animate-spin text-primary" />
       <div className="min-w-0 flex-1 space-y-1.5">
         <p aria-live="polite">
-          Still working on {waiting.length} site{waiting.length === 1 ? "" : "s"} that showed a browser check
+          Still working on {waiting.length} site{waiting.length === 1 ? "" : "s"}
         </p>
         <ul className="flex flex-wrap gap-x-4 gap-y-1">
           {rows.map((w) => (
@@ -1045,9 +1164,11 @@ function CheckProgress({ waiting, onStop }) {
           )}
         </ul>
       </div>
-      <Button type="button" variant="ghost" size="sm" className="-my-1 h-7 px-2 text-xs" onClick={onStop}>
-        Stop
-      </Button>
+      {onStop && (
+        <Button type="button" variant="ghost" size="sm" className="-my-1 h-7 px-2 text-xs" onClick={onStop}>
+          Stop
+        </Button>
+      )}
     </div>
   );
 }
@@ -1106,6 +1227,8 @@ function SkippedLine({ children, title }) {
 // ────────────────────────────────────────────────────────────
 function SlowSitesCallout({ sites, roster, onDisable, onDismiss, onManageSources }) {
   const [checked, setChecked] = useState(() => new Set(sites.map((s) => s.key)));
+  // Disabling is by site: one that is slow with its novels takes its comics along (user decision 2026-12-28).
+  const both = (h) => h.kind === "novel" && !!(roster.capabilities || []).find((c) => c.name === h.site)?.search;
   // Fill the latency bars from 0 → target on mount for a "gauge settling" read.
   const [mounted, setMounted] = useState(false);
   useEffect(() => {
@@ -1200,6 +1323,9 @@ function SlowSitesCallout({ sites, roster, onDisable, onDismiss, onManageSources
                       {view.detail}
                     </span>
                   </div>
+                  {both(h) && (
+                    <p className="text-[10px] leading-snug text-muted-foreground">Disabling it leaves out its comics too.</p>
+                  )}
                   {/* Diagnostic latency bar. */}
                   <div className="mt-1 h-1 rounded-full bg-muted/60 overflow-hidden">
                     <div
@@ -1601,36 +1727,62 @@ function SearchDownloadOptionsDialog({ pending, settings, onClose, onConfirm }) 
 // ────────────────────────────────────────────────────────────
 
 // What to say of the sites that gave no answer about novels, by novels/search.py error().
-// Kind "check" is LeftOutChecks'. "crashed" is no site but the search itself (aio_search_cli.py
+// Kind "check" is LeftOutChecks', "paused" PausedSites'. "crashed" is no site but the search itself (aio_search_cli.py
 // _NovelSearch._broke), and may stand beside novels that were found before.
 const NOVEL_ERRORS = {
   crashed: () => "The novel search ran into an error, so novels may be missing here. Search again to retry.",
   slow: (names) => `No answer about novels from ${names}. Search again to include what is missing.`,
+  // Two more of "slow": `paused` on the entry (the next search will not ask it), and `pasted`.
+  pausing: (names) => `No answer about novels from ${names}, as in the search before. Left out of searches for the next hour.`,
+  pasted: (names) => `${names} showed the entry of your link, but did not answer the search by title.`,
   rate_limited: RATE_LIMITED_LINE,
   blocked: REFUSED_LINE,
   changed: (names) => `Left out ${names}: the answer was not understood. The site may have changed.`,
   unsupported: (names) => `Novels from ${names} can't be downloaded yet.`,
 };
 
-function SearchResults({ results, novelErrors, waiting, opts, searchedAt, officialBySite, onQueue, onNovel, takenOut, onTakenOut, novelReference, compareOptions }) {
+const novelErrorKind = (e) => (e.pasted && e.kind !== "check" ? "pasted" : e.kind === "slow" && e.paused ? "pausing" : e.kind);
+
+// Instead of the comics while they are to come, or when the search ended without them.
+const PENDING_WORDS = {
+  running: "Still searching for comics. They are added below.",
+  cancelled: "The search was cancelled before the comics were in. Search again to get them.",
+};
+function ComicsPending({ status }) {
+  return (
+    <p className="flex items-center gap-2 text-xs text-muted-foreground" aria-live="polite">
+      {status === "running" && <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin text-primary" />}
+      {PENDING_WORDS[status] || "The search ended before the comics were in. Search again to get them."}
+    </p>
+  );
+}
+
+function SearchResults({ results, status, notices, novelErrors, waiting, paused, opts, searchedAt, officialBySite, onQueue, onNovel, takenOut, onTakenOut, novelReference, compareOptions }) {
   const taken = useTakenOut(takenOut, onTakenOut, results?.query);
   const candidates = comicRows(results?.candidates, (s) => taken.isOut("comic", s));
   const novels = results?.novels || [];
   const comicsSearched = (opts?.searchKind || "comics") !== "novels";
   // A site that did not answer is said, or "no novel" would read as a fact.
   const silent = novelErrors.length > 0 && Object.entries(NOVEL_ERRORS).map(([kind, text]) => {
-    const those = novelErrors.filter((e) => e.kind === kind);
+    const those = novelErrors.filter((e) => novelErrorKind(e) === kind);
     return those.length > 0 && (
       <SkippedLine key={kind} title={those.map((e) => `${e.label}: ${e.message}`).join("\n")}>
         {text(shortList(those.map((e) => e.label)))}
       </SkippedLine>
     );
-  });
+  }).concat(<PausedSites key="paused" errors={novelErrors.filter((e) => e.kind === "paused")} listening={paused} />);
   const crashed = novelErrors.some((e) => e.kind === "crashed");
-  // A pasted novel link is about that one novel; no comic was searched for.
-  const novelOnly = !!results?.novels && URL_RE.test(results.query);
+  const link = results?.link;
+  const pending = !!results?.pending?.includes("comics");
+  // Said beside the comics; when there are none either, the lines below say it.
+  const noNovels = !!results?.novels && novels.length === 0 && !crashed;
 
-  if (candidates.length === 0 && novels.length === 0) {
+  // Only the link has been read (LinkLine says it): no kind is in.
+  if (results?.pending?.length && !results.novels) {
+    return status === "running" ? null : <p className="text-xs text-muted-foreground">The search ended before any site's answer was in. Search again.</p>;
+  }
+
+  if (!pending && candidates.length === 0 && novels.length === 0) {
     // No advice yet: a new search would end the one that may be about to find it.
     if (waiting.length > 0) {
       return (
@@ -1653,8 +1805,6 @@ function SearchResults({ results, novelErrors, waiting, opts, searchedAt, offici
         <p className="text-xs text-muted-foreground mt-1 max-w-md">
           {crashed
             ? "Nothing here says that there is no such novel."
-            : novelOnly
-            ? "Search by the title instead."
             : comicsSearched
             ? `Try a shorter query, switch language, or turn off "Curated sites only" to widen the search to the long-tail aggregators.`
             : "Try a shorter query or another of the novel's titles."}
@@ -1669,21 +1819,26 @@ function SearchResults({ results, novelErrors, waiting, opts, searchedAt, offici
       {silent}
       {novels.length > 0 && (
         <NovelResults
-          novels={novels} names={results.names} query={results.query} linked={novelOnly}
+          novels={novels} names={results.names} query={results.query} linked={!!link}
           taken={taken} onOpen={onNovel}
           language={opts?.searchLanguage} searchedAt={searchedAt} reference={novelReference}
         />
       )}
 
+      {noNovels && <p className="break-words text-sm font-medium">No novels {waiting.length > 0 ? "yet " : ""}for "{results.query}"</p>}
+      {pending && <ComicsPending status={status} />}
+      {notices}
+
       {/* Header — count + chapter map (multi-source only) */}
-      {comicsSearched && !novelOnly && (
+      {!comicsSearched && candidates.length > 0 && <p className="text-sm font-semibold">The comic of your link</p>}
+      {comicsSearched && !pending && (
       <div className="flex items-center justify-between">
         <div>
           <span className="text-sm font-semibold">
             {candidates.length} {novels.length > 0 ? "comic" : "result"}{candidates.length !== 1 && "s"}
           </span>
           <span className="text-xs text-muted-foreground ml-2">
-            for "{results.query}"
+            for "{results.query}"{link && " · from your link"}
           </span>
         </div>
       </div>
@@ -1743,7 +1898,7 @@ function SearchResults({ results, novelErrors, waiting, opts, searchedAt, offici
                     /* A download that looks for other sources itself would find those of
                        the series this one may not be. */
                     multiSourceUsed={!!opts?.multiSource && !candidate.unclear && !candidate.removed}
-                    onTakeOut={candidate.sources.length > 1 ? (s) => taken.takeOut("comic", { ...s, work: candidate.work }) : undefined}
+                    onTakeOut={candidate.sources.length > 1 && !source.pasted ? (s) => taken.takeOut("comic", { ...s, work: candidate.work }) : undefined}
                     onPutBack={candidate.removed && !back ? taken.putBack : undefined}
                     /* covers saved on this machine first: those are sure to load */
                     otherCovers={candidate.sources

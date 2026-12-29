@@ -7,6 +7,7 @@ from __future__ import annotations
 import importlib
 import json
 import shutil
+import threading
 import time
 import types
 
@@ -239,12 +240,27 @@ def test_nothing_begins_that_would_end_after_the_fan_out(run, monkeypatch):
 
 
 def test_what_another_name_finds_too_late_still_joins(run, monkeypatch):
-    monkeypatch.setattr(O, "_FANOUT_DEADLINE_S", 0.3)
+    # The name has to be begun before this, so not less: on a busy machine a thread starts late.
+    monkeypatch.setattr(O, "_FANOUT_DEADLINE_S", 3.0)
+    answered = threading.Event()
     quick = Site("curated1", {"The Lamp Eater": [hit("curated1", "The Lamp Eater")]})
     late = Site("curated2", {"Raempeu": [hit("curated2", "Raempeu")]})
     real = late.search
-    late.search = lambda q, *a, **k: (time.sleep(0.6 if q == "Raempeu" else 0), real(q, *a, **k))[1]
-    monkeypatch.setattr(O, "_run_match_phase", lambda *a, **k: time.sleep(0.6))
+    over = threading.Event()  # the fan-out has ended without it
+
+    def search(q, *a, **k):
+        if q != "Raempeu":
+            return real(q, *a, **k)
+        assert over.wait(30)
+        answered.set()
+        return real(q, *a, **k)
+
+    def match_phase(*a, **k):
+        over.set()
+        assert answered.wait(30)
+        time.sleep(0.6)  # until its thread has put the answer down
+    late.search = search
+    monkeypatch.setattr(O, "_run_match_phase", match_phase)
     (c,) = run("The Lamp Eater", quick, late, names=Names(LAMP), img_quality_cache=types.SimpleNamespace(get_record=lambda *a: None))
     assert sorted(s.site for s in c.sources) == ["curated1", "curated2"]
 
@@ -462,7 +478,7 @@ def test_the_app_is_told_when_a_database_could_not_be_asked(status, said):
 def test_a_sweep_has_its_answer_before_the_sites_are_asked(monkeypatch, sweep, waited):
     asked = []
     ask = types.SimpleNamespace(result=lambda: asked.append(1) or found())
-    monkeypatch.setattr(cli, "_names_of", lambda args: types.SimpleNamespace(ask=lambda q, kind: ask))
+    monkeypatch.setattr(cli, "_names_of", lambda args, link=False: types.SimpleNamespace(ask=lambda q, kind: ask))
     monkeypatch.setattr(cli, "search_all", lambda *a, **k: seen.append(bool(asked)) or [])
     monkeypatch.setattr(cli, "ImageQualityCache", lambda **k: None)
     monkeypatch.setattr(cli, "ProbeFailureCache", lambda **k: None)

@@ -55,7 +55,7 @@
       "name": "a streamed search gives its results as records, not in the reply",
       "params": {"kind": "search", "argv": ["--search", "Solo Leveling", "--search-stream"], "stream": true},
       "reply": {"exitCode": 0, "cancelled": false, "timedOut": false, "spawnError": null},
-      "stdoutIncludes": ["\u001enot a record"],
+      "stdoutIncludes": ["\u001enot a record", "half a line"],
       "stdoutExcludes": ["canonical_title", "waiting"],
       "recordsWaiting": [["checked"], []]
     },

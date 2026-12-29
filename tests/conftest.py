@@ -74,19 +74,36 @@ def _no_site_check_leak():
     cf_state.reset()
 
 
-@pytest.fixture(autouse=True)
-def _no_title_database(tmp_path_factory):
-    """The same for a test that builds its own source, and its answers and request times stay out of
-    the user's cache. A MonkeyPatch of its own for the reason _no_real_blog_cache gives."""
+@pytest.fixture(scope="session", autouse=True)
+def _no_real_novel_caches(tmp_path_factory):
+    """What novel searches and title look-ups keep on disk is the user's: which sites are left out
+    (novels/pauses.py), the lists of the known blogs (novels/sources/blogspot_live.py PATH), and
+    works/store.py's answers and request times. A test's made-up answers must not get in there.
+
+    Once for the whole run and never undone. Per test, a thread that a test leaves behind would see the
+    real paths for the moment between two tests, and wrote there. A test's own monkeypatch goes back
+    to these."""
+    from novels import pauses
+    from novels.sources import blogspot_live
     from works import http, store
 
     def closed(method, url, **kw):
         raise AssertionError(f"a test asked {url}")
-    root = str(tmp_path_factory.getbasetemp() / "names_cache")
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(http, "send", closed)
-        patch.setattr(store, "cache_root", lambda: root)
-        yield
+    base = tmp_path_factory.getbasetemp()
+    http.send = closed
+    store.cache_root = lambda: str(base / "names_cache")
+    blogspot_live.PATH = str(base / "novel_blogs" / "none.json")
+    pauses._path = lambda: str(base / "novel_pauses.json")
+
+
+@pytest.fixture(autouse=True)
+def _no_novel_pauses(_no_real_novel_caches):
+    """Every test starts with no novel site left out."""
+    from novels import pauses
+    try:
+        os.remove(pauses._path())
+    except OSError:
+        pass
 
 
 @pytest.fixture(autouse=True)
@@ -106,16 +123,3 @@ def _no_check_pass_leak():
     _clear()
     yield
     _clear()
-
-
-@pytest.fixture(autouse=True)
-def _no_real_blog_cache(tmp_path_factory):
-    """A test that searches for novels through main() would put its made-up answers into the
-    user's own list of blogs (novels/sources/blogspot_live.py PATH), for a day.
-
-    A MonkeyPatch of its own: the shared one, made here for every test, would be undone only after the
-    tests' own fixtures, and those that look whether a test has cleaned up would see its patches."""
-    from novels.sources import blogspot_live
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(blogspot_live, "PATH", str(tmp_path_factory.getbasetemp() / "novel_blogs" / "none.json"))
-        yield

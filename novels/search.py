@@ -1,5 +1,5 @@
-"""Finding novels on every site that has them, for --search --search-kind novels|both,
-and what a pasted link to a novel leads to.
+"""Finding novels on every site that has them, for --search --search-kind novels|both. The novel
+behind a pasted link (link_hit, read by sites/series_link.py) is an input of that: Search(pasted=).
 
 Apart from the comic search (sites/search_orchestrator.py) on purpose. That one merges
 hits by title and rates sources by their pictures: a novel and its comic share the
@@ -15,6 +15,9 @@ light novel and web novel together and labelled (`lane`), and results that came 
 another name are compared with it by their text. When the look-up finds nothing, is late or is
 switched off, nothing here differs from a search without one.
 
+A site whose answer is not what its reader expects is left out alone, under its own name: Hit refuses
+to be made of it (__post_init__), so nothing below ever meets one.
+
 A search goes on after its first result: sites get past their browser check later. So Search
 holds everything the sites have said, and each round() shows what one search would have shown
 had all of that been there at once: nothing is patched into rows, and nothing asked twice.
@@ -27,8 +30,8 @@ site, rows, the order inside a row); _probe (read a few chapters of the best row
 whether their words are all there, and whether they are the same story), in a budget of its own;
 _suggest (the one to take of each row, by both).
 
-Read by aio_search_cli.py (_NovelSearch, _novel_link). Result rows: components/novels/NovelResults.jsx
-and lib/novel.js (novelRows, probeNote, textNote, hitNotes: story, fit, suggested, why, lacks, probe, _EXTRA) via
+Read by aio_search_cli.py (_NovelSearch) and sites/series_link.py. Result rows: components/novels/NovelResults.jsx
+and lib/novel.js (novelRows, probeNote, textNote, hitNotes: story, fit, suggested, why, lacks, probe, pasted, _EXTRA) via
 aio_core/search.py, as `novels` (flat, in display order) and `novel_errors` beside the
 comics' `candidates`.
 """
@@ -75,7 +78,9 @@ _now = time.monotonic  # the tests' clock
 
 @dataclass
 class Hit:
-    """The last block is this module's to fill, never a source's."""
+    """The last block is this module's to fill, never a source's. Raises TypeError for a novel without a
+    readable title, address or count: raised inside the site's own request, it is that site's error
+    ("changed") instead of an end to every site's rows."""
     site: str
     url: str
     title: str
@@ -93,7 +98,7 @@ class Hit:
     rows: str = ""                 # WITHIN: `count` is chapters, of a light novel too (novels/sources Series.rows)
 
     label: str = ""                # the site's name for people
-    # Set by search(), not for a pasted link.
+    # Set by search().
     story: Optional[int] = None    # hits of one number are one row; they follow each other, best first
     # How well the title fits the query: 5 equal, 4 begins with it, 3 contains it or has it as
     # another name, 2 all its words or a typo, 1 only the site's word for it, 0 a loose match.
@@ -111,8 +116,20 @@ class Hit:
     unclear: bool = False          # two series have this name, and nothing says which it is
     textcheck: Optional[dict] = None  # {"verdict": sametext's, or "unchecked", "with": the site it was compared with}
     removed: bool = False          # the user took it out of its row ("Not this series"), with or without a look-up
+    pasted: bool = False           # the novel of the link that the user pasted into the search
 
     def __post_init__(self) -> None:
+        for name, kind in (("url", str), ("title", str), ("count", (int, float, type(None))), ("locked", (int, float, type(None)))):
+            if not isinstance(getattr(self, name), kind):
+                raise TypeError(f"a novel's {name} is {getattr(self, name)!r:.80}")
+        self.count = None if self.count is None else int(self.count)
+        self.locked = int(self.locked or 0)
+        # What only describes it is no reason to do without it.
+        self.alt_titles, self.authors = ([x for x in v if isinstance(x, str)] if isinstance(v, (list, tuple)) else []
+                                         for v in (self.alt_titles, self.authors))
+        self.year = self.year if isinstance(self.year, int) else None
+        self.cover = self.cover if isinstance(self.cover, str) else None
+        self.description = self.description if isinstance(self.description, str) else ""
         self.status = status_word(self.status)
 
 
@@ -121,8 +138,7 @@ def error(site: str, e: Exception) -> dict:
     in what a person can do (SearchTab.jsx NOVEL_ERRORS): "slow" try again, "rate_limited"
     try again later, "check" pass the Cloudflare check, "blocked" nothing, "changed" wait
     for a new version.
-    aio_search_cli.py _novel_link adds "unsupported": a site this version knows but cannot
-    read yet."""
+    A pasted link has more of them (sites/series_link.py), aio_search_cli.py _NovelSearch adds "crashed"."""
     status = getattr(e, "status", None)
     if status is None:
         status = getattr(getattr(e, "response", None), "status_code", None)
@@ -131,7 +147,7 @@ def error(site: str, e: Exception) -> dict:
     return {"site": site, "label": label(site), "kind": kind, "message": f"{type(e).__name__}: {e}"}
 
 
-_EXTRA = ("fan", "lane", "work", "unclear", "textcheck", "removed")
+_EXTRA = ("fan", "lane", "work", "unclear", "textcheck", "removed", "pasted")
 
 
 def _sent(h: Hit) -> dict:
@@ -144,15 +160,72 @@ class _Turn:
     over: it begins nothing more, and what it still brings is in the next round's view."""
 
     def __init__(self, asking: List["_Asked"], seconds: float) -> None:
+        """seconds: until each of `asking` has had its time for the query."""
         self.asking = asking       # the sites that are asked for the query in this round
-        self.first_end = time.monotonic() + seconds     # for the query
-        self.end = self.first_end + NAMES_SECONDS       # for the other names; earlier once those have answered
-
-    def for_query(self) -> float:
-        return self.first_end - time.monotonic()
+        self.end = time.monotonic() + seconds + NAMES_SECONDS  # of the other names; round() sets it once they have answered
 
     def for_names(self) -> float:
         return self.end - time.monotonic()
+
+
+class _Slot:
+    """A place among the sites that are asked at the same time. free() may come twice: from the site's
+    thread, and from the round when that one's time is over."""
+
+    def __init__(self, places: Any) -> None:
+        self._places, self._lock = places, threading.Lock()
+
+    def free(self) -> None:
+        with self._lock:
+            places, self._places = self._places, None
+        if places:
+            places.release()
+
+
+class _Slots:
+    """How many sites are asked at once in a search. Every request of its steps is in one of the slots,
+    but not the waiting between two steps. None: as many as there are."""
+
+    def __init__(self, most: Optional[int]) -> None:
+        self.most = most
+        self._places = threading.Semaphore(most) if most else None
+        self._cond = threading.Condition()
+        self._held: Dict[int, _Slot] = {}  # id(_Asked) -> its slot for the query
+
+    def take(self, left: Optional[Callable[[], float]] = None) -> _Slot:
+        """Waits for one, `left()` seconds at most: then the slot is of no place, and the caller's own look
+        at the time ends it."""
+        got = self._places is not None and self._places.acquire(timeout=None if left is None else max(0.0, left()))
+        return _Slot(self._places if got else None)
+
+    def begun(self, a: "_Asked", slot: _Slot) -> None:
+        with self._cond:
+            self._held[id(a)] = slot
+            self._cond.notify_all()
+
+    def changed(self) -> None:
+        with self._cond:
+            self._cond.notify_all()
+
+    def wait_for(self, asking: List["_Asked"], seconds: float) -> None:
+        """Until each has answered or had its `seconds`. One that goes on after them gives its place to the next."""
+        with self._cond:
+            while True:
+                now, going = time.monotonic(), []
+                for a in asking:
+                    if a.first.is_set():
+                        continue
+                    if a.began is None or now < a.began + seconds:
+                        going.append(a)
+                    elif id(a) in self._held:
+                        self._held.pop(id(a)).free()
+                if not going:
+                    return
+                self._cond.wait(min([a.began + seconds - now for a in going if a.began is not None], default=None))
+
+    def rounds(self, sites: int, most: int = 3) -> int:
+        """How many turns it takes until each of `sites` had one: 1 without a limit, `most` at most."""
+        return max(1, min(most, -(-sites // self.most))) if self.most else 1
 
 
 class _Asked:
@@ -167,10 +240,13 @@ class _Asked:
         self.tried: Set[str] = set()     # the names it answered (name_key)
         self.check: Optional[Check] = None  # stands before it, at the query or at a name
         self.heard = False               # it has answered something since it got its Net
+        self.began: Optional[float] = None  # when it was asked for the query
         self.took = 0.0                  # for the query
         self.first = threading.Event()   # `answer` is there
         self.busy = threading.Lock()     # held during a request: _probe must not meet a late one
         self.thread: Optional[threading.Thread] = None
+        self.paused = False              # not asked until round() names it: it did not answer the last searches
+        self.by_link = False             # never asked for a title: its one entry is the pasted link's
         # What _probe read of its novels: url -> (Series, rows that can be read), None for whole volumes;
         # (url, place in that list) -> Page, None for a chapter that has no text to give.
         self.lists: Dict[str, Optional[tuple]] = {}
@@ -180,7 +256,7 @@ class _Asked:
         """It got past its check: `net` has the pass. It goes on where the check stopped it."""
         self.net, self.check, self.heard = net, None, False
         if not self.hits():
-            self.answer, self.first = None, threading.Event()
+            self.answer, self.began, self.first = None, None, threading.Event()
 
     def hits(self) -> bool:
         return isinstance(self.answer, list)
@@ -214,16 +290,30 @@ class Search:
     Ask). removed(work): the (site, url) that the user took out of this series, "" for the query's.
     on_check: called at once, on that site's thread, for a site that shows a browser check, at the
     query or at another name; pass it on to round() with a new Net once it is past it.
-    on_status: gets a line of progress at each step, on the thread of round()."""
+    on_status: gets a line of progress at each step, on the thread of round().
+    pasted: the novel of a pasted link, `query` being its title without its version, which is `mark`
+    ("ln", ...). It is in every round's view, whatever its site answers to the title; that
+    answer's entry of the same novel is put into it. link_only: the user has switched its site off, so
+    that `sources` has it for this entry alone.
+    paused: sites that are not asked until round() is given a Net for them.
+    max_sites: how many are asked at the same time. A site's time begins with its turn."""
 
     def __init__(self, query: str, sources: List[Tuple[Source, Net]], timeout: float, names: Any = None,
                  removed: Any = None, on_check: Optional[Callable[[Source], None]] = None,
-                 on_status: Optional[Callable[[str], None]] = None) -> None:
-        self.query, self.timeout = query, timeout
+                 on_status: Optional[Callable[[str], None]] = None, pasted: Optional[Hit] = None, mark: str = "",
+                 link_only: bool = False, paused: Collection[str] = (), max_sites: Optional[int] = None) -> None:
+        self.query, self.timeout, self.pasted, self.mark = query, timeout, pasted, mark
         self._status = on_status or (lambda _line: None)
         self._names, self._removed, self._on_check = names, removed, on_check
         self._asked = [_Asked(source, net) for source, net in sources]
-        self._shown: Set[str] = set()                   # the sites whose hits the last good round showed
+        self._slots = _Slots(max_sites)
+        for a in self._asked:
+            a.paused = a.source.site in paused
+        for a in self._asked if link_only and pasted else ():
+            if a.source.site == pasted.site:
+                a.by_link, a.answer = True, []
+                a.first.set()
+        self._shown: Set[str] = set()                   # the sites whose answers the last good round showed
         self._failed = False                            # the last round raised
         self._said: Set[Tuple[str, str]] = set()        # on stderr
         self._verdicts: Dict[tuple, str] = {}           # _probe's comparisons
@@ -235,21 +325,23 @@ class Search:
         and takes in what came too late. Not to be called while another runs. After an exception the last
         round's result still stands, and late() offers what the sites had answered to another one."""
         self._failed = True
-        begin = [a for a in self._asked if passed is None or a.source.site in passed]
+        begin = [a for a in self._asked if not a.by_link and (not a.paused if passed is None else a.source.site in passed)]
         for a in begin if passed else ():
-            a.thread.join(5.0)  # it met the check, so it makes no more requests
+            if a.thread:
+                a.thread.join(5.0)  # it met the check, so it makes no more requests
+            a.paused = False
             a.reopen(passed[a.source.site])
-        turn = _Turn([a for a in begin if a.answer is None], self.timeout)
+        asking = [a for a in begin if a.answer is None]
+        turn = _Turn(asking, self.timeout * self._slots.rounds(len(asking), len(asking)))
         if turn.asking:
             self._status(f"asking {_n(len(turn.asking), 'site')} for '{self.query}'" + (" again, past their check" if passed else ""))
         had = sum(len(a.more) for a in begin)
         for a in begin:
             a.thread = threading.Thread(target=self._ask, args=(a, turn), daemon=True)
             a.thread.start()
-        for a in turn.asking:
-            a.first.wait(max(0.0, turn.for_query()))
+        self._slots.wait_for(turn.asking, self.timeout)
         self._say_answers(turn.asking)
-        turn.end = time.monotonic() + NAMES_SECONDS
+        turn.end = time.monotonic() + NAMES_SECONDS * self._slots.rounds(sum(not a.source.whole_list for a in begin))
         join = self._joined()
         if join and begin:
             self._status("asking the sites that lack the series for its other names")
@@ -266,12 +358,15 @@ class Search:
                 print(f"[!] {e['site']}: novels could not be searched{' under every name' if e.get('answered') else ''}: {e['message']}", file=sys.stderr)
         # Copies: _arrange writes into the hits, and the next round starts from what the sites said.
         try:
-            hits = _arrange(self.query, [(a.source, deepcopy(a.answer)) for a in view], join,
-                            {a.source.site: deepcopy(a.more) for a in view} if join else None, self._taken_out(join))
+            found = {a.source.site: (a.source, deepcopy(a.answer)) for a in view}
+            more = {a.source.site: deepcopy(a.more) for a in view} if join else {}
+            if self.pasted:
+                self._put_link(found, more)
+            hits = _arrange(self.query, list(found.values()), join, more or None, self._taken_out(join), self.mark)
             if any(_worth_reading(h) for h in hits):
                 self._status("reading sample chapters of the best results")
             try:
-                _probe(hits, self._asked, PROBE_SECONDS, join, self._verdicts)
+                _probe(hits, self._asked, PROBE_SECONDS, join, self._verdicts, self._slots)
             except Exception as e:  # the rows are good without it
                 print(f"[!] Sample chapters could not be checked: {type(e).__name__}: {e}", file=sys.stderr)
             _suggest(hits)
@@ -287,6 +382,24 @@ class Search:
         self._failed = False
         return sent
 
+    def _put_link(self, found: Dict[str, Tuple[Source, List[Hit]]], more: Dict[str, List[Hit]]) -> None:
+        """The pasted novel, first of its site's hits and one with those for the same novel: they say
+        what its page did not. Counts and address stay the page's own."""
+        site, link = self.pasted.site, deepcopy(self.pasted)
+        link.pasted = True
+        source = next(a.source for a in self._asked if a.source.site == site)
+        _source, hits = found.get(site, (source, []))
+        twins = [h for h in (*hits, *more.get(site, ())) if source.same(link.url, h.url)]
+        for h in twins:
+            link.alt_titles = list(dict.fromkeys(n for n in (*link.alt_titles, h.title, *h.alt_titles) if n and n != link.title))
+            link.authors, link.cover = link.authors or h.authors, link.cover or h.cover
+            link.year, link.fan = link.year or h.year, link.fan or h.fan
+            link.keeps = h.keeps if link.keeps is None else link.keeps
+            link.description, link.status = link.description or h.description, link.status or h.status
+        found[site] = source, [link, *(h for h in hits if all(h is not t for t in twins))]
+        if site in more:
+            more[site] = [h for h in more[site] if all(h is not t for t in twins)]
+
     def _say_answers(self, asking: List[_Asked]) -> None:
         got = [a for a in asking if a.first.is_set() and a.hits()]
         if asking:
@@ -297,11 +410,16 @@ class Search:
     def errors(self) -> List[dict]:
         """What is missing in the last round's hits, as it stands now: a check that came after the
         deadline is one to pass, not a slow site. `answered`: its hits are shown, a check stopped it
-        at another name. After a round that raised, a site that answered is not in here though its hits
+        at another name. `pasted`: its entry is there from the link, but it did not answer to the title. After a round that raised, a site that answered is not in here though its hits
         are missing: that is not the site's doing, and the caller says it. Nor is one that said, late,
         that it has nothing: no other round would come for that."""
         out = []
         for a in self._asked:
+            if a.by_link:
+                continue
+            if a.paused:
+                out.append({**error(a.source.site, TimeoutError()), "kind": "paused", "message": "not asked: it did not answer the last searches"})
+                continue
             site, shown = a.source.site, a.source.site in self._shown
             if a.check:
                 out.append({**error(site, a.check), **({"answered": True} if shown else {})})
@@ -311,6 +429,20 @@ class Search:
                 out.append(error(site, a.answer))
             else:
                 out.append({**error(site, TimeoutError()), "kind": "slow", "message": f"no answer in {self.timeout:.0f} seconds"})
+        for e in out:
+            if self.pasted and e["site"] == self.pasted.site:
+                e["pasted"] = True
+        return out
+
+    def answers(self) -> Dict[str, Tuple[str, Optional[float]]]:
+        """{site: ("" when it answered the query, else the kind of errors(); seconds it took, None while it
+        has not ended)}, of the sites that were asked, without the pasted link's."""
+        out = {}
+        for a in self._asked:
+            if a.began is not None and not (self.pasted and a.source.site == self.pasted.site):
+                kind = "" if a.hits() else error(a.source.site, a.answer)["kind"] if isinstance(a.answer, Exception) and not isinstance(
+                    a.answer, TimeoutError) else "slow"
+                out[a.source.site] = kind, a.took if a.first.is_set() else None
         return out
 
     def late(self) -> bool:
@@ -327,18 +459,27 @@ class Search:
 
     def _taken_out(self, join: Optional[Join]) -> set:
         works = ["", *(w.ref for w in join.found.works)] if join else [""]
-        return {x for work in works for x in self._removed(work)} if self._removed else set()
+        out = {x for work in works for x in self._removed(work)} if self._removed else set()
+        if out and self.pasted:  # stored by the address that the site's search gives
+            source = next(a.source for a in self._asked if a.source.site == self.pasted.site)
+            if any(site == source.site and source.same(url, self.pasted.url) for site, url in out):
+                out.add((source.site, self.pasted.url))
+        return out
 
     def _ask(self, a: _Asked, turn: _Turn) -> None:
         """One site's thread: the query, then other names."""
         if a.answer is None:
-            began = time.monotonic()
+            slot = self._slots.take()
+            a.began = began = time.monotonic()
+            self._slots.begun(a, slot)
             try:
-                a.answer = a.call(lambda net: a.source.search(self.query, net), self._on_check, turn.for_query)
+                a.answer = a.call(lambda net: a.source.search(self.query, net), self._on_check, lambda: began + self.timeout - time.monotonic())
             except Exception as e:  # a changed answer raises whatever it likes
                 a.answer = e
             a.took = time.monotonic() - began
+            slot.free()
             a.first.set()
+            self._slots.changed()
             if a.took >= self.timeout:
                 return
         if self._names and a.hits():
@@ -353,22 +494,27 @@ class Search:
         a search that does."""
         def has_it(hits: List[Hit]) -> bool:  # by the rule that builds the rows: a sequel or a fan's work is not it
             return any(p.named for p in join.place([_item(h) for h in hits if (h.site, h.url) not in out]))
-        if has_it(a.answer + a.more):
+        pasted = [self.pasted] if self.pasted else []
+        if has_it(a.answer + a.more + [h for h in pasted if h.site == a.source.site]):
             return
         seen, whole = {h.url for h in a.answer + a.more}, a.source.whole_list
         if not whole:
             wait = time.monotonic() + NAMES_WAIT
             for o in turn.asking:
                 o.first.wait(max(0.0, wait - time.monotonic()))
-        first = [_item(h) for o in self._asked if o.hits() for h in o.answer]
+        first = [_item(h) for h in (*pasted, *(h for o in self._asked if o.hits() for h in o.answer))]
         names = [n for n in join.ask_for(first) if name_key(n) not in a.tried]
         for name in names if whole else names[:NAMES - len(a.tried)]:
-            if turn.for_names() < (0.0 if whole else a.took):
-                return
+            slot = None if whole else self._slots.take(turn.for_names)
             try:
+                if turn.for_names() < (0.0 if whole else a.took):
+                    return
                 got = a.call(lambda net: a.source.again(name, net), self._on_check, turn.for_names)
             except Exception:  # its first answer stands. After a check it goes on with this name (reopen)
                 return
+            finally:
+                if slot:
+                    slot.free()
             a.tried.add(name_key(name))
             found = [h for h in got if h.url not in seen]
             seen |= {h.url for h in found}
@@ -407,10 +553,12 @@ def _row_key(h: Hit) -> Tuple[str, str]:
     return joined(words) or h.url, mark
 
 
-def _fit(query: str, h: Hit) -> int:
-    """Hit.fit by the titles alone. Spaces count as little as in _row_key: a row's hits fit alike."""
+def _fit(query: str, h: Hit, mark: str = "") -> int:
+    """Hit.fit by the titles alone. Spaces count as little as in _row_key: a row's hits fit alike.
+    mark: the version that a pasted link's title names (`query` is without it)."""
     volume = volume_of(query)  # "Overlord, Vol. 4": what the sites have is Overlord
-    (q, wanted), (title, mark) = split_title(volume.story if volume else query), _version(h)
+    (q, wanted), (title, own) = split_title(volume.story if volume else query), _version(h)
+    wanted = mark or wanted
 
     def of(words: str) -> int:
         bare, want = (re.sub(r"^(?:the|an?) (?=.)", "", x) for x in (words, q))
@@ -426,7 +574,7 @@ def _fit(query: str, h: Hit) -> int:
             return 2
         return 0
     best = of(title)
-    if best == 5 and (mark != wanted if wanted else mark == "fan"):
+    if best == 5 and (own != wanted if wanted else own == "fan"):
         best = 4
     return max([best, *(min(3, of(split_title(n)[0])) for n in h.alt_titles)])
 
@@ -443,14 +591,17 @@ def _open(h: Hit) -> int:
 
 
 def _arrange(query: str, found: List[Tuple[Source, List[Hit]]], join: Optional[Join] = None,
-             again: Optional[Dict[str, List[Hit]]] = None, removed: Collection[Tuple[str, str]] = ()) -> List[Hit]:
+             again: Optional[Dict[str, List[Hit]]] = None, removed: Collection[Tuple[str, str]] = (), mark: str = "") -> List[Hit]:
     """The hits worth showing, in display order and with everything about their place filled
     in. Rows: by fit, those with nothing but machine translations after others of the same
     fit; then by how many sites have them, then by their place on the site. Whole volumes
     and chapters count the same (user decision 2026-12-19).
     With a look-up (`join`; `again`: site -> what it found by other names) a hit of the series fits
     like an equal title (5) but stands behind those that the query itself found, in its row and
-    among the rows; what stands apart comes after them."""
+    among the rows; what stands apart comes after them.
+    A pasted link's entry always fits and always shows, and its row is the first (unless the user
+    took it out); inside its row it stands where its text puts it (user decision 2026-12-28).
+    mark: as in _fit."""
     shown: List[Tuple[int, Hit]] = []  # (place on its site, hit)
     keeps, more = {source.site: source.keeps for source, _hits in found}, again or {}
     every = [h for source, hits in found for h in (*hits, *more.get(source.site, ()))]
@@ -464,16 +615,16 @@ def _arrange(query: str, found: List[Tuple[Source, List[Hit]]], join: Optional[J
     for source, hits in found:
         placed = [*enumerate(hits), *enumerate(more.get(source.site, ()), _AGAIN)]
         for at, h in placed:
-            typed[id(h)] = _fit(query, h)
-            if join and h.fan:
+            typed[id(h)] = 5 if h.pasted else _fit(query, h, mark)
+            if join and h.fan and not h.pasted:
                 typed[id(h)] = min(4, typed[id(h)])
-            h.fit = 5 if id(h) in places and places[id(h)].named else max(typed[id(h)], 1 if at < TRUSTED else 0)
+            h.fit = 5 if h.pasted or id(h) in places and places[id(h)].named else max(typed[id(h)], 1 if at < TRUSTED else 0)
         best = sorted((x for x in placed if x[1].fit or x[0] < _AGAIN), key=lambda x: (x[0] >= TRUSTED, -x[1].fit, x[1].ai, x[0]))[:PER_SITE]
         loose = [x for x in best if not x[1].fit]
         shown += [x for x in best if x[1].fit or x in loose[:LOOSE] or x[1].removed]
         # What the user took out always shows, or it could never be put back: without its series
         # it can fit nothing.
-        shown += [x for x in placed if x[1].removed and x not in best]
+        shown += [x for x in placed if (x[1].removed or x[1].pasted) and x not in best]
     rows: Dict[tuple, List[Tuple[int, Hit]]] = {}
     row_of = _series_rows([h for _at, h in shown], places, join) if join else {}
     for at, h in shown:
@@ -482,11 +633,11 @@ def _arrange(query: str, found: List[Tuple[Source, List[Hit]]], join: Optional[J
     def order(r: List[Tuple[int, Hit]]) -> tuple:
         hits = [h for _at, h in r]
         of_series = (not any(typed[id(h)] == 5 for h in hits), not any(typed[id(h)] for h in hits)) if join else ()
-        return (-max(h.fit for h in hits), hits[0].removed, hits[0].unclear, *of_series, all(h.ai for h in hits),
+        return (not any(h.pasted and not h.removed for h in hits), -max(h.fit for h in hits), hits[0].removed, hits[0].unclear, *of_series, all(h.ai for h in hits),
                 -len({h.site for h in hits}), min(at for at, _h in r), *((min((h.site, h.url) for h in hits),) if join else ()))
 
     def behind(h: Hit) -> tuple:
-        wanted = split_title(query)[1]
+        wanted = mark or split_title(query)[1]
         return (wanted in ("ln", "wn") and h.lane != wanted, not typed[id(h)]) if join else ()
 
     def last(h: Hit) -> tuple:
@@ -607,7 +758,7 @@ def _texts(a: _Asked, url: str) -> List[Tuple[int, str]]:
 
 
 def _probe(hits: List[Hit], asked: List[_Asked], seconds: float, join: Optional[Join] = None,
-           verdicts: Optional[Dict[tuple, str]] = None) -> None:
+           verdicts: Optional[Dict[tuple, str]] = None, slots: Optional[_Slots] = None) -> None:
     """Fills Hit.probe of the first rows whose title is the one asked for, from the first,
     middle and last open chapter of each entry: words received against words stated. Then
     Hit.textcheck, from the first chapters. Sites are read at once, each one request at a
@@ -618,6 +769,7 @@ def _probe(hits: List[Hit], asked: List[_Asked], seconds: float, join: Optional[
     full = [h for h in hits if _worth_reading(h)]
     rows = list(dict.fromkeys(h.story for h in full))[:PROBE_STORIES]
     pairs = _to_compare(hits, rows, join)
+    slots = slots or _Slots(None)
     end, threads = _now() + seconds, []
     of, sampled = {a.source.site: a for a in asked}, []
     verdicts = {} if verdicts is None else verdicts
@@ -628,7 +780,9 @@ def _probe(hits: List[Hit], asked: List[_Asked], seconds: float, join: Optional[
         def in_time() -> None:
             if _now() >= end:
                 raise TimeoutError
+        slot = slots.take(lambda: end - _now())
         if not a.busy.acquire(timeout=max(0.0, end - _now())):
+            slot.free()
             return
         _limit(net, lambda: end - _now())
         try:
@@ -659,6 +813,7 @@ def _probe(hits: List[Hit], asked: List[_Asked], seconds: float, join: Optional[
             return
         finally:
             a.busy.release()
+            slot.free()
     for a in asked:
         site = a.source.site
         mine = [h for h in full if h.site == site and h.story in rows]
@@ -671,6 +826,7 @@ def _probe(hits: List[Hit], asked: List[_Asked], seconds: float, join: Optional[
         steps = [(h.url, False) for h in mine] + [(url, True) for url in dict.fromkeys(h.url for pair in pairs for h in pair if h.site == site)]
         if any(url not in a.lists or any((url, n) not in a.pages for n in _places(a, url, start)) for url, start in steps):
             threads.append(threading.Thread(target=read, args=(a, steps), daemon=True))
+    end += seconds * (slots.rounds(len(threads)) - 1)
     for t in threads:
         t.start()
     for t in threads:
@@ -698,11 +854,16 @@ def _measured(pages: List[Page]) -> dict:
 
 # -- a pasted link -------------------------------------------------------------------------
 
-def of_link(url: str, source: Source, net: Net) -> dict:
-    """The novel behind a link, as a hit. Raises what the source raises."""
+def card(h: Hit) -> dict:
+    """The pasted novel alone, beside a search for comics."""
+    return {**_sent(h), "pasted": True}
+
+
+def link_hit(url: str, source: Source, net: Net) -> Hit:
+    """The novel behind a link, for Search(pasted=). Raises what the source raises."""
     s = source.series(url, net)
     source.vet(s, None, net)
     best = best_edition(s.editions)
-    return _sent(Hit(
+    return Hit(
         site=source.site, url=s.url, title=s.title, form=s.form, rows=s.rows, count=best.count if best else None, locked=best.locked if best else 0,
-        ai=bool(best and best.ai), authors=s.authors, cover=s.cover, status=s.status, description=s.description[:600]))
+        ai=bool(best and best.ai), authors=s.authors, cover=s.cover, status=s.status, description=s.description[:600])

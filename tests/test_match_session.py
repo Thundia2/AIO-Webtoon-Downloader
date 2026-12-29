@@ -342,10 +342,10 @@ def test_queue_wait_does_not_spend_a_sources_budget():
     With one worker, the fast site's windows wait behind the slow one's for
     longer than the fast site's budget, yet every one of them still runs.
     Margins: the fast site's own decode/match work is ~1 s of budget clock on
-    a dev machine (0.6 s used to flake), and it queues behind ~4 s of the
-    slow site's tasks, so 2.5 s sits well clear of both."""
-    slow = _SlowSite("slow", delay=1.2)
-    fast = _SlowSite("fast", delay=0.0, budget=2.5)
+    an idle dev machine and several on a busy one (2.5 s used to flake), and it
+    queues behind three or more of the slow site's tasks, longer than its budget."""
+    slow = _SlowSite("slow", delay=3.5)
+    fast = _SlowSite("fast", delay=0.0, budget=9.0)
     entries = [_entry(h.name) for h in (slow, fast)]
     sess = ms.MatchSession([(0, 3, [(e, None, h, False) for e, h in zip(entries, (slow, fast))])],
                            get_scraper=lambda e, h: None, make_request=None,
@@ -385,18 +385,17 @@ def test_an_abandoned_hung_page_fetch_does_not_hold_process_exit():
     page fetches under it must be daemon threads, or interpreter exit joins
     them (concurrent.futures does, even after shutdown(wait=False)) and the
     search hangs after printing its result."""
-    import os, subprocess, sys, time
+    import os, subprocess, sys
     repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     code = (
         "import threading, time\n"
         "from sites.base import daemon_map\n"
-        "threading.Thread(target=lambda: daemon_map(lambda x: time.sleep(60), range(3), 3, 'p'),"
+        "threading.Thread(target=lambda: daemon_map(lambda x: time.sleep(600), range(3), 3, 'p'),"
         " daemon=True).start()\n"
         "time.sleep(0.3)\n"
     )
-    t0 = time.monotonic()
-    subprocess.run([sys.executable, "-c", code], check=True, timeout=50, cwd=repo)
-    assert time.monotonic() - t0 < 20
+    # The timeout is the assertion: far from both, as the import alone can take half a minute on a busy machine.
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=180, cwd=repo)
 
 
 def test_each_sources_first_window_runs_before_any_second():

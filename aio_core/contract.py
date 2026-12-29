@@ -255,6 +255,9 @@ RENDERER_METHODS: tuple[RendererMethod, ...] = (
         "endedAt?, interrupted?}, logs:[{searchId, line, level, ts}], siteHealth}. Survives a renderer "
         "reload and a core restart (hooks/useSearch.js adopts it).")),
     _c("clearSearchLogs", "core.search.clearLogs", doc="Empty the session's log feed."),
+    _c("askNovelSite", "core.search.askSite", ["site"], doc=(
+        "End the pause of a novel site that searches leave out because it did not answer. A search that still "
+        "lists it as waiting (state \"paused\") asks it at once and adds what it finds.")),
     _c("compareChapters", "core.search.compare", ["key", "row"], long=True, doc=(
         "Which chapters each source of one search row has. row = {kind: \"comic\" | \"novel\", title, "
         "language, sources: [{site, url, and of a novel label, title, lane}]}. Resolves {compare: {kind, "
@@ -377,7 +380,8 @@ RENDERER_EVENTS: tuple[RendererEvent, ...] = (
        platforms=DESKTOP),
     _e("onSearchProgress", "search-progress",
        "Search session events, each with seq: started {searchId, query, opts, startedAt} / lines "
-       "{searchId, lines:[{line, level, ts}]} / done {searchId, status, results, error, siteHealth, waiting}, "
+       "{searchId, lines:[{line, level, ts}]} / partial {searchId, results, waiting}: what a running search has so far / "
+       "done {searchId, status, results, error, siteHealth, waiting}, "
        "again whenever the results grow / waiting {searchId, waiting}: the sites still being got past a check, "
        "[{site, label, state}] / "
        "logsCleared / snapshot {snapshot} (a restored session after a core restart)."),
@@ -468,6 +472,7 @@ CORE_METHODS: tuple[CoreMethod, ...] = (
     CoreMethod("core.search.cancel", (), "Cancel the Search tab's search: {ok, wasRunning}."),
     CoreMethod("core.search.state", (), "The search session snapshot."),
     CoreMethod("core.search.clearLogs", (), "Empty the session's log feed."),
+    CoreMethod("core.search.askSite", ("site",), "End a novel site's pause: {ok}."),
     CoreMethod("core.search.compare", ("key", "row", "opId"), "Long: compare the chapter lists of one result row."),
     CoreMethod("core.search.cancelCompare", ("key",), "End one comparison."),
     CoreMethod("core.search.find", ("opId", "query"),

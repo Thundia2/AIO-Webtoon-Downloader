@@ -399,7 +399,11 @@ def test_a_damaged_book_gives_up_what_can_be_read_and_is_kept(novel, how, index)
     else:
         data[end:] = bytes(len(data) - end)
         lost = set()
+    st = os.stat(novel.book)
     open(novel.book, "wb").write(data)
+    # Linux gives two writes within a few milliseconds one and the same time, and the size is the same, too:
+    # the index could not know (that case is the next test's).
+    os.utime(novel.book, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
     if not index:
         novel.forget()
     s = novel.store().load()

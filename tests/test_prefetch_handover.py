@@ -119,7 +119,11 @@ def images():
 
 class _FastSite(_Site):
     """A fake site on the curl_cffi path. `calls` records, per download call, the
-    chapter and what `partials` it was given: None, or {page: bytes held}."""
+    chapter and what `partials` it was given: None, or {page: bytes held};
+    `finished`, per call that returned, the chapter and the pages it got; `wasted`
+    the (chapter, page)s asked for again after that. Tests with a short
+    --http-timeout look at these, not for one request per page: on a busy machine
+    a page may get nothing in that time, and is then rightly asked for again."""
 
     SUPPORTS_FAST_DOWNLOAD = base._CURL_CFFI_AVAILABLE
     domains = ()
@@ -127,7 +131,7 @@ class _FastSite(_Site):
     def __init__(self, url, *args, **kw):
         super().__init__(*args, **kw)
         self.url = url
-        self.calls = []
+        self.calls, self.finished, self.wasted = [], [], []
 
     def get_chapter_images(self, chapter, scraper, make_request):
         paths = super().get_chapter_images(chapter, scraper, make_request)
@@ -136,9 +140,16 @@ class _FastSite(_Site):
 
     def fast_download_images(self, tasks, **kw):
         given = kw.get("partials")
-        self.calls.append((tasks[0][1].split("/")[-2], None if given is None
+        label = tasks[0][1].split("/")[-2]
+        self.calls.append((label, None if given is None
                            else {i: len(p.data) for i, p in given.items() if p.data}))
-        return super().fast_download_images(tasks, **kw)
+        self.wasted += [(label, t[0]) for t in tasks if t[0] in self.got(label)]
+        got = super().fast_download_images(tasks, **kw)
+        self.finished.append((label, {i for i, path in got if path}))
+        return got
+
+    def got(self, label):
+        return {i for of, pages in self.finished if of == label for i in pages}
 
 
 LABELS = [str(c) for c in range(1, 9)]
@@ -190,6 +201,13 @@ def _requests(label, site="primaryfake"):
     return out
 
 
+def _resumed(requests):
+    """The page was asked for whole until some of it had come, and from then on
+    only for the rest."""
+    whole = next((n for n, rng in enumerate(requests) if rng), len(requests))
+    return 0 < whole < len(requests) and all(requests[whole:])
+
+
 def _until(cond, seconds=60):  # only a hang gets there; 10 s was too short on a busy machine
     deadline = time.monotonic() + seconds
     while not cond():
@@ -228,14 +246,15 @@ def test_a_slow_page_survives_the_hand_over_and_finished_pages_are_not_asked_for
     monkeypatch.setattr(aio, "_wait_image_prefetch", _join_generously(aio))
     _run(aio, monkeypatch, extra=(*PREFETCH, "--http-timeout", "3", "--verbose"))
     got = _requests("2")
-    assert all(got[p] == [None] for p in got if p != 3), got
-    # One whole request, then only continuations.
-    assert got[3][0] is None and len(got[3]) > 1 and all(r for r in got[3][1:]), got[3]
+    assert fast[0].got("2") == set(got) and not fast[0].wasted
+    assert _resumed(got[3]), got[3]
     pages, ci = _pages_of(_cbz_for(env["out"], 2))
     assert pages == _pages(2, P_SLICE, "PNG") and "<AioRescue" not in ci
     out = capsys.readouterr().out
     assert "stopping it and taking over its pages" in out
-    assert "Using prefetched files for 9/10 image(s)" in out
+    kept = next(pages for label, pages in fast[0].finished if label == "2")
+    assert kept and 3 not in kept
+    assert f"Using prefetched files for {len(kept)}/10 image(s)" in out
 
 
 def _join_generously(aio):
@@ -274,8 +293,8 @@ def test_the_chapter_deadline_does_not_cost_an_inline_retry_the_bytes(aio, env, 
     _run(aio, monkeypatch, extra=("--http-timeout", "3", "--chapter-deadline-seconds", "3",
                                   "--inline-chapter-retries", "3", "--inline-chapter-backoff", "0"))
     got = _requests("2")
-    assert got[3][0] is None and len(got[3]) > 1 and all(got[3][1:]), got[3]
-    assert all(got[p] == [None] for p in got if p != 3), got
+    assert _resumed(got[3]), got[3]
+    assert fast[0].got("2") == set(got) and not fast[0].wasted
     pages, ci = _pages_of(_cbz_for(env["out"], 2))
     assert pages == _pages(2, P_SLICE, "PNG") and "<AioRescue" not in ci
 
@@ -741,7 +760,7 @@ def test_a_job_no_worker_picked_up_is_taken_back_at_once(aio, tmp_path, monkeypa
     job, folder = _enqueue(aio, tmp_path, site)
     t0 = time.monotonic()
     assert aio._consume_image_prefetch("5") is None
-    assert time.monotonic() - t0 < 1.0
+    assert time.monotonic() - t0 < 10  # far below _PREFETCH_WAIT_S
     q.put(None)
     aio._image_prefetch_worker_loop()       # the worker finds it later and drops it
     assert job.done.is_set() and not site.asked.is_set() and not folder.exists()

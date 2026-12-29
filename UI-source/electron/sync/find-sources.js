@@ -39,7 +39,7 @@
 // for shutdownNow().
 //
 // Row: {folder, query, include, state, candidates[≤5], pickUrl, multiSource,
-//       pinnedUrl, skip, error, searchedAt, nameSources?, namesFailed?}
+//       pinnedUrl, skip, error, searchedAt, searched?, nameSources?, namesFailed?}
 //   state: queued | searching | done | error | cancelled
 //   candidate: {title, canonicalTitle, year, best, sources:[source, all sites],
 //               chapterMap?, work?, unclear?, onlyMatch?}
@@ -62,6 +62,8 @@
 //     name; the look-up leaves no doubt that this one is meant
 //     (sites/search_join.py only_match). Matches are then NOT in the order of
 //     their title scores.
+//   searched: when `query` is a link, the title it stands for (what "Not this
+//     series" entries are stored under: src/components/sync/findView.js).
 //   nameSources: the title databases that knew the name (["mangabaka"]): the
 //     sheet credits them, a condition of MangaBaka's licence.
 //   namesFailed: a title database could not be asked, so the search ran under
@@ -369,12 +371,15 @@ class FindSources {
         this.emit({ targetId: run.targetId, state: "running", done: run.done, total: run.total, row: { ...row } });
         try {
           const { result: json, multiSource } = await this.searcher.find(row.query);
+          const link = json && json.link;
+          if (link && link.error) throw new Error(`the link could not be read (${link.label}: ${link.error.message})`);
           const found = compactCandidates(json);
           // An outage of the sites answers "nothing" too, not an error. (Only what the user took out of
           // its series is an answer: nothing is left then.)
           if (!(json && json.candidates && json.candidates.length) && row.candidates.length) throw new Error("nothing was found this time; the earlier results are kept");
           row.candidates = found;
           row.multiSource = multiSource === true;
+          row.searched = link ? json.query : null;
           row.nameSources = _nameSources(json);
           row.namesFailed = !!(json && json.comic_names_failed === true);
           row.state = "done";
@@ -448,6 +453,7 @@ class FindSources {
         row.candidates = [];
         row.pickUrl = null;
         row.multiSource = null;
+        row.searched = null;
         row.nameSources = null;
         row.namesFailed = false;
         row.error = null;

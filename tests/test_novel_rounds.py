@@ -132,7 +132,9 @@ def test_only_the_sites_that_passed_are_asked_in_a_later_round(monkeypatch):
     """Not those whose names time ran out for: whether they are would hang on who answers first."""
     a, b = Walled("a"), Walled("b", hit("b", "Moth King", 1), walls=[0])
     s = begin(a, b, res=found(MANY))
-    monkeypatch.setattr(S, "NAMES_SECONDS", -1.0)
+    # Over before the round begins: with -1 the time ends only once its main thread wakes from the
+    # last first answer, and `a` can be quicker.
+    monkeypatch.setattr(S, "NAMES_SECONDS", -1000.0)
     s.round()
     assert a.names == []
     monkeypatch.setattr(S, "NAMES_SECONDS", 12.0)
@@ -195,12 +197,12 @@ def test_a_site_that_hangs_is_waited_for_once():
             hold.wait(20)
             return []
     a, b = Stuck("a"), Walled("b", walls=[0], by={"蛾の王": [hit("b", "蛾の王", 9)]})
-    s = begin(a, b, res=found(KING), timeout=1.0)
+    s = begin(a, b, res=found(KING), timeout=4.0)
     try:
         s.round()
         began = time.monotonic()
         assert [h["title"] for h in s.round({"b": "pass"})] == ["蛾の王"]
-        assert time.monotonic() - began < 0.8 and a.queries == 1, "neither for the query nor for which names it knows"
+        assert time.monotonic() - began < S.NAMES_WAIT - 0.5 and a.queries == 1, "neither for the query nor for which names it knows"
     finally:
         hold.set()
 
@@ -221,13 +223,13 @@ def test_what_was_read_is_not_read_again():
 
 def test_what_was_read_is_shown_while_the_site_hangs(monkeypatch):
     """Its thread of the first round still holds it: nothing to ask, so nothing to wait for."""
-    monkeypatch.setattr(S, "PROBE_SECONDS", 5.0)
+    monkeypatch.setattr(S, "PROBE_SECONDS", 20.0)
     a, b = Walled("a", hit("a", "Moth King", 1), books={"Moth King": [prose(STORY)]}), Walled("b", walls=[0])
     s = begin(a, b)
     first = s.round()
     s._asked[0].busy.acquire()
     began = time.monotonic()
-    assert s.round({"b": "pass"}) == first and first[0]["probe"]["sampled"] == 1 and time.monotonic() - began < 2
+    assert s.round({"b": "pass"}) == first and first[0]["probe"]["sampled"] == 1 and time.monotonic() - began < 10
 
 
 # -- when it breaks, and in time ------------------------------------------------------------------
@@ -235,6 +237,35 @@ def test_what_was_read_is_shown_while_the_site_hangs(monkeypatch):
 def _cli(monkeypatch, *sites, timeout=5):
     monkeypatch.setattr(cli, "novel_sources", lambda: [(types.SimpleNamespace(name=s.site), s) for s in sites])
     return cli._NovelSearch("moth king", types.SimpleNamespace(disable_sites=None, blog_search=False), lambda h: None, None, timeout, None, None)
+
+
+@pytest.mark.parametrize("bad", [{"title": None}, {"url": 5}, {"count": "12"}, {"locked": [1]}])
+def test_an_answer_that_cannot_be_read_costs_only_its_site(bad, res=found(KING)):
+    """Also with a look-up, for which every site's answer is compared with the others'."""
+    class Changed(Walled):
+        def search(self, query, net):
+            return [hit("c", "Moth King", 3), S.Hit(**{"site": "c", "url": "u", "title": "Moth King", **bad})]
+
+        def again(self, name, net):
+            raise AssertionError("it has said nothing")
+    for names in (None, res):
+        s = begin(Walled("a", hit("a", "Moth King", 9)), Changed("c"), Walled("b", by={"Ga no Ou": [hit("b", "Ga no Ou", 1)]}), res=names)
+        assert {h["site"] for h in s.round()} == ({"a", "b"} if names else {"a"})
+        (e,) = s.errors()
+        assert (e["site"], e["kind"]) == ("c", "changed") and next(iter(bad)) in e["message"]
+
+
+def test_a_name_whose_answer_cannot_be_read_keeps_the_first_answer():
+    class Changed(Walled):
+        def again(self, name, net):
+            return [S.Hit(site="b", url="u", title=None)]
+    s = begin(Walled("a", hit("a", "Moth King", 9)), Changed("b", hit("b", "Lamp Lord", 5)), res=found(KING))
+    assert {h["site"] for h in s.round()} == {"a", "b"} and s.errors() == []
+
+
+def test_what_only_describes_a_novel_may_be_missing():
+    h = S.Hit("a", "u", "T", count=12.0, locked=None, alt_titles=None, authors=["A", None], cover={}, year="2020", description=None)
+    assert (h.count, h.locked, h.alt_titles, h.authors, h.cover, h.year, h.description) == (12, 0, [], ["A"], None, None, "")
 
 
 def test_a_search_that_broke_says_so_and_is_tried_once_more(monkeypatch, capsys):

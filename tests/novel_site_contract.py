@@ -84,6 +84,7 @@ class NovelSiteContract:
     texts: Dict[str, Tuple[str, str, int]]  # sid -> (first line, last line, words) as the site sends it, before cleaning
     failures: Dict[str, type]          # sid -> what a text that is none raises
     query: str
+    unlike = False  # the search has this novel's title only as another entry of the site
     hits: Tuple[Tuple[str, Optional[int], bool], ...]  # (title, count, ai) that `query` finds
     nothing: str = "no such novel"     # a query the site answers with "found nothing"
     added: str                         # the label of the chapter the list has more once `grown` is set
@@ -137,6 +138,27 @@ class NovelSiteContract:
             assert re.fullmatch(r"[\w-]+", s.id, re.ASCII), "it goes into folder names"
             assert canonical(s.url) == s.url, "on today's host"
             assert self.source.series(s.url, self.net()).id == want, "the stored link leads back"
+
+    def test_a_pasted_link_and_the_searchs_are_told_to_be_one_series(self):
+        """Source.same: else a pasted novel would stand twice in the results, or under another's address."""
+        src = self.source
+        pages = {}
+        for link in self.links:
+            s = src.series(canonical(link), self.net())
+            pages.setdefault(s.id, set()).add(s.url)
+        for a, urls in pages.items():
+            for b, others in pages.items():
+                assert all(src.same(x, y) == (a == b) for x in urls for y in others), (urls, others)
+        hits = src.search(self.query, self.net())
+        found = [h.url for h in hits]
+        for s in (src.series(canonical(link), self.net()) for link in self.links):
+            alike = [h for h in hits if h.title == s.title]
+            assert not alike or self.unlike or any(src.same(s.url, h.url) for h in alike), (s.url, alike)
+        for n, u in enumerate(found):
+            assert not any(src.same(u, other) for other in found[n + 1:]), "two results are two novels"
+        assert all(src.same(x, y) == src.same(y, x) for x in found for urls in pages.values() for y in urls)
+        for bad in ("", "nonsense", "https://"):
+            assert src.same(found[0], bad) is False if found else True
 
     def test_a_link_to_something_else_is_refused(self):
         for link in self.foreign:

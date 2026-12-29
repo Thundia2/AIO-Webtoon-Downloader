@@ -35,7 +35,7 @@ import re
 import sys
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from collections import Counter
 from typing import Any, Callable, Collection, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -43,7 +43,7 @@ from urllib.parse import parse_qsl, urlparse
 from . import fuzzy_match
 from . import cf_pass as _cf_pass
 from . import cf_state
-from .base import BaseSiteHandler, SearchHit, SiteBusyError
+from .base import BaseSiteHandler, SearchHit, SiteBusyError, readable_chapters
 from .check_feed import CheckFeed
 
 
@@ -340,6 +340,8 @@ class SourceEntry:
     # found, it is not made the download's source by itself (aio_search_cli.py _primary_of,
     # aio-dl.py _pick_primary_switch).
     by_name: bool = False
+    # The user pasted its link (SearchHit.pasted): rated whatever the floor says, its row is the first.
+    pasted: bool = False
 
 
 def _source_sinks(s: "SourceEntry") -> bool:
@@ -439,6 +441,48 @@ def source_rank_key(s: "SourceEntry", best_title: float) -> tuple:
     )
 
 
+def _flag_counts(sources: List["SourceEntry"]) -> None:
+    """Cross-site chapter-count divergence: sets dmca_likely / count_outlier. Two distinct
+    failure modes share the same "actual << peers' max" signal:
+
+    (a) DMCA-affected source: source's OWN chapter_count_hint claims
+        ~as many chapters as peers (so its metadata is intact) but
+        actual_chapter_count is far below — the hosted chapters were
+        hollowed by takedown. Originally caught:
+          - Witch Hat Atelier (MangaDex hint=96, actual=1, MF=96)
+          - One Piece (MangaDex hint=1181, actual=7, MF=1181)
+          - Eleceed (MangaDex hint=400+, actual=102 at 25.5%)
+        Flagged as dmca_likely → surfaced in to_json/UI.
+
+    (b) Wrong-match / count outlier: source's OWN hint is missing or
+        also low — the source genuinely has those few chapters; it
+        just isn't the same series despite the union-find merge
+        (typically caused by short generic normalized titles like
+        "one piece" colliding with Canvas user uploads). Flagged as
+        count_outlier → ranking penalty WITHOUT the DMCA claim in
+        to_json (avoids users misreading a wrong-match for a
+        takedown).
+
+    Both end up sinking to the back of the source list via
+    source_rank_key's first element; the differentiator is purely semantic (which flag
+    is surfaced in the JSON output).
+
+    Threshold: actual < 50% of max peer hint. Tuned for Eleceed
+    which slipped through at 25.5% under a 25% cap; 50% catches
+    substantially-incomplete without false-positiving series where
+    one source legitimately lags by a chapter or two."""
+    most = max((s.chapter_count_hint for s in sources if isinstance(s.chapter_count_hint, int)), default=0)
+    if most < 10:
+        return
+    for s in sources:
+        if s.dmca_likely or s.count_outlier or not isinstance(s.actual_chapter_count, int) or s.actual_chapter_count >= most * 0.5:
+            continue
+        if isinstance(s.chapter_count_hint, int) and s.chapter_count_hint >= most * 0.5:
+            s.dmca_likely = True  # (a): claimed many, delivered few
+        else:
+            s.count_outlier = True  # (b): a title collision, e.g. a Canvas series titled "One Piece" with 20 episodes
+
+
 def sort_sources(sources: List["SourceEntry"]) -> None:
     """Sort one candidate's sources in place by source_rank_key."""
     best = best_title_of(sources)
@@ -479,10 +523,21 @@ class SeriesCandidate:
                     "is_official": s.is_official,
                     "edition": s.edition,
                     **({"admitted": "database"} if s.by_name else {}),
+                    **({"pasted": True} if s.pasted else {}),
                 }
                 for s in self.sources
             ],
         }
+
+
+def candidate_of_link(hit: SearchHit) -> SeriesCandidate:
+    """The comic behind a pasted link alone, unrated: what a search for novels shows of it."""
+    from . import get_handler_by_name
+    official = getattr(get_handler_by_name(hit.site), "OFFICIAL_PUBLISHER", False) and hit.is_official is not False
+    return SeriesCandidate(hit.title, hit.year, [SourceEntry(
+        site=hit.site, url=hit.url, title=hit.title, cover=hit.cover, title_match=1.0, seed_quality=_load_quality_seed().get(hit.site.lower(), 0.5),
+        composite_score=1.0, chapter_count_hint=hit.chapter_count_hint, actual_chapter_count=hit.actual_chapter_count,
+        is_official=bool(official), pasted=True)])
 
 
 # --- Quality-seed loading ----------------------------------------------
@@ -1078,12 +1133,12 @@ def _probe_eligible(src: "SourceEntry", skip_probe_sites: Optional[Set[str]],
                     min_seed: float = CHAPTER_PROBE_MIN_SEED) -> bool:
     """Whether a source takes part in image-quality rating at all: seed >=
     min_seed (what is below stays on its seed, and the fallback filter, which gets
-    the same floor, drops it), not in
+    the same floor, drops it) or a pasted link's (user decision 2026-12-28), not in
     skip_probe_sites, a registered handler without SKIP_QUALITY_PROBE. Shared
     by _run_match_phase and _rate_candidate_from_cache so a late hit cannot
     change who is rated."""
     from . import get_handler_by_name
-    if src.seed_quality < min_seed:
+    if src.seed_quality < min_seed and not src.pasted:
         return False
     if skip_probe_sites and src.site in skip_probe_sites:
         return False
@@ -1464,7 +1519,7 @@ def _refine_with_reachability(
 
 
 def _run_reachability_probe(
-    pending: List[dict], scraper_factory
+    pending: List[dict], scraper_factory, max_sites: Optional[int] = None
 ) -> Dict[str, Optional[bool]]:
     """Liveness-probe a list of flagged-site pending dicts in parallel daemon
     workers under a hard phase deadline. Returns {name -> True/False/None};
@@ -1495,7 +1550,7 @@ def _run_reachability_probe(
             with rlock:
                 results[p["name"]] = verdict
 
-    n_workers = max(1, min(len(pending), _FANOUT_MAX))
+    n_workers = max(1, min(len(pending), _FANOUT_MAX, max_sites or _FANOUT_MAX))
     threads = [
         threading.Thread(target=_rworker, name="search-reach", daemon=True)
         for _ in range(n_workers)
@@ -1539,6 +1594,7 @@ def search_all(
     names: Any = None,
     removed: Optional[Callable[[str], Set[Tuple[str, str]]]] = None,
     home: Optional[SearchHit] = None,
+    max_sites: Optional[int] = None,
 ) -> List[SeriesCandidate]:
     """Fan out search across all search-capable handlers, dedupe, rank.
 
@@ -1553,12 +1609,16 @@ def search_all(
       probe_failure_cache: shared cache of host→suppression. Pass None for
         ephemeral runs (used only by tests).
       seed_hits: optional list of SearchHits to inject before the parallel
-        search runs. Used for URL-mode --search where the user supplied a
-        specific MangaFire URL; the seed hit guarantees that source's
-        participation even when its keyword search would have failed (e.g.,
-        MangaFire's flaky typeahead). Seeded hits go through the same
-        rapidfuzz scoring + union-find merge as parallel-search results, so
-        they end up in the right candidate cluster.
+        search runs: the series of a pasted link (sites/series_link.py, `pasted`
+        set), there whatever its site's own search does. Seeded hits go through
+        the same scoring + merge as parallel-search results, so they end up in
+        the right candidate. The seed's site is asked too, also when it is not
+        curated or suppressed, but not when the user disabled it; its hit for the
+        same page is merged into the seed (_with_seeds). A failure of that request
+        counts nowhere: nobody chose this site for a search. The seed is always
+        rated, and its candidate is the first.
+      max_sites: how many sites may be asked at the same time (--search-max-sites, the Resource
+        Limits preset). None: as many as the fan-out takes.
       skip_probe_sites: optional set of site names left out of the
         image-quality phase (no cache read, no probe; img_quality_score stays
         None -> seed). No caller passes it since the matched-page ranker: the
@@ -1685,16 +1745,15 @@ def search_all(
         if getattr(h, "OFFICIAL_PUBLISHER", False)
     }
 
-    # Names of sites already represented by a seed hit (URL-mode --search).
-    # Defined here (before the eligibility loop uses it) so seed_hits can
-    # short-circuit re-querying those handlers.
+    # Sites that take part because of a seed hit: asked whatever the two filters
+    # below say. Their page was just read, so the host is alive.
     seeded_sites: set = {h.site for h in (seed_hits or [])}
+    if cache:
+        for h in handlers:
+            if h.name in seeded_sites and getattr(h, "domains", None):
+                cache.record_success(h.domains[0])
 
-    # Filter out handlers whose primary domain is currently blocked OR whose
-    # site is already represented by a URL-mode seed hit. When a seed hit is
-    # present we already have authoritative data for that site — no need to
-    # also run the parallel search and risk its flakiness (this is the whole
-    # reason URL-mode exists for MangaFire).
+    # Filter out handlers whose primary domain is currently blocked.
     #
     # When seeded_only is set (--seeded-only flag), drop any handler whose
     # name doesn't appear in quality_seed.json. This skips the long tail of
@@ -1713,23 +1772,13 @@ def search_all(
         # User-disabled sites (--disable-sites) drop out FIRST — before the
         # blocked/seeded checks — so the disable is authoritative. A matching
         # URL-seed hit (if any) still rides in all_hits: an explicit URL
-        # overrides the block, same as the primary anchor in a download.
+        # overrides the block, same as the primary anchor in a download. Its
+        # site is not asked by title (user decision 2026-12-28).
         if _exclude and h.name.lower() in _exclude:
             disabled_skipped += 1
             continue
         if h.name in seeded_sites:
-            # Skip silently — mangafire (or whichever site the URL maps to)
-            # is already represented by a seed_hit that goes into
-            # candidates. The seed_hit gets probed for image quality just
-            # like any other source (the probe loop keys on src.site, not
-            # on whether the source came from seed_hits vs. parallel
-            # search), so this 'continue' only skips the redundant
-            # typeahead re-query. Logging "skipping mangafire" used to
-            # appear here, but it was misleading: users read it as
-            # "mangafire is excluded from the run," when in fact mangafire
-            # IS in the candidate list, IS probed, IS ranked, and IS the
-            # primary download target. Removed 2026-05-27 in the cleanup
-            # round after reverting the search-mode probe-skip experiment.
+            eligible.append(h)
             continue
         if cache and host and cache.is_blocked(host):
             if on_status:
@@ -1761,12 +1810,6 @@ def search_all(
         key=lambda h: 0 if getattr(h, "SEARCH_COST_HINT", "normal") == "slow" else 1
     )
 
-    # Seed hits enter the scoring pipeline before the parallel search results.
-    # If a seed hit's site is also returned by the parallel search, dedupe-
-    # within-candidate (per_site_best) keeps whichever scored higher on
-    # title-match — but seed hits typically already score 1.0 (title was
-    # extracted from the URL's series page itself), so they normally win.
-    #
     # Defined BEFORE the early-return below so the `not all_hits` check has
     # something to evaluate. Earlier revisions defined this after the early
     # return, which raised NameError when `eligible` was empty (all sites
@@ -1781,7 +1824,7 @@ def search_all(
         if eligible:
             on_status(f"[*] Searching {len(eligible)} sites for '{query}'...")
         if seed_hits:
-            on_status(f"[*] Including {len(seed_hits)} seeded source(s) from URL")
+            on_status(f"[*] Including your link's entry from {', '.join(h.site for h in seed_hits)}")
 
     # Other known names of the series (seed page's title + alt_names, then the
     # caller's title_variants). URL-seed mode searches every other site with
@@ -1996,7 +2039,7 @@ def search_all(
             # can't tear against a straggler still erroring past the barrier.
             with fanout_lock:
                 errored_names.add(handler.name)
-            if cache and host and not passed:
+            if cache and host and not passed and handler.name not in seeded_sites:
                 cache.record_failure(host)
             return []
         try:
@@ -2053,7 +2096,7 @@ def search_all(
             with fanout_lock:
                 errored_names.add(handler.name)
             # Not for a second search: the first already spoke for the host.
-            if cache and host and not passed:
+            if cache and host and not passed and handler.name not in seeded_sites:
                 cache.record_failure(host)
             return []
 
@@ -2083,6 +2126,17 @@ def search_all(
     if not fanout_pending:
         fanout_done.set()
 
+    # Wider than the probe phase's `parallelism`: fan-out tasks are 1-2
+    # requests to DISTINCT hosts (politeness-safe), and at width 6 the
+    # ~31 seeded handlers ran in 6 sequential waves. max() keeps a
+    # user-raised --search-parallelism authoritative above _FANOUT_MAX.
+    # max_sites (Resource Limits) is a hard limit: the queue then takes more rounds, and the
+    # phase as much more time. Sites it still did not get to were not measured (`begun`).
+    begun: Set[str] = set()
+    fan_wide = max(1, min(len(eligible), max(parallelism, _FANOUT_MAX)))
+    fan_workers = min(fan_wide, max_sites) if max_sites else fan_wide
+    rounds = -(-len(eligible) // fan_workers) / max(1, -(-len(eligible) // fan_wide))
+    fan_deadline = _FANOUT_DEADLINE_S * min(4.0, rounds or 1.0)
     _fanout_started = time.monotonic()
     if eligible:
         fan_q: "queue.Queue" = queue.Queue()
@@ -2106,6 +2160,8 @@ def search_all(
                     h = fan_q.get_nowait()
                 except queue.Empty:
                     break
+                with fanout_lock:
+                    begun.add(h.name)
                 _t = time.monotonic()
                 # Saved check passes only: a search never waits on a hidden
                 # browser here, even inside a --multi-source download whose
@@ -2127,7 +2183,7 @@ def search_all(
                 more: List[SearchHit] = []
                 try:
                     with _cf_pass.no_quiet_pass():
-                        more = _ask_again(h, scraper, hits, took, _fanout_started + _FANOUT_DEADLINE_S)
+                        more = _ask_again(h, scraper, hits, took, _fanout_started + fan_deadline)
                     if more and not hits and cache and getattr(h, "domains", None):
                         cache.record_success(h.domains[0])
                 finally:
@@ -2136,17 +2192,12 @@ def search_all(
                         again_pending.discard(h.name)
                         _ended()
 
-        # Wider than the probe phase's `parallelism`: fan-out tasks are 1-2
-        # requests to DISTINCT hosts (politeness-safe), and at width 6 the
-        # ~31 seeded handlers ran in 6 sequential waves. max() keeps a
-        # user-raised --search-parallelism authoritative above _FANOUT_MAX.
-        fan_workers = max(1, min(len(eligible), max(parallelism, _FANOUT_MAX)))
         for _ in range(fan_workers):
             threading.Thread(
                 target=_fanout_worker, name="search-fan", daemon=True,
             ).start()
 
-        fanout_done.wait(timeout=_FANOUT_DEADLINE_S)
+        fanout_done.wait(timeout=fan_deadline)
         with fanout_lock:
             late_pending = set(fanout_pending)
             late_again = set(again_pending)
@@ -2166,7 +2217,7 @@ def search_all(
         if late_pending and on_status:
             on_status(
                 f"[!] fan-out: {len(late_pending)} site(s) still searching at "
-                f"{_FANOUT_DEADLINE_S:.0f}s ({', '.join(sorted(late_pending))}) "
+                f"{fan_deadline:.0f}s ({', '.join(sorted(late_pending))}) "
                 f"— continuing; late results merge before finalization"
             )
     _fanout_elapsed = time.monotonic() - _fanout_started
@@ -2211,6 +2262,7 @@ def search_all(
                 again = set(passed_hits) - set(left) - set(busy)
                 errored = set(errored_names)
                 times = dict(fanout_times)
+                asked = set(begun) - seeded_sites
             health = []
             for e in diagnostics["site_health"]:
                 site = e["site"]
@@ -2228,12 +2280,14 @@ def search_all(
                     health.append(_notice(h, left[h.name], _LEFT_OUT[left[h.name]][0], fo))
                 elif h.name in busy:
                     health.append(_notice(h, "busy", busy[h.name], fo))
+                elif h.name in seeded_sites:
+                    continue
                 elif h.name in again and h.name in errored:
                     health.append(_notice(h, "slow", "search_error", fo))
                 elif h.name in late and fo is not None and fo >= SEARCH_SLOW_FANOUT_S:
                     health.append(_notice(h, "slow", "slow_fanout", fo))
             diagnostics["site_health"] = health
-            diagnostics["tested_sites"] = [h.name for h in eligible if h.name not in busy and h.name not in left]
+            diagnostics["tested_sites"] = [h.name for h in eligible if h.name in asked and h.name not in busy and h.name not in left]
 
     def _emit_site_health() -> None:
         if diagnostics is None:
@@ -2242,6 +2296,7 @@ def search_all(
             _ft = dict(fanout_times)
             _errored = set(errored_names)
             _never = set(late_pending)
+            _begun = set(begun)
             _blocked = list(blocked_skipped)
             _busy = dict(busy_names)
             for h in eligible:
@@ -2272,6 +2327,8 @@ def search_all(
                 continue
             if name in _busy or name in _left:
                 continue  # reported as a notice below, never classified
+            if name in seeded_sites or name not in _begun:
+                continue  # a pasted link's: its entry is there, whatever its search did
             host = (h.domains[0] if getattr(h, "domains", None) else "") or ""
             fo = _ft.get(name)
             pr = _probe_by_site.get(name)
@@ -2311,7 +2368,7 @@ def search_all(
                 and not p["constitutionally_slow"]
             ][:_REACHABILITY_MAX_SITES]
             if _to_probe:
-                _reach = _run_reachability_probe(_to_probe, scraper_factory)
+                _reach = _run_reachability_probe(_to_probe, scraper_factory, max_sites)
 
         # Stage 3 — refine each mechanism verdict with the liveness result, feed
         # a confirmed-unreachable host into the cache, and assemble the payload.
@@ -2388,7 +2445,8 @@ def search_all(
         with health_lock:
             diagnostics["site_health"] = _health
             diagnostics["tested_sites"] = [
-                h.name for h in eligible if h.name not in _busy and h.name not in _left
+                h.name for h in eligible
+                if h.name in _begun and h.name not in _busy and h.name not in _left and h.name not in seeded_sites
             ]
         if check_feed is not None:
             _correct_site_health(set())  # sites passed since the sets above were read
@@ -2418,9 +2476,30 @@ def search_all(
             for name in [n for n in late_pending if n in fanout_results]:
                 late_pending.discard(name)
                 late_in.add(name)
-            return [*(seed_hits or []),
-                    *(h for name, hits in fanout_results.items() for h in (*hits, *again_hits.get(name, ()))),
-                    *(h for name in sorted(passed_in) for h in passed_hits.get(name, []))]
+            return _with_seeds([*(h for name, hits in fanout_results.items() for h in (*hits, *again_hits.get(name, ()))),
+                                *(h for name in sorted(passed_in) for h in passed_hits.get(name, []))])
+
+    def _with_seeds(hits: List[SearchHit]) -> List[SearchHit]:
+        """The seeds before `hits`, each made one with its site's own hit for the same page: that one
+        fills in what the page did not say and gives the seed its address, by which "Not this
+        series" and the stored ratings know the entry."""
+        out: List[SearchHit] = []
+        for seed_hit in seed_hits or ():
+            twins = [h for h in hits if h.site == seed_hit.site and (same_page(h.url, seed_hit.url) or same_page(seed_hit.url, h.url))]
+            if twins:
+                twin = min(twins, key=lambda h: h.url != seed_hit.url)
+                hits = [h for h in hits if all(h is not t for t in twins)]
+                names_ = dict.fromkeys(n for n in (*(seed_hit.alt_titles or ()), twin.title, *(twin.alt_titles or ())) if n and n != seed_hit.title)
+                if fetch_memo is not None and twin.url != seed_hit.url:
+                    fetch_memo.also_as(seed_hit.site, seed_hit.url, twin.url)
+                seed_hit = replace(
+                    seed_hit, url=twin.url, alt_titles=list(names_), authors=seed_hit.authors or twin.authors, cover=seed_hit.cover or twin.cover,
+                    year=seed_hit.year or twin.year, dmca_likely=twin.dmca_likely,
+                    chapter_count_hint=twin.chapter_count_hint if seed_hit.chapter_count_hint is None else seed_hit.chapter_count_hint,
+                    actual_chapter_count=twin.actual_chapter_count if seed_hit.actual_chapter_count is None else seed_hit.actual_chapter_count,
+                    is_official=twin.is_official if seed_hit.is_official is None else seed_hit.is_official)
+            out.append(seed_hit)
+        return [*out, *hits]
 
     def _candidate_of(key: str, members: List[Tuple[float, SearchHit]], by_name: Collection[str] = ()) -> SeriesCandidate:
         """The unrated candidate of one row. `key` names it when no member has a title; `by_name`: SourceEntry.by_name's urls."""
@@ -2445,7 +2524,7 @@ def search_all(
         per_site_best: Dict[str, Tuple[float, SearchHit]] = {}
         for score, hit in members:
             cur = per_site_best.get(hit.site)
-            if cur is None or score > cur[0]:
+            if cur is None or (hit.pasted, score) > (cur[1].pasted, cur[0]):
                 per_site_best[hit.site] = (score, hit)
         for site, (score, hit) in per_site_best.items():
             seed_q = seed.get(site.lower(), 0.5)
@@ -2478,62 +2557,12 @@ def search_all(
                     dmca_likely=hit.dmca_likely,
                     raw_score=hit.raw_score,
                     is_official=src_is_official,
-                    by_name=hit.url in by_name,
+                    by_name=hit.url in by_name and not hit.pasted,
+                    pasted=hit.pasted,
                 )
             )
 
-        # Cross-site chapter-count divergence detection. Two distinct
-        # failure modes share the same "actual << peers' max" signal:
-        #
-        # (a) DMCA-affected source: source's OWN chapter_count_hint claims
-        #     ~as many chapters as peers (so its metadata is intact) but
-        #     actual_chapter_count is far below — the hosted chapters were
-        #     hollowed by takedown. Originally caught:
-        #       - Witch Hat Atelier (MangaDex hint=96, actual=1, MF=96)
-        #       - One Piece (MangaDex hint=1181, actual=7, MF=1181)
-        #       - Eleceed (MangaDex hint=400+, actual=102 at 25.5%)
-        #     Flagged as dmca_likely → surfaced in to_json/UI.
-        #
-        # (b) Wrong-match / count outlier: source's OWN hint is missing or
-        #     also low — the source genuinely has those few chapters; it
-        #     just isn't the same series despite the union-find merge
-        #     (typically caused by short generic normalized titles like
-        #     "one piece" colliding with Canvas user uploads). Flagged as
-        #     count_outlier → ranking penalty WITHOUT the DMCA claim in
-        #     to_json (avoids users misreading a wrong-match for a
-        #     takedown).
-        #
-        # Both end up sinking to the back of the source list via
-        # source_rank_key's first element; the differentiator is purely semantic (which flag
-        # is surfaced in the JSON output).
-        #
-        # Threshold: actual < 50% of max peer hint. Tuned for Eleceed
-        # which slipped through at 25.5% under a 25% cap; 50% catches
-        # substantially-incomplete without false-positiving series where
-        # one source legitimately lags by a chapter or two.
-        max_other_count = 0
-        for s in sources:
-            if isinstance(s.chapter_count_hint, int) and s.chapter_count_hint > max_other_count:
-                max_other_count = s.chapter_count_hint
-        if max_other_count >= 10:
-            for s in sources:
-                if s.dmca_likely or s.count_outlier:
-                    continue
-                actual = s.actual_chapter_count
-                if not isinstance(actual, int) or actual >= max_other_count * 0.5:
-                    continue
-                own_hint = s.chapter_count_hint
-                if isinstance(own_hint, int) and own_hint >= max_other_count * 0.5:
-                    # Pattern (a): source claimed it has many, delivered few.
-                    s.dmca_likely = True
-                else:
-                    # Pattern (b): source either claims few or didn't expose
-                    # a hint at all — the union-find merge with the high-count
-                    # peer is almost certainly a false-positive driven by a
-                    # title-string collision (e.g. Canvas series titled
-                    # "One Piece" with 20 real episodes union-find-merged
-                    # with the actual 1100-chapter One Piece).
-                    s.count_outlier = True
+        _flag_counts(sources)
         # Sort now so output is deterministic even if the probe phase fails
         # entirely; the same key re-sorts after it rates the sources.
         sort_sources(sources)
@@ -2548,14 +2577,16 @@ def search_all(
         copy; user decision 2026-12-23, replacing a separate merge of late hits)."""
         join = _joined()
         out = _taken_out(join)
-        gone = {(h.site, h.url): h for h in all_hits if (h.site, h.url) in out}
-        mine = [h for h in all_hits if (h.site, h.url) not in out] if gone else all_hits
+        def is_out(h: SearchHit) -> bool:
+            return (h.site, h.url) in out or h.pasted and any(site == h.site and same_page(url, h.url) for site, url in out)
+        gone = {(h.site, h.url): h for h in all_hits if is_out(h)}
+        mine = [h for h in all_hits if (h.site, h.url) not in gone] if gone else all_hits
         if join is None:
             candidates, hit_by_url = _by_title(mine)
         else:
             from .search_join import only_match, rows
             candidates, hit_by_url = [], {}
-            start = home or (seed_hits[0] if seed_hits else None)
+            start = home or next((h for h in mine if h.pasted), seed_hits[0] if seed_hits else None)
             if start is not None and any(site == start.site and same_page(url, start.url) for site, url in out):
                 start = None
             found = rows(join, [(_best_title_match(query, h, seed_title_variants), h) for h in mine], min_match, start)
@@ -2695,8 +2726,8 @@ def search_all(
         # every rating.
         candidates = [_candidate_of(key, members) for key, members in groups.items()]
         # Candidate order is pure title match, before and after any rating (with a
-        # look-up: search_join.rows).
-        candidates.sort(key=_title_order, reverse=True)
+        # look-up: search_join.rows), behind the one of a pasted link.
+        candidates.sort(key=lambda c: (any(s.pasted for s in c.sources), _title_order(c)), reverse=True)
         return candidates, {h.url: h for _, h in scored}
 
     # ---- Image-quality phase: matched-page probe ----
@@ -2753,7 +2784,18 @@ def search_all(
             _rate_candidate_from_cache(c, img_cache, skip_probe_sites, probe_min_seed)
         rated_keys.update(_src_key(s) for c in scope for s in c.sources)
         for c in candidates:
+            _count_pasted(c)
             sort_sources(c.sources)
+
+    def _count_pasted(c: SeriesCandidate) -> None:
+        """A pasted entry did not come with a verified count, as search hits do. The rating has read its
+        list: it is compared with the others' now."""
+        src = next((s for s in c.sources if s.pasted), None)
+        known = fetch_memo.known_chapters(src.site, src.url, "en" if language == "all" else language) if src and fetch_memo is not None else None
+        if known:
+            src.actual_chapter_count = len(readable_chapters(known))
+            src.chapter_count_hint = src.chapter_count_hint or src.actual_chapter_count
+            _flag_counts(c.sources)
 
     def _regroup() -> List[SeriesCandidate]:
         """check_feed.regroup: the whole list again, with every site that got past

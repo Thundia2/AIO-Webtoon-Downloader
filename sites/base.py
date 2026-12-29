@@ -465,6 +465,8 @@ class SearchHit:
     # Where the search answer has them: they tell two series of one name apart, as `year`
     # does (works/join.py, with a title look-up only).
     authors: List[str] = field(default_factory=list)
+    # The series whose link the user pasted into the search (sites/series_link.py), read from its own page.
+    pasted: bool = False
 
 
 @dataclass

@@ -3,8 +3,8 @@
   * UI-source/src/lib/searchUpdates.js: which results the Search tab shows, and
     which sites it offers on the "answered" line;
   * UI-source/electron/core/engine-host.js: a record on stdout ("\\x1e" + JSON per
-    line, aio_search_cli.py _RECORD_MARK) reaches the core at once, before the
-    reply, and a search that has given one is no longer "running" to Device Sync.
+    line, aio_search_cli.py _Records) reaches the core at once, before the reply, and
+    a search is "running" to Device Sync until one comes without more: "work".
 Skipped without node.
 """
 
@@ -43,7 +43,7 @@ const health = [
 const novelErrors = [
   { site: "manganato novels", label: "Manganato", kind: "check", page: "https://manganato.gg/n" },
   { site: "wn", label: "WN", kind: "check", page: "https://wn.test/" }, { site: "z", label: "Z", kind: "slow" }];
-const waiting = [{ site: "manganato", label: "Manganato", state: "person" }, { site: "b", label: "B", state: "passing" }];
+const waiting = [{ site: "manganato", label: "Manganato", state: "person" }, { site: "b", label: "B", state: "passing" }, { site: "p", label: "P", state: "paused" }];
 const state = (...sites) => ({ epoch: "e", seq: 1, sites });
 const at = (host, at, s = "passed") => ({ host, state: s, at, why: "" });
 const left = (checks, w = waiting) => C.leftOutChecks({ health, novelErrors, waiting: w, checks, startedAt: 100 });
@@ -63,6 +63,7 @@ out.of = [of.open.map((s) => s.host), of.failed.map((s) => s.host)];
 out.rest = of.rest;
 out.again2 = C.againOptions({ multiSource: true, disabledSites: ["x"], collapseSplits: true, blogSearch: false, namesLookup: true, namesMaxAgeHours: 5 });
 out.partly = C.leftOutChecks({ novelErrors: [{ site: "a", kind: "check", page: "https://a.test", answered: true }, { site: "b", kind: "check", answered: true }], checks: state(), startedAt: 100 });
+out.pasted = C.leftOutChecks({ novelErrors: [{ site: "a", kind: "check", page: "https://a.test", pasted: true }], checks: state(), startedAt: 100 }).todo[0].answered;
 const again = (at) => C.leftOutChecks({ novelErrors: [{ site: "a", kind: "check", page: "https://a.test", at }], checks: state({ host: "a.test", state: "passed", at: 200 }), startedAt: 100 });
 out.checkedAgain = [names(again(300)), names(again(150))];
 // A pass the site refused is not a check nobody can pass (sites/cf_pass.py pass_refused).
@@ -87,8 +88,45 @@ console.log(JSON.stringify(out));
         "checkedAgain": [{"stuck": [], "todo": ["a"], "again": []}, {"stuck": [], "todo": [], "again": ["a"]}],
         "refused": {"stuck": ["s"], "refused": ["r", "n"], "todo": [], "again": []},
         "partly": {"stuck": [], "refused": [], "todo": [{"name": "a", "page": "https://a.test", "listening": False, "answered": True}], "again": []},
-        "blocked": [["b.test", 3], ["a.test", 1]],
+        "blocked": [["b.test", 3], ["a.test", 1]], "pasted": True,
     }
+
+
+def test_what_is_a_link_to_the_screens_is_one_to_the_search():
+    """UI-source/src/lib/links.js isLink and sites/series_link.py is_link, on every host of every site."""
+    import sites
+    from sites.series_link import is_link
+
+    # Without a novel site that is not built: its row does not say that it takes whole hosts only.
+    hosts = sorted({d for h in sites._REGISTERED_HANDLERS for d in h.domains if h.name != "lightnovelto"})
+    texts = [f"{pre}{h}{end}" for h in hosts for pre, end in (("", "/series/x"), ("https://", "/x"), ("www.", ""), ("not", "/x"), ("", ".evil/x"), ("a.", "/x"))]
+    texts += ["Dr.Stone", "Re:Zero", "One.Piece/x", "nowhere.example/x", "https://nowhere.example/x", "http://", "", "  https://a.test/x  ", "a https://a.test/x",
+              "some-blog.blogspot.com/2020/01/a.html", "some-blog.blogspot.co.uk/x", "blogspot.com", "x.blogspot.evil/a", "HTTPS://A.TEST/x", "MangaDex.org/title/x"]
+    script = """
+import { readFileSync } from "node:fs";
+const L = await import(%s);
+const { sites, texts } = JSON.parse(readFileSync(0, "utf8"));
+console.log(JSON.stringify([texts.map((t) => L.isLink(t, sites)), L.isLink("mangadex.org/x", []), L.isLink("https://a.test/x", undefined), L.withScheme(" mangadex.org/x ")]));
+""" % json.dumps((ROOT / "UI-source" / "src" / "lib" / "links.js").as_uri())
+    r = subprocess.run(["node", "--input-type=module", "-e", script], input=json.dumps({"sites": sites.handler_capabilities(), "texts": texts}),
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert r.returncode == 0, r.stderr
+    got, unknown, without, whole = json.loads(r.stdout)
+    assert {t: g for t, g in zip(texts, got) if g != is_link(t)} == {}
+    assert (unknown, without, whole) == (False, True, "https://mangadex.org/x")
+
+
+def test_every_reason_a_link_cannot_be_read_has_its_words():
+    """The kinds of sites/series_link.py. "check" has a button, "changed" is what any other is taken for."""
+    kinds = ["unknown_site", "no_series", "slow", "rate_limited", "blocked", "busy", "unsupported", "changed", "new"]
+    said = node("""
+const L = await import(%s);
+console.log(JSON.stringify(%s.map((kind) => L.linkProblem({ kind, label: "Shop" }))));
+""" % (json.dumps((ROOT / "UI-source" / "src" / "lib" / "links.js").as_uri()), json.dumps(kinds)))
+    assert all("Shop" in s for s in said) and len(set(said)) == len(kinds) - 1
+    text = (ROOT / "sites" / "series_link.py").read_text(encoding="utf-8")
+    import re
+    assert set(re.findall(r'_problem\("(\w+)"', text)) <= {*kinds, "check"}
 
 
 def test_which_results_are_shown():
@@ -109,6 +147,10 @@ out.keepsTheOldRatings = U.resultsToShow(a, rated) === a;
 out.keepsTheOldOrder = U.resultsToShow(res(src("a"), src("b")), ab).candidates[0].sources[0].site;
 out.keepsTheOldMap = U.resultsToShow(a, { ...a2, winner_chapter_map: {} }) === a;
 out.fillsAnEmptyList = U.resultsToShow(empty, ab) === ab;
+const part = { ...a, pending: ["comics"] };
+out.addsToWhatIsUnfinished = [U.resultsToShow(part, ab) === ab, U.resultsToShow(ab, part) === ab];
+const link = { title: "T" }, read = { candidates: [], link, pending: ["comics", "novels"] };
+out.ofALink = [U.resultsToShow({ candidates: [], link: { error: {} } }, read) === read, U.resultsToShow(read, ab) === ab];
 out.afterTheClick = U.resultsToShow(ab, ab) === ab;
 out.newSites = U.newSites(a, ab);
 out.newNovel = U.newSites(a, { ...a, novels: [{ site: "n", url: "x", label: "Novel Site" }] });
@@ -122,6 +164,7 @@ console.log(JSON.stringify(out));
     assert out == {
         "first": True, "gone": None, "keepsWhatIsRead": True, "noticesOnly": True,
         "keepsTheOldRatings": True, "keepsTheOldOrder": "a", "keepsTheOldMap": True, "fillsAnEmptyList": True,
+        "addsToWhatIsUnfinished": [True, True], "ofALink": [True, True],
         "afterTheClick": True, "newSites": ["b"], "newNovel": ["Novel Site"], "anotherSeries": ["a"],
         "settled": [{"site": "x"}], "settledNothing": [],
         "words": ["in line", "passing its check", "searching", "comparing pages", "comparing pages", "working"],
@@ -132,7 +175,7 @@ def test_every_state_of_the_feed_has_its_word():
     from sites import check_feed
 
     text = (ROOT / "UI-source" / "src" / "lib" / "searchUpdates.js").read_text(encoding="utf-8")
-    for state in set(check_feed._ORDER) - {check_feed.PERSON}:  # that one is on the button's line
+    for state in set(check_feed._ORDER) - set(check_feed.LISTENING):  # those are on the lines with a button
         assert f"  {state}: " in text, state
 
 
@@ -142,6 +185,7 @@ def test_the_desktop_host_sends_records_at_once(tmp_path):
 import sys, time
 out = sys.stdout
 sys.stderr.write("before\\n"); sys.stderr.flush(); time.sleep(0.3)
+out.write("\\x1e{\\"more\\": \\"work\\"}\\n"); out.flush(); time.sleep(0.2)
 out.write("noise\\n\\x1e{\\"results\\": {\\"t\\": \\"\\\\u00e9"); out.flush(); time.sleep(0.2)  # split in two writes
 out.write("\\"}}\\n"); out.flush(); time.sleep(1.0)
 out.write("\\x1enot json\\n\\x1e[1]\\n\\x1e{\\"waiting\\": []}")  # the last without a newline
@@ -163,7 +207,8 @@ host = new EngineHost({ core, getSpawnPaths: () => ({ pythonCmd: python, scriptP
 """, ROOT / "UI-source" / "electron" / "core" / "engine-host.js", sys.executable, engine, tmp_path, kind="commonjs")
     notes = [(m, body) for m, body, _at, _live in out["notes"]]
     records = [n for n in out["notes"] if n[0] == "core.engine.record"]
-    assert [r[1] for r in records] == [{"results": {"t": "é"}}, {"waiting": []}]
+    assert [r[1] for r in records] == [{"more": "work"}, {"results": {"t": "é"}}, {"waiting": []}]
+    assert records.pop(0)[3] is True, "a search still at work does not count as running"
     assert notes.index(("core.engine.lines", ["before"])) < notes.index(("core.engine.record", {"results": {"t": "é"}}))
     assert out["end"] - records[0][2] > 700, "the first record waited for the end"
     assert records[0][3] is False, "a search on screen still counts as running"

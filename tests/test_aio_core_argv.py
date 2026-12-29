@@ -78,7 +78,8 @@ def test_resume_throttle_flags_match_old_js():
 def test_resource_tables_match_old_js():
     t = GOLDEN["tables"]
     assert A.NET_DEFAULTS == t["NET_DEFAULTS"]
-    assert A.NETWORK_PRESETS == t["NETWORK_PRESETS"]
+    # searchMaxSites is newer than the old code.
+    assert {lvl: {k: v for k, v in p.items() if k != "searchMaxSites"} for lvl, p in A.NETWORK_PRESETS.items()} == t["NETWORK_PRESETS"]
     assert A.CPU_PRESETS == t["CPU_PRESETS"]
 
 

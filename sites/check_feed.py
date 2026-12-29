@@ -23,6 +23,12 @@ CheckProgress), so a new state needs its word in lib/searchUpdates.js STATE_WORD
 (aio-dl.py --pass-checks). The feed then only watches the pass store (look), and a new
 pass puts the site back in the queue. Only for a caller that listens (`person`): the
 Search tab's streamed search.
+
+"paused" (kind "paused"): no check at all. The search left the site out because it did not
+answer the last times, and the user may have it asked after all (wait_for_click). It is
+"found" once its pause is gone; the taker asks it.
+
+A link that shows a check has the kind "link" (aio_search_cli.py _past_its_check).
 """
 
 from __future__ import annotations
@@ -34,8 +40,9 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from . import cf_pass, cf_state
 
 QUEUED, PASSING, SEARCHING, FOUND, COMPARING = "queued", "passing", "searching", "found", "comparing"
-PERSON = "person"
-_ORDER = (QUEUED, PASSING, SEARCHING, FOUND, COMPARING, PERSON)
+PERSON, PAUSED = "person", "paused"
+_ORDER = (QUEUED, PASSING, SEARCHING, FOUND, COMPARING, PERSON, PAUSED)
+LISTENING = (PERSON, PAUSED)  # nothing is done until the user does something. Twin: aio_core/search.py _record
 
 # How often the store is looked at for a pass a person may have earned (one stat).
 LOOK_EVERY_S = 1.0
@@ -96,6 +103,15 @@ class CheckFeed:
             self._changed()
         return True
 
+    def wait_for_click(self, kind: str, site: str, label: str, over: Callable[[], bool]) -> None:
+        """Nothing stands before `site`; it is asked once over() says that the user wants it."""
+        key = (kind, site)
+        with self._cond:
+            if self.person and not self._closed and key not in self._offered:
+                self._offered.add(key)
+                self._sites[key] = {"site": site, "label": label, "state": PAUSED, "pages": [], "over": over, "pass": None}
+                self._changed()
+
     def _enqueue(self, key: Key) -> None:
         self._queue.append(key)
         if self._workers < cf_pass.QUIET_TABS:
@@ -110,13 +126,16 @@ class CheckFeed:
         return next((p for p in entry["pages"] if cf_pass.person_may_pass(p)), None)
 
     def look(self) -> bool:
-        """Has a person passed a check since? Those sites are searched again; one that
+        """Has a person passed a check since, or ended a pause? Those sites are searched again; one that
         nobody can pass any more is let go. True when something changed."""
         changed = False
         with self._cond:
             if self._closed:
                 return False
             for key, entry in list(self._sites.items()):
+                if entry["state"] == PAUSED and entry["over"]():
+                    entry["state"] = FOUND
+                    changed = True
                 if entry["state"] != PERSON:
                     continue
                 if cf_pass.stored(entry["pages"][0]) is not None:
@@ -140,11 +159,11 @@ class CheckFeed:
         return was
 
     def drop(self, waiting_for_person: bool) -> None:
-        """Stop working on the sites that wait for a person, or on all the others
+        """Stop working on the sites that wait for the user, or on all the others
         that have brought nothing yet."""
         with self._cond:
             for key, entry in list(self._sites.items()):
-                if (entry["state"] == PERSON) if waiting_for_person else entry["state"] in (QUEUED, PASSING, SEARCHING):
+                if (entry["state"] in LISTENING) if waiting_for_person else entry["state"] in (QUEUED, PASSING, SEARCHING):
                     del self._sites[key]
                     if key in self._queue:
                         self._queue.remove(key)
@@ -312,7 +331,7 @@ def drain(feed: CheckFeed, on_change: Callable[[bool], Any], limit_s: float, gat
         if feed.looked():
             end, listen_end = max(end, now + limit_s), now + person_s
         rows = feed.sites()
-        listening = any(r["state"] == PERSON for r in rows)
+        listening = any(r["state"] in LISTENING for r in rows)
         if listening and now >= listen_end:
             if any(cf_pass.being_passed(page) for page in feed.pages_for_person()):
                 listen_end = now + 5.0

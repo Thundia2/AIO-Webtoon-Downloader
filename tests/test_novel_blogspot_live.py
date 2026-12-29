@@ -118,13 +118,23 @@ def test_a_blog_without_an_answer_keeps_its_old_list_and_an_hour_of_peace(clock,
 
 
 def test_blogs_that_hang_cost_no_more_than_the_time_given(clock, web):
-    hang, real = threading.Event(), web.pages[FEED]
+    hang, real, before = threading.Event(), web.pages[FEED], set(threading.enumerate())
     web.pages[FEED] = lambda: hang.wait(20) and real
     web.pages[f"{MOOR}/2023/05/old-lamp.html"] = lambda: hang.wait(20) and LAMP
     start = L._tick()
     assert L.found(web, B._post, lamp, 0.6) == [OLD, (NEW[0], "New Lamp, again")]  # OLD could not be opened in time, and is shown
     assert L._tick() - start < 3
     hang.set()
+    for t in set(threading.enumerate()) - before:  # they still write their lists: not into the next test's
+        t.join(5)
+
+
+def test_a_write_that_fails_leaves_nothing_behind(clock, monkeypatch, tmp_path):
+    def refuse(*_a):
+        raise PermissionError("another program reads it")
+    monkeypatch.setattr("os.replace", refuse)
+    L._store("blogs", FEED, {"until": clock.now + 5, "pages": []}, L._load())
+    assert list((tmp_path / "cache").iterdir()) == []
 
 
 def test_a_broken_cache_is_no_cache(clock, web):

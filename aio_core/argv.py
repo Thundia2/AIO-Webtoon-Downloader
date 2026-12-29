@@ -53,9 +53,9 @@ NET_DEFAULTS = {
 }
 
 NETWORK_PRESETS = {
-    "high": {"imageConcurrency": 6, "imageWorkers": 3, "imagePrefetchParallel": 2, "imagePrefetchDepth": 2, "searchParallelism": 5},
-    "balanced": {"imageConcurrency": 4, "imageWorkers": 2, "imagePrefetchParallel": 1, "imagePrefetchDepth": 1, "searchParallelism": 3},
-    "low": {"imageConcurrency": 2, "imageWorkers": 1, "imagePrefetchParallel": 1, "imagePrefetchDepth": 1, "searchParallelism": 2},
+    "high": {"imageConcurrency": 6, "imageWorkers": 3, "imagePrefetchParallel": 2, "imagePrefetchDepth": 2, "searchParallelism": 5, "searchMaxSites": 16},
+    "balanced": {"imageConcurrency": 4, "imageWorkers": 2, "imagePrefetchParallel": 1, "imagePrefetchDepth": 1, "searchParallelism": 3, "searchMaxSites": 8},
+    "low": {"imageConcurrency": 2, "imageWorkers": 1, "imagePrefetchParallel": 1, "imagePrefetchDepth": 1, "searchParallelism": 2, "searchMaxSites": 4},
 }
 
 # Max-CPU level -> --max-cpu-percent. 100 = no budget (the flag is omitted).

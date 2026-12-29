@@ -26,9 +26,9 @@ export const NET_DEFAULTS = {
 
 // Hard-override presets. MUST match aio_core/argv.py NETWORK_PRESETS.
 export const NETWORK_PRESETS = {
-  high: { imageConcurrency: 6, imageWorkers: 3, imagePrefetchParallel: 2, imagePrefetchDepth: 2, searchParallelism: 5 },
-  balanced: { imageConcurrency: 4, imageWorkers: 2, imagePrefetchParallel: 1, imagePrefetchDepth: 1, searchParallelism: 3 },
-  low: { imageConcurrency: 2, imageWorkers: 1, imagePrefetchParallel: 1, imagePrefetchDepth: 1, searchParallelism: 2 },
+  high: { imageConcurrency: 6, imageWorkers: 3, imagePrefetchParallel: 2, imagePrefetchDepth: 2, searchParallelism: 5, searchMaxSites: 16 },
+  balanced: { imageConcurrency: 4, imageWorkers: 2, imagePrefetchParallel: 1, imagePrefetchDepth: 1, searchParallelism: 3, searchMaxSites: 8 },
+  low: { imageConcurrency: 2, imageWorkers: 1, imagePrefetchParallel: 1, imagePrefetchDepth: 1, searchParallelism: 2, searchMaxSites: 4 },
 };
 
 // Max-CPU presets → --max-cpu-percent value. MUST match aio_core/argv.py CPU_PRESETS.
@@ -74,7 +74,7 @@ export function networkPreviewText(level, fastImagePath = true) {
   if (lvl === "unlimited") return null;
   const p = NETWORK_PRESETS[lvl];
   const curl = fastImagePath ? `curl_cffi ${p.imageConcurrency} · ` : "";
-  return `${curl}workers ${p.imageWorkers} · prefetch ${p.imagePrefetchParallel}×${p.imagePrefetchDepth} · search ${p.searchParallelism}`;
+  return `${curl}workers ${p.imageWorkers} · prefetch ${p.imagePrefetchParallel}×${p.imagePrefetchDepth} · search ${p.searchMaxSites} sites`;
 }
 
 // One-line effect preview under the Max-CPU dropdown, e.g. "~50% of CPU cores".

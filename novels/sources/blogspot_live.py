@@ -19,7 +19,6 @@ import json
 import os
 import queue
 import re
-import tempfile
 import threading
 import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
@@ -27,6 +26,7 @@ from urllib.parse import urlsplit
 
 from novels.sources import blogger_list as rule
 from novels.sources.blogspot_index import BLOGS, HIDDEN, NOVELS
+from works import store
 
 HOUR = 3600.0
 DAY = 24 * HOUR
@@ -155,12 +155,7 @@ def _store(kind: str, key: str, value: dict, cache: Dict[str, Any]) -> None:
         data[kind][key] = value
         data["lists"] = {k: x for k, x in data["lists"].items() if not _stale(x)}
         data["blogs"] = {k: x for k, x in data["blogs"].items() if k in BLOGS}
-        folder = os.path.dirname(PATH)
         try:
-            os.makedirs(folder, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(dir=folder, suffix=".tmp")
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False)
-            os.replace(tmp, PATH)
+            store.write(PATH, data)
         except OSError:
             pass  # asked again next time

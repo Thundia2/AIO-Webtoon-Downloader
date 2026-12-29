@@ -6,7 +6,10 @@
 // A list somebody is reading is not changed under them: SearchTab keeps the results
 // it shows until a click, and offers the newer ones on a line (user decision
 // 2026-12-23): also when no site is new but ratings or the order changed, since cards
-// would move under the pointer. What only corrects notices comes in at once.
+// would move under the pointer. What only corrects notices comes in at once. So does all
+// that follows results with `pending`, the kinds a running search has still to bring
+// (aio_search_cli.py _novel_work): the comics go below the novels that are shown, and a pasted
+// link's title comes before any of them.
 //
 // Pure; no imports, so a test can load it with node.
 // ============================================================
@@ -25,7 +28,7 @@ const listOf = (r) => JSON.stringify([r.candidates || [], r.novels || [], r.winn
 
 /** Which results to show: `latest`, unless that would change a list already read. */
 export function resultsToShow(shown, latest) {
-  if (!latest || !shown || shown === latest || isEmpty(shown)) return latest || null;
+  if (!latest || !shown || shown === latest || isEmpty(shown) || shown.pending?.length) return latest || null;
   return listOf(shown) === listOf(latest) ? latest : shown;
 }
 
@@ -40,8 +43,9 @@ const STATE_WORDS = {
 export const stateWords = (state) => STATE_WORDS[state] || "working";
 
 /** The sites the search itself is still at work on. In state "person" it only listens
- *  for a check the user may pass (lib/checks.js leftOutChecks): those are left out, for now. */
-export const atWork = (waiting) => (waiting || []).filter((w) => w.state !== "person");
+ *  for a check the user may pass (lib/checks.js leftOutChecks), in "paused" for a click that has the
+ *  site asked after all (SearchTab.jsx PausedSites): those are left out, for now. */
+export const atWork = (waiting) => (waiting || []).filter((w) => w.state !== "person" && w.state !== "paused");
 
 /** The notices of sites no longer in work (`waiting`: atWork's): one still in work is not left out. */
 export function settled(list, waiting) {

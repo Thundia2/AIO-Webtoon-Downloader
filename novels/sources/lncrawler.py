@@ -328,6 +328,14 @@ class LnCrawler(Source):
         named = "house" if parts[2:3] == [_HOUSE] else "mirrors" if parts[2:] else ""
         return quote(parts[1], safe="%"), ours or named, novel if ours else ""
 
+    def same(self, a: str, b: str) -> bool:
+        """A search result can come without its kind or its id (search `other`)."""
+        try:
+            (slug, kind, sid), (slug_b, kind_b, sid_b) = self._link(a), self._link(b)
+        except SourceError:
+            return False
+        return (sid == sid_b if sid and sid_b else slug == slug_b) and (not kind or not kind_b or kind == kind_b)
+
     def series(self, url: str, net: Net) -> Series:
         slug, kind, wanted = self._link(url)
         novel = self._ask(net, f"{slug}/")

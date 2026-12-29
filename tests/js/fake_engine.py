@@ -72,7 +72,7 @@ if "--search" in sys.argv:
         "tested_sites": ["fakesite", "deadsite"], "argv": sys.argv[1:]})
     if "--search-stream" in sys.argv:
         print('\x1e{"waiting": [{"site": "checked", "label": "Checked", "state": "passing"}], "results": ' + result + "}", flush=True)
-        print('\x1e{"waiting": []}', flush=True)
+        print('half a line\x1e{"waiting": []}', flush=True)  # another thread's text, not ended yet
         print("\x1enot a record", flush=True)
     else:
         print(result, flush=True)

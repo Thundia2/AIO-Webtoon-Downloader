@@ -324,6 +324,13 @@ class Source:
         to download. [] only when the site says that it found nothing."""
         raise NotImplementedError
 
+    def same(self, a: str, b: str) -> bool:
+        """Two addresses of this site lead to one series: a pasted link's (Series.url) and the search's
+        (Hit.url). Never raises. For a site where one series can have several."""
+        from .registry import canonical
+
+        return canonical(a).rstrip("/") == canonical(b).rstrip("/")
+
     def again(self, name: str, net: Net) -> list:
         """`search` for another name of the series, after a `search` by this same object. A source
         with `whole_list` answers from the list that `search` fetched, without a request."""

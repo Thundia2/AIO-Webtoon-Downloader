@@ -54,7 +54,7 @@ export function passedAt(state, pages) {
  *   todo   [{name, page, listening, answered}]: the user can pass it; listening = the search
  *          then adds the site by itself (it is still in `waiting`, state "person"); answered =
  *          its results are here, but the check kept it from being asked for the series' other
- *          names (novels/search.py errors)
+ *          names (novels/search.py errors), or for its title where a pasted link's entry is shown
  *   again  names: passed since the search began, but it no longer listens
  * A site that searched for comics and novels is one site.
  */
@@ -63,7 +63,7 @@ export function leftOutChecks({ health, novelErrors, waiting, checks, startedAt 
     ...(Array.isArray(health) ? health : []).filter((h) => h?.status === "needs_check")
       .map((h) => ({ site: h.site, name: h.display_name || h.site, page: h.page, refused: h.pass_refused === true })),
     ...(Array.isArray(novelErrors) ? novelErrors : []).filter((e) => e?.kind === "check" && (e.page || !e.answered))
-      .map((e) => ({ site: e.site, name: e.label || e.site, page: e.page, answered: e.answered === true, at: e.at, refused: e.pass_refused === true })),
+      .map((e) => ({ site: e.site, name: e.label || e.site, page: e.page, answered: e.answered === true || e.pasted === true, at: e.at, refused: e.pass_refused === true })),
   ];
   const person = new Set((waiting || []).filter((w) => w.state === "person").flatMap((w) => [w.site, w.label]));
   const out = { stuck: [], refused: [], todo: [], again: [] };

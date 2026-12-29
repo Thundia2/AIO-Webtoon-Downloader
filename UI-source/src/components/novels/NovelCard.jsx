@@ -39,11 +39,10 @@ export default function NovelCard({ hit, suggested, otherCovers, text, lane, own
         ) : (
           <BookOpen className="h-10 w-10 text-muted-foreground/40" />
         )}
-        {suggested && (
-          <span className="absolute left-1.5 top-1.5 rounded-full bg-primary px-2 py-px text-[10px] font-medium leading-4 text-primary-foreground shadow-sm">
-            Suggested
-          </span>
-        )}
+        <div className="absolute left-1.5 top-1.5 flex flex-col items-start gap-1">
+          {suggested && <Pill>Suggested</Pill>}
+          {hit.pasted && <Pill title="The novel whose link you searched for">Your link</Pill>}
+        </div>
       </div>
 
       <div className="flex flex-1 flex-col gap-1.5 px-2.5 py-2">
@@ -84,6 +83,14 @@ export default function NovelCard({ hit, suggested, otherCovers, text, lane, own
         )}
       </div>
     </div>
+  );
+}
+
+function Pill({ children, title }) {
+  return (
+    <span title={title} className="rounded-full bg-primary px-2 py-px text-[10px] font-medium leading-4 text-primary-foreground shadow-sm">
+      {children}
+    </span>
   );
 }
 

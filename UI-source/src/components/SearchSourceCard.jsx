@@ -173,11 +173,18 @@ export default function SearchSourceCard({
         {/* Official-publisher badge — top-left when this site has any
             licensed chapters per winner_chapter_map. Gold-tinted via
             warning variant since success is reserved for "good quality". */}
-        {officialPublisher && (
-          <div className="absolute top-1.5 left-1.5">
-            <Badge variant="warning" className="text-[9px] px-1.5 py-0 leading-tight">
-              ★ {officialPublisher}
-            </Badge>
+        {(officialPublisher || source.pasted) && (
+          <div className="absolute top-1.5 left-1.5 flex flex-col items-start gap-1">
+            {source.pasted && (
+              <Badge variant="default" className="text-[9px] px-1.5 py-0 leading-tight bg-background/90" title="The series page whose link you searched for">
+                Your link
+              </Badge>
+            )}
+            {officialPublisher && (
+              <Badge variant="warning" className="text-[9px] px-1.5 py-0 leading-tight">
+                ★ {officialPublisher}
+              </Badge>
+            )}
           </div>
         )}
 

@@ -17,7 +17,7 @@ import org.json.JSONObject
 
 object Contract {
     /** Sent in core.hello; the core refuses a host generated from another contract. */
-    const val CONTRACT_HASH = "9b4783cb8a3bc24c"
+    const val CONTRACT_HASH = "7ec4312ca95ef2b1"
     const val PROTOCOL = 1
 
     const val ASSET_HOST = "appassets.androidplatform.net"
@@ -93,6 +93,7 @@ object Contract {
         "core.runs.clearFinished",
         "core.runs.clearLog",
         "core.runs.logTail",
+        "core.search.askSite",
         "core.search.cancel",
         "core.search.cancelCompare",
         "core.search.clearLogs",

@@ -139,6 +139,7 @@ class TestHouseCopy(_Both):
 
 
 class TestMirrors(_Both):
+    unlike = True  # it finds the house copy
     links = {f"{SITE}/novelphoenix-com": ID, MIRRORS: ID, f"{SITE}/novelphoenix-com/chapter/4": ID, f"{SITE}/novelfull-com/chapterlist": ID,
              f"{SITE}/lnori-com": ID}
     labels = tuple(f"Chapter {i} - {w}" for i, w in enumerate("Wick Oil Soot Glass Stairs Door Snow Tracks Den Teeth Ash Embers".split(), 1) if i != 10)

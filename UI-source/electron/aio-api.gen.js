@@ -313,6 +313,9 @@
     getSearchState: () => core("core.search.state", {}),
     // Empty the session's log feed.
     clearSearchLogs: () => core("core.search.clearLogs", {}),
+    // End the pause of a novel site that searches leave out because it did not answer. A search
+    // that still lists it as waiting (state "paused") asks it at once and adds what it finds.
+    askNovelSite: (site) => core("core.search.askSite", { site: site }),
     // Which chapters each source of one search row has. row = {kind: "comic" | "novel", title,
     // language, sources: [{site, url, and of a novel label, title, lane}]}. Resolves {compare:
     // {kind, map | scales, unread}} (aio_search_cli.py run_compare_mode), {cancelled: true} or
@@ -426,10 +429,11 @@
     // Device Sync pushes {kind, …}; mirror: src/hooks/useDeviceSync.js.
     onSyncEvent: on("sync-event"),
     // Search session events, each with seq: started {searchId, query, opts, startedAt} / lines
-    // {searchId, lines:[{line, level, ts}]} / done {searchId, status, results, error,
-    // siteHealth, waiting}, again whenever the results grow / waiting {searchId, waiting}: the
-    // sites still being got past a check, [{site, label, state}] / logsCleared / snapshot
-    // {snapshot} (a restored session after a core restart).
+    // {searchId, lines:[{line, level, ts}]} / partial {searchId, results, waiting}: what a
+    // running search has so far / done {searchId, status, results, error, siteHealth, waiting},
+    // again whenever the results grow / waiting {searchId, waiting}: the sites still being got
+    // past a check, [{site, label, state}] / logsCleared / snapshot {snapshot} (a restored
+    // session after a core restart).
     onSearchProgress: on("search-progress"),
     // getChecksState's answer, whole, after every change (hooks/useChecks.js).
     onChecksProgress: on("checks-progress"),

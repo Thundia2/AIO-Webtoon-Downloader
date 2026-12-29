@@ -90,7 +90,7 @@ def run(feed, diag=None, **kw):
                          diagnostics=diag if diag is not None else {}, **kw)
 
 
-def until(cond, seconds=5.0):
+def until(cond, seconds=30.0):
     end = time.monotonic() + seconds
     while not cond():
         assert time.monotonic() < end, "timed out"
@@ -301,21 +301,26 @@ def test_a_site_passed_while_pages_are_compared_waits_to_be_rated(world, monkeyp
 
 @pytest.mark.parametrize("ends, want", [("error", ("down", "late_fanout")), ("slow", ("slow", "slow_fanout"))])
 def test_a_late_site_keeps_the_verdict_it_earned(world, monkeypatch, ends, want):
+    hold = threading.Event()  # it ends after the phase, however slow this machine is
+
     class Late(Site):
         def search(self, *a, **k):
-            hits = super().search(*a, **k)
+            self.thread = threading.current_thread()
+            assert hold.wait(60)
             if ends == "error":
                 raise RuntimeError("timed out")
-            return hits
+            return super().search(*a, **k)
 
-    monkeypatch.setattr(so, "_FANOUT_DEADLINE_S", 0.2)
+    monkeypatch.setattr(so, "_FANOUT_DEADLINE_S", 2.0)  # for the others to answer
     if ends == "slow":
         monkeypatch.setattr(so, "SEARCH_SLOW_FANOUT_S", 0.5)
     world.gate.clear()
-    world.use(Site("open"), Late("late", delay=0.8), Site("walled", check=True))
+    late = Late("late")
+    world.use(Site("open"), late, Site("walled", check=True))
     feed, diag = check_feed.CheckFeed(), {}
     run(feed, diag)
-    time.sleep(0.9)
+    hold.set()
+    late.thread.join(30)
     world.gate.set()
     until(lambda: feed.found("comic"))
     feed.regroup()
@@ -580,6 +585,111 @@ def test_a_novel_site_is_asked_again_and_the_others_are_not(world, search, monke
     assert all(h["why"].count("most chapters") <= 1 for h in last["novels"])
 
 
+@pytest.fixture
+def sent(monkeypatch):
+    """The records that a streamed search has printed so far, [(waiting, results or None, more)]: a test
+    waits for one with until(), not for a time in which it should have come."""
+    out, real = [], cli._Records.send
+
+    def send(self, waiting, results=None, more=""):
+        real(self, waiting, results, more)
+        out.append((waiting, results, more))
+    monkeypatch.setattr(cli._Records, "send", send)
+    return out
+
+
+@pytest.fixture
+def both(world, search, sent, monkeypatch):
+    """both(*sources, comics=, **flags): the records of a streamed search for both kinds whose comic
+    side runs `comics` first (novels_shown: until the novels are on screen); novels of an answered source
+    are not read. comics_in: set when the comics are through."""
+    monkeypatch.setattr("novels.search._probe", lambda *a: None)
+    monkeypatch.setattr(check_feed, "LOOK_EVERY_S", 0.02)
+    real = cli.search_all
+
+    def go(*sources, comics, **flags):
+        monkeypatch.setattr(cli, "novel_sources", lambda: [(Site(s.site), s) for s in sources])
+        monkeypatch.setattr(cli, "search_all", lambda *a, **k: (comics(k["check_feed"]), real(*a, **k), go.comics_in.set())[1])
+        return search(**{"search_stream": True, "search_kind": "both", **flags})
+    go.novels_shown = lambda _feed: until(lambda: any(more == "work" for _w, _r, more in sent))
+    go.comics_in = threading.Event()
+    return go
+
+
+def novel_source(site, *titles, check=False, bad=None):
+    from novels.search import Hit
+    from novels.sources import Check, Source
+
+    class Novels(Source):
+        keeps = frozenset()
+
+        def search(self, query, net):
+            if check and f"{site}.test" not in PASSED:
+                cf_state.note_check(f"https://{site}.test/s")
+                raise Check("behind a check")
+            return [Hit(site=site, url=f"https://{site}.test/{t}", title=t, **(bad or {})) for t in titles]
+    s = Novels()
+    s.site = site
+    return s
+
+
+def test_the_novels_are_shown_while_the_comics_are_searched(world, both):
+    world.use(Site("open"))
+    got = records(both(novel_source("n", QUERY), comics=both.novels_shown))
+    assert [r.get("more") for r in got] == ["work", None], "nothing is sent that says nothing new"
+    first, last = (r["results"] for r in got)
+    assert [h["site"] for h in first["novels"]] == ["n"] and first["pending"] == ["comics"] and first["candidates"] == []
+    assert first["query"] == QUERY and "site_health" not in first and "tested_sites" not in first
+    assert "pending" not in last and last["novels"] == first["novels"] and found_sites_json(last["candidates"]) == {"open"}
+
+
+def test_that_no_novel_was_found_is_shown_early_too(world, both):
+    world.use(Site("open"))
+    first = records(both(novel_source("n"), comics=both.novels_shown))[0]
+    assert first["more"] == "work" and first["results"]["novels"] == [] and first["results"]["novel_errors"] == []
+
+
+def test_comics_that_are_in_first_wait_for_the_novels(world, both, monkeypatch):
+    slow = novel_source("n", QUERY)
+    ask = slow.search
+    monkeypatch.setattr(slow, "search", lambda q, net: (both.comics_in.wait(30), time.sleep(0.3), ask(q, net))[2])
+    world.use(Site("open"))
+    (only,) = records(both(slow, comics=lambda _feed: None))
+    assert "more" not in only and len(only["results"]["novels"]) == 1 and found_sites_json(only["results"]["candidates"]) == {"open"}
+
+
+def test_only_a_streamed_search_for_both_is_shown_in_parts(world, both):
+    world.use(Site("open"))
+    whole = json.loads(both(novel_source("n", QUERY), comics=lambda _feed: time.sleep(0.3), search_stream=False))
+    assert "pending" not in whole and len(whole["novels"]) == 1 and found_sites_json(whole["candidates"]) == {"open"}
+    (only,) = records(both(novel_source("n", QUERY), comics=lambda _feed: None, search_kind="novels"))
+    assert "more" not in only and "pending" not in only["results"]
+
+
+def test_the_checks_of_novel_sites_go_on_beside_the_comics(world, both, sent):
+    """The indicator moves while the comics are searched; what they bring joins after those."""
+    world.use(Site("open"))
+    world.gate.clear()
+
+    def comics(feed):
+        for state in ("passing", "found"):
+            until(lambda: any(w["state"] == state for waiting, _r, more in sent if more == "work" for w in waiting))
+            world.gate.set()
+    got = records(both(novel_source("n", QUERY), novel_source("walled", QUERY, check=True), comics=comics))
+    work = [r for r in got if r.get("more") == "work"]
+    states = [w["state"] for r in work for w in r["waiting"]]
+    assert "passing" in states and states[-1] == "found" and got.index(work[-1]) == len(work) - 1, "no work after the end"
+    last = [r["results"] for r in got if "results" in r][-1]
+    assert {h["site"] for h in last["novels"]} == {"n", "walled"} and got[-1]["waiting"] == [] and "more" not in got[-1]
+
+
+def test_without_a_browser_the_parts_come_too(world, both, monkeypatch):
+    monkeypatch.setattr(cli.check_feed, "for_search", lambda *a, **k: None)
+    world.use(Site("open"))
+    mark, whole = both(novel_source("n", QUERY), comics=both.novels_shown).split("\n", 1)
+    assert json.loads(mark[1:])["more"] == "work" and found_sites_json(json.loads(whole)["candidates"]) == {"open"}
+
+
 def test_the_indicator_goes_on_while_pages_are_compared(world, search, monkeypatch):
     world.use(Site("open"), Site("walled", check=True))
     world.gate.clear()
@@ -687,7 +797,8 @@ def test_a_block_behind_the_check_is_named_instead_of_it(world, search, monkeypa
     walled = Site("walled", check=True)
     monkeypatch.setattr(cli, "novel_sources", lambda: [(walled, Walled())])
     world.use(Site("open"), walled)
-    results = [r["results"] for r in records(search(search_stream=True, search_kind="both")) if "results" in r]
+    # Without what is shown while the comics are searched: that knows nothing of their sites.
+    results = [r["results"] for r in records(search(search_stream=True, search_kind="both")) if "results" in r and "more" not in r]
 
     def said(r):
         return [e["status"] for e in r["site_health"]], [e["kind"] for e in r["novel_errors"]]

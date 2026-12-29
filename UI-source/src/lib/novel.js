@@ -354,7 +354,7 @@ export function sourcesText(hits) {
   return sites === hits.length ? of : `${hits.length} entries from ${of}`;
 }
 
-// What speaks for and against one result. A pasted link comes without either list.
+// What speaks for and against one result. A pasted link beside a search for comics comes without either list.
 export function hitNotes(hit) {
   const lacks = hit.lacks?.length ? hit.lacks : hit.locked > 0 ? [`${hit.locked.toLocaleString("en-US")} locked`] : [];
   return { why: hit.why || [], lacks };

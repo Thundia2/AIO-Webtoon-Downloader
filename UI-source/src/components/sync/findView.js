@@ -6,7 +6,7 @@
 // Rows come from the batch runner (electron/sync/find-sources.js, persisted
 // per target; the hook keeps them in findRows[targetId] by folder):
 //   {folder, query, include, state, candidates[≤5], pickUrl, multiSource,
-//    pinnedUrl, skip, error, searchedAt, nameSources?, namesFailed?}
+//    pinnedUrl, skip, error, searchedAt, searched?, nameSources?, namesFailed?}
 //   candidate {title, canonicalTitle, year, best, sources[every site],
 //              work?, unclear?, onlyMatch?}
 //   source {site, url, title, cover, rating, chapters, qualityBasis,
@@ -218,7 +218,7 @@ export function aliasFor(target, folder) {
 /** A stored row's matches without what the user has taken out of its series in the Search tab since
  * ("Not this series"); a site the user picked in the sheet stays. */
 function _withoutTakenOut(row, takenOut) {
-  const out = (c, s) => s.url !== row.pickUrl && isTakenOut(takenOut, "comic", { site: s.site, url: s.url, work: c.work }, row.query);
+  const out = (c, s) => s.url !== row.pickUrl && isTakenOut(takenOut, "comic", { site: s.site, url: s.url, work: c.work }, row.searched || row.query);
   return (row.candidates || []).flatMap((c) => {
     const sources = (c.sources || []).filter((s) => s && !out(c, s));
     if (sources.length === (c.sources || []).length) return [c];

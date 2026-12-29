@@ -44,13 +44,19 @@ def is_fan_tag(genre: str) -> bool:
     return bool(re.fullmatch(r"\s*fan[\s-]*fic(?:tion|s)?\s*", genre, re.I))
 
 
-def split_title(s: str) -> Tuple[str, str]:
-    """(comparable words, "ln" | "wn" | "fan" | "")."""
+def bare_title(s: str) -> Tuple[str, str]:
+    """(the title as people type it, "ln" | "wn" | "fan" | ""): what other sites are asked for."""
     s, mark = _MTL.sub("", _plain(s)) or _plain(s), ""
     for name, pattern in _MARKS:
         rest = pattern.sub(" ", s).strip()
         if rest and rest != s:
             s, mark = rest, mark or name
+    return " ".join(s.split()), mark
+
+
+def split_title(s: str) -> Tuple[str, str]:
+    """(comparable words, "ln" | "wn" | "fan" | "")."""
+    s, mark = bare_title(s)
     return _words(s), mark
 
 

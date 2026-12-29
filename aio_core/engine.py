@@ -27,8 +27,8 @@ none of them saw the others. Lanes:
   sweep         checkAllConcurrency (≤8)   1         site-aware (main.js claimNext, ported);
                                                      one novel list per site at a time
   sync-search   1                          2         only while no sweep is active and no
-                                                     Search-tab search is without its
-                                                     results yet (find-sources'
+                                                     Search-tab search is at work
+                                                     (Op.delivered; find-sources'
                                                      isBlocked rule, grep it in electron/sync/)
 
 Exclusive holds: `profile:<site>` for list ops on sites whose handler drives a
@@ -109,8 +109,7 @@ class Op:
     novel: bool = False  # reads a novel's list (_pick)
     holds: tuple = ()
     on_lines: Optional[Callable[[list], None]] = None
-    # One record the op printed (core.engine.record). A search that has given one has
-    # its results on screen and only goes on passing checks (`delivered`).
+    # One record the op printed (core.engine.record).
     on_record: Optional[Callable[[dict], None]] = None
     on_done: Optional[Callable[[dict], None]] = None
     # Called on the actor thread when the op is granted (before the host call):
@@ -122,6 +121,8 @@ class Op:
     seq: int = 0
     state: str = "queued"  # queued | running
     cancel_requested: bool = False
+    # Its last record says that it has done its work and only goes on passing checks. False again
+    # when a later one says more: "work" (aio_search_cli.py _Records). Twin: engine-host.js.
     delivered: bool = False
     idle: bool = False  # module header, "Only an IDLE op"
 
@@ -181,12 +182,13 @@ class EngineModel:
             return []
         return [("done", op, reply)] + self.pump()
 
-    def delivered(self, op_id: str) -> list:
-        """The op gave its first record: what waited for the search may start."""
+    def set_delivered(self, op_id: str, delivered: bool) -> list:
+        """After every record. Once true, what waited for the search may start; what has started
+        goes on when it turns false."""
         op = self.running.get(op_id)
-        if op is None or op.delivered:
+        if op is None or op.delivered == delivered:
             return []
-        op.delivered = True
+        op.delivered = delivered
         return self.pump()
 
     def set_idle(self, op_id: str, idle: bool) -> Optional[list]:
@@ -419,7 +421,7 @@ class Engine:
             return
         if op.on_record:
             op.on_record(record)
-        self._apply(self.model.delivered(op_id))
+        self._apply(self.model.set_delivered(op_id, record.get("more") != "work"))
 
     def _apply(self, effects: list, changed: bool = False) -> None:
         for eff in effects:

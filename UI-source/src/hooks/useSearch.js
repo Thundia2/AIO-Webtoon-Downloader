@@ -72,6 +72,8 @@ export function useSearch({ flushInterval }) {
   // results: parsed JSON from `aio-dl.py --search --search-json`, or null. They can
   // be replaced by fuller ones while status is "done": `waiting` = the sites the
   // search is still getting past a check, [{site, label, state}] (aio_core/search.py).
+  // They can be there while it is "running" too, with `pending`: the kinds to come
+  // (["comics"]; of a pasted link first all kinds, with nothing but `link`). A cancel or an error keeps those.
   // startedAt: ms, to tell whether a check was passed since (lib/checks.js).
   const [searchState, setSearchState] = useState(IDLE);
   // stderr lines of the current search (and, once it ends, of the most recent
@@ -149,6 +151,10 @@ export function useSearch({ flushInterval }) {
       case "lines":
         if (ev.searchId !== currentIdRef.current) return;
         for (const l of ev.lines || []) pendingSearchLogsRef.current.push(toLogLine(l));
+        break;
+      case "partial":
+        if (ev.searchId !== currentIdRef.current) return;
+        setSearchState((prev) => ({ ...prev, status: "running", results: ev.results ?? null, waiting: ev.waiting ?? [] }));
         break;
       case "done":
         if (ev.searchId !== currentIdRef.current) return;

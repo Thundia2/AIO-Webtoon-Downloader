@@ -2847,7 +2847,9 @@ export default function SettingsTab({ settings, settingsLoaded = true, onSave, o
         <p className="text-[11px] text-muted-foreground leading-snug">
           Disabled sites are skipped during search <strong>and</strong> as multi-source
           download fallbacks — use this for sites that are unreachable or slow on your
-          connection. The search runs faster without them. Changes here save immediately.
+          connection. The search runs faster without them. A site with both comics and
+          novels is left out for both. The link of a series there can still be searched.
+          Changes here save immediately.
         </p>
 
         {/* Current disabled list */}

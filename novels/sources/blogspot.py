@@ -705,6 +705,10 @@ class Blogspot(Source):
         of the query's words, in any order, the last one also begun."""
         return self._found(query, net)
 
+    def same(self, a: str, b: str) -> bool:
+        """A page in common: a link names every page of its novel, a search result the one it found."""
+        return bool(set(_Link(a).pages) & set(_Link(b).pages))
+
     def again(self, name: str, net: Net) -> List[Hit]:
         return self._found(name, None)
 

@@ -60,9 +60,9 @@ Line rules (runs-host.js `_pipe` / `_line`, engine-host.js `_exec` / `_line`):
 UTF-8 decoded incrementally (a character split across reads survives), split
 on \\r?\\n, the partial last line kept, delivered as a tail line at EOF. On a
 run's stdout a line is a record when its FIRST \\x1e is followed by a JSON
-object; text before the mark is a log line first. A stream op's stdout line that
-starts with \\x1e is a record too (a search's results while it still passes checks):
-`core.engine.record`, left out of the reply's stdout. Log text goes through
+object; text before the mark is a log line first. A stream op's records are found the
+same way (a search's results while it goes on, maybe behind what another thread was
+printing): `core.engine.record`; only the text before the mark is in the reply's stdout. Log text goes through
 logfilter.py (download_line / op_line), the node-compared twin of log-filter.js.
 
 Twin check: tests/js/host_scenarios.json is read by this module's tests AND by
@@ -493,10 +493,10 @@ class ProcEngine:
             if tail is not None:
                 whole, op.out_buf = [*whole, op.out_buf], ""
             for raw in whole:
-                rec = parse_record(raw)[1] if raw.startswith(EVENT_MARK) else None
-                if rec is None:
-                    op.stdout.append(raw)
-                else:
+                before, rec = parse_record(raw)
+                if before:
+                    op.stdout.append(before)
+                if rec is not None:
                     self._report("core.engine.record", {"opId": op.job_id, "record": rec})
             return
         if text:

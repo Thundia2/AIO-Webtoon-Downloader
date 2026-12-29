@@ -52,6 +52,7 @@ except Exception:
 import threading
 import time
 import traceback
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any, Callable, List, Optional
 
@@ -60,16 +61,16 @@ import requests
 from concurrent.futures import ThreadPoolExecutor, wait
 from urllib.parse import urlparse
 
-from novels.sources.registry import canonical, is_novel_link
-from sites import get_handler_by_name, get_handler_for_url, novel_sources
-from sites.base import (
-    NovelNotSupportedError, SearchHit, SiteBusyError, is_placeholder_chapter, locked_kind, readable_chapters,
-)
+from novels import pauses
+from novels.sources.registry import label as novel_label
+from sites import get_handler_by_name, get_handler_for_url, novel_sources, series_link
+from sites.base import SiteBusyError, is_placeholder_chapter, locked_kind, readable_chapters
 from sites.chapter_merger import _extract_chapter_num, align_chapter_lists, group_chapters_for_download
 from sites.fetch_memo import FetchMemo
 from sites import cf_pass as _cf_pass
 from sites import cf_state, check_feed
 from sites.http_session import create_http_session
+from sites.series_link import alt_names as _primary_alt_names, comic_hit as _primary_hit
 from sites.search_orchestrator import (
     same_page,
     release_own_browsers,
@@ -78,26 +79,13 @@ from sites.search_orchestrator import (
     DEFAULT_PER_SITE_TIMEOUT_S,
     ImageQualityCache,
     ProbeFailureCache,
+    SEARCH_SLOW_FANOUT_S,
     SeriesCandidate,
+    candidate_of_link,
     best_title_of,
     search_all,
     source_rank_key,
 )
-
-
-# Host suffix → handler name for URL-mode --search. The conceptual boundary is
-# "sites whose keyword search is unreliable or dead," so pasting a series URL is
-# the only reliable way to force the site into cross-site comparison:
-#   - mangafire: typeahead is intermittent.
-#   - comix: the keyword API is signed + encrypted (403 "Missing token."), so
-#     ComixSiteHandler.search() returns []; a /title/ URL resolves via the SSR
-#     #initial-data blob (plain HTTP, no browser). See sites/comix.py.
-# Add a host here (and, if its get_chapters is expensive, a count branch below)
-# to extend the feature.
-_URL_SEED_HOSTS = {
-    "mangafire.to": "mangafire",
-    "comix.to": "comix",
-}
 
 
 def parse_disable_sites(args) -> set:
@@ -108,170 +96,6 @@ def parse_disable_sites(args) -> set:
     handler.name (the JSON 'site' field) everywhere."""
     raw = getattr(args, "disable_sites", None) or ""
     return {s.strip().lower() for s in raw.split(",") if s.strip()}
-
-
-def _try_extract_seed_hit(query: str, fetch_memo=None) -> Optional[SearchHit]:
-    """If `query` is a URL for a URL-seedable site, scrape it into a SearchHit.
-
-    The "URL-mode --search" feature (originally MangaFire-only) exists for sites
-    whose keyword search can't be relied on: paste a series URL and that site is
-    GUARANTEED to participate in cross-site comparison. Supported hosts live in
-    _URL_SEED_HOSTS; other sites' search is reliable enough that URL-mode adds
-    no value there.
-
-    ``fetch_memo`` (sites/fetch_memo.py, 2026-07-12): when provided, the
-    context (and, for mangafire, the chapter list) this resolution already
-    fetched is pre-registered so the probe and winner-fetch phases reuse
-    it instead of re-fetching. The seed's bare requests.Session is
-    deliberately NOT registered as the memo scraper — it was configured with
-    args=None and would drift from the args-configured scrapers the other
-    phases build.
-
-    Returns None if `query` isn't a URL — the caller proceeds with normal
-    title-based search using `query` as-is. Raises SystemExit if the URL is a
-    seedable host that can't be resolved (bad slug, network error), OR is a URL
-    for an unsupported host — the user passed a URL expecting a seed, so fail
-    loudly rather than silently treat the raw URL as a search string.
-    """
-    if not query:
-        return None
-    q = query.strip()
-    if not q.lower().startswith(("http://", "https://")):
-        return None
-    try:
-        parsed = urlparse(q)
-    except Exception:
-        return None
-    host = (parsed.netloc or "").lower()
-    site = next(
-        (
-            name
-            for suffix, name in _URL_SEED_HOSTS.items()
-            if host == suffix or host.endswith("." + suffix)
-        ),
-        None,
-    )
-    if site is None:
-        supported = ", ".join(sorted(_URL_SEED_HOSTS))
-        sys.exit(
-            f"--search received a URL but URL-mode is only supported for: "
-            f"{supported} (those sites' keyword search is unreliable/dead). "
-            f"Got host: {host!r}. For other sites, search by title."
-        )
-    # Resolve the URL via the handler's fetch_comic_context. Both supported
-    # handlers extract the id from the URL themselves (mangafire: new/old shape;
-    # comix: slug hid) and populate the comic dict — mangafire via a plain JSON
-    # GET, comix via the SSR #initial-data blob. No browser in either path.
-    handler = get_handler_by_name(site)
-    if handler is None:
-        sys.exit(f"{site} handler unavailable")
-    session = requests.Session()
-    try:
-        handler.configure_session(session, None)
-    except Exception:
-        pass
-
-    def _mk(url, scraper):
-        return scraper.get(url, timeout=30)
-
-    try:
-        ctx = handler.fetch_comic_context(q, session, _mk)
-    except Exception as exc:
-        sys.exit(f"Failed to resolve {site} URL: {exc}")
-    comic = ctx.comic or {}
-    title = ctx.title or comic.get("title")
-    if not title or title == "Unknown Title":
-        sys.exit(f"{site} URL didn't yield a title: {q}")
-
-    # Chapter count is per-site. MangaFire's get_chapters is a cheap REST call,
-    # so verify the actual fetchable count (feeds the orchestrator's DMCA/count
-    # heuristics). comix's get_chapters is a slow browser DOM scrape — DON'T run
-    # it just to seed a search; use the #initial-data `latestChapter` hint
-    # instead (a metadata claim, not verified → chapter_count_hint only,
-    # actual=None), so resolving a comix URL stays a single cheap HTTP GET.
-    count_hint: Optional[int] = None
-    actual: Optional[int] = None
-    seed_chapters: Optional[list] = None
-    if site == "mangafire":
-        try:
-            chaps = handler.get_chapters(ctx, session, "en", _mk)
-            count_hint = actual = len(chaps) if chaps else None
-            seed_chapters = chaps if chaps else None
-        except Exception:
-            count_hint = actual = None
-    else:
-        for _key in ("latestChapter", "finalChapter"):
-            _val = comic.get(_key)
-            if _val in (None, "", 0, "0"):
-                continue
-            try:
-                count_hint = int(float(_val))
-                break
-            except (TypeError, ValueError):
-                continue
-
-    # Pre-populate the per-run fetch memo with data this resolution already
-    # paid for. Keyed on the SAME url the SearchHit below carries
-    # (comic.get("url") or q) so probe/winner lookups — which key on
-    # src.url == hit.url — hit it. Best-effort: memo failures must never
-    # break seed resolution.
-    if fetch_memo is not None:
-        seed_url = comic.get("url") or q
-        try:
-            fetch_memo.put_context(site, seed_url, ctx)
-            if seed_chapters:
-                fetch_memo.put_chapters(site, seed_url, "en", seed_chapters)
-        except Exception:
-            pass
-
-    # comix omits is_official (defer to the handler, matching its own search()
-    # hits); MangaFire is a non-publisher aggregator → False.
-    is_official = False if site == "mangafire" else None
-    return SearchHit(
-        site=site,
-        title=title,
-        url=comic.get("url") or q,
-        cover=comic.get("cover"),
-        alt_titles=comic.get("alt_names") or [],
-        year=comic.get("year"),
-        language=None,
-        chapter_count_hint=count_hint,
-        actual_chapter_count=actual,
-        dmca_likely=False,
-        # 1.0 because the title came directly from the URL's series page —
-        # the user's intent is unambiguous, so seed it as a perfect match.
-        raw_score=1.0,
-        is_official=is_official,
-    )
-
-
-def _primary_alt_names(context: Any) -> List[str]:
-    """The handler-scraped alt_names of a download's primary series, as strings.
-
-    Handlers store them on ``context.comic["alt_names"]`` (grep
-    `comic["alt_names"]` under sites/) — usually a list, occasionally a single
-    string. Anything else, or a context with no comic dict, gives [].
-    """
-    comic = getattr(context, "comic", None)
-    if not isinstance(comic, dict):
-        return []
-    raw = comic.get("alt_names")
-    if isinstance(raw, str):
-        raw = [raw]
-    if not isinstance(raw, (list, tuple)):
-        return []
-    return [str(a) for a in raw if isinstance(a, str) and a.strip()]
-
-
-def _primary_hit(url: str, handler: Any, title: str, context: Any) -> SearchHit:
-    """The series being downloaded as a search hit, with what tells two series of one name apart."""
-    comic = getattr(context, "comic", None)
-    comic = comic if isinstance(comic, dict) else {}
-    people = comic.get("authors") or []
-    people = [people] if isinstance(people, str) else people if isinstance(people, (list, tuple)) else []
-    year = comic.get("year")
-    return SearchHit(site=getattr(handler, "name", ""), title=title, url=url, alt_titles=_primary_alt_names(context),
-                     authors=[p for p in people if isinstance(p, str)], year=year if type(year) is int else None)
 
 
 _RETRY_LEFT_S = 1.0  # less is not worth a second try
@@ -907,8 +731,10 @@ class _NovelSearch:
     behind a check is offered to (run_search_mode _update asks it again)."""
 
     def __init__(self, query: str, args: Any, factory: Callable, request: Callable, timeout: float,
-                 feed: Optional[check_feed.CheckFeed], names: Any, on_status: Optional[Callable[[str], None]] = None) -> None:
-        """names: _names_of(args). on_status: gets the lines of progress."""
+                 feed: Optional[check_feed.CheckFeed], names: Any, on_status: Optional[Callable[[str], None]] = None,
+                 link: Optional[series_link.Link] = None) -> None:
+        """names: _names_of(args). on_status: gets the lines of progress. link: the pasted one, read; a
+        novel's goes into the results (novels/search.py Search `pasted`)."""
         self._status = on_status or (lambda _line: None)
         self.query, self.args, self.timeout, self.feed, self.names = query, args, timeout, feed, names
         self._factory, self._request = factory, request
@@ -918,6 +744,9 @@ class _NovelSearch:
         self._search: Any = None
         self._hits: list = []
         self._names: dict = {}     # the same in every payload
+        self._link = link if link and link.novel else None
+        self._left_out = 0         # of _handlers, those that this search does not ask by itself
+        self._struck: set = set()  # what this search has counted against a site already (novels/pauses.py)
         self._crashed: Optional[dict] = None  # an entry of novel_errors: the last round broke, not a site
 
     def _net(self, handler: Any) -> Any:
@@ -941,22 +770,60 @@ class _NovelSearch:
         traceback.print_exception(type(e), e, e.__traceback__)
 
     def _run(self) -> None:
-        from novels.search import Search
+        from novels.search import Search, label
 
         names = self.names.ask(self.query, "novel") if self.names else None  # first, so that it runs while the sites are prepared
-        off, sources = parse_disable_sites(self.args), []
+        off, sources, paused = parse_disable_sites(self.args), [], []
+        link = self._link
         for handler, source in novel_sources():
-            if handler.name.lower() not in off:
+            theirs = link is not None and source.site == link.novel.site
+            if theirs or handler.name.lower() not in off:
                 # Less than the search waits for a site: what it knows without asking must not be lost with it.
                 source.live = max(0.0, min(8.0, self.timeout - 2.0)) if getattr(self.args, "blog_search", True) else 0.0
                 self._handlers[source.site] = handler
                 sources.append((source, self._net(handler)))
+                if not theirs and pauses.paused(source.site):
+                    paused.append(source.site)
+        link_only = link is not None and link.novel.site.lower() in off
+        self._left_out = len(paused) + link_only
         self._search = Search(self.query, sources, self.timeout, names, _not_this_series(self.query, self.args, "novel"), self._on_check,
-                              lambda line: self._status(f"[*] Novels: {line}"))
+                              lambda line: self._status(f"[*] Novels: {line}"), pasted=link.novel if link else None, mark=link.mark if link else "",
+                              link_only=link_only, paused=paused, max_sites=_max_sites(self.args))
+        for site in paused if self.feed is not None else ():
+            self.feed.wait_for_click("paused", self._handlers[site].name, label(site), lambda site=site: not pauses.paused(site))
         try:
             self._hits = self._search.round()
         finally:  # update() may still bring the hits these belong to
             self._names = _names_payload(names.result(), "names") if names else {}
+            self._remember()
+
+    def _remember(self) -> None:
+        """Count the sites that did not answer, for the next searches. Once per search, taken back when the
+        answer comes after all. Not when no site answered: then it is the connection."""
+        said = self._search.answers()
+        if not any(kind == "" for kind, _took in said.values()):
+            return
+        for site, (kind, _took) in said.items():
+            if kind == "":
+                pauses.clear(site)
+                self._struck.discard(site)
+            elif kind == "slow" and site not in self._struck:
+                pauses.failed(site)
+                self._struck.add(site)
+
+    def health(self) -> dict:
+        """The sites' speed as the comics' `site_health` and `tested_sites` (aio_core/search.py
+        fold_site_health keeps the kinds apart). A pasted link's site is in neither: nobody chose it for a
+        search. What is no matter of speed is in novel_errors."""
+        health, tested = [], []
+        for site, (kind, took) in (self._search.answers() if self._search else {}).items():
+            handler = self._handlers[site]
+            if kind in ("", "slow"):
+                tested.append(f"novel:{site}")
+            if kind == "slow" or (kind == "" and took is not None and took >= SEARCH_SLOW_FANOUT_S):
+                health.append({"site": site, "kind": "novel", "display_name": novel_label(site), "host": handler.domains[0], "status": "slow",
+                               "reason": "late_fanout" if kind else "slow_fanout", "fanout_s": None if took is None else round(took, 1), "probe_s": None})
+        return {"site_health": health, "tested_sites": tested}
 
     def _on_check(self, source: Any) -> None:
         # Now, not when all have answered: the comic search may pass the same
@@ -999,18 +866,22 @@ class _NovelSearch:
                 # `at`: a pass from before it did not help (lib/checks.js leftOutChecks).
                 e = {**e, "at": at, **({"page": page} if page else
                                        {"pass_refused": True} if _cf_pass.pass_refused(pages) else {})}
+            if e["kind"] == "slow" and pauses.paused(e["site"]):
+                e = {**e, "paused": True}  # the next search leaves it out
             out.append(e)
         return out + ([self._crashed] if self._crashed else [])
 
     def payload(self) -> dict:
         """novel_eligible_count: the sites it could ask, as the comics' eligible_count (lib/siteHealth.js)."""
-        return {"novels": self._hits, "novel_errors": self._errors(), "novel_eligible_count": len(self._handlers), **self._names}
+        return {"novels": self._hits, "novel_errors": self._errors(), "novel_eligible_count": len(self._handlers) - self._left_out, **self._names}
 
     def update(self) -> None:
-        """Ask the sites that got past their check, and tell the feed when it is in. Takes in what
+        """Ask the sites that got past their check or whose pause the user ended, and tell the feed when it is in. Takes in what
         came too late for the last round, too. Never raises: what was found before stays, and with
         --search-kind both the comics are printed after it."""
-        names = self.feed.take("novel") if self.feed is not None else []
+        names = [n for kind in ("novel", "paused") for n in self.feed.take(kind)] if self.feed is not None else []
+        if self._search:
+            self._remember()  # one may have answered since
         if not names and not (self._search and self._search.late()):
             return
         passed = {site: handler for site, handler in self._handlers.items() if handler.name in names}
@@ -1021,18 +892,28 @@ class _NovelSearch:
         try:
             self._hits = self._search.round({site: self._net(handler) for site, handler in passed.items()})
             self._crashed = None  # it had everything the sites have said
+            self._remember()
         except Exception as e:  # noqa: BLE001 - an answer that novels/search.py cannot read
             self._broke(e, "Later novel answers could not be added")
         if names:
             self.feed.finish("novel")
+            self.feed.finish("paused")
             for site, handler in passed.items():  # after finish(): _on_check may have come before it
                 self._refuse(site, handler)
 
 
-def _names_of(args: Any) -> Any:
+def _max_sites(args: Any) -> Optional[int]:
+    """--search-max-sites, None without one."""
+    n = getattr(args, "search_max_sites", None)
+    return max(1, int(n)) if n else None
+
+
+def _names_of(args: Any, link: bool = False) -> Any:
     """The title look-up of --names-lookup (works/resolve.py Resolver, `ask(query, "comic" | "novel")`), or
-    None. One for a whole search: both kinds are in one answer of the database."""
-    if not getattr(args, "names_lookup", False):
+    None. One for a whole search: both kinds are in one answer of the database.
+    link: a pasted one is searched, which always asks (user decision 2026-12-28): the title is one
+    site's, not what a person would type. A person waits for it, so it is no sweep."""
+    if not link and not getattr(args, "names_lookup", False):
         return None
     from novels.titles import name_key
     from sites.search_join import comic_key
@@ -1041,7 +922,7 @@ def _names_of(args: Any) -> Any:
 
     hours = getattr(args, "names_max_age_hours", None)
     return Resolver({COMIC: comic_key, NOVEL: name_key}, max_age_h=24.0 if hours is None else max(0.0, hours),
-                    sweep=bool(getattr(args, "names_sweep", False)))
+                    sweep=bool(getattr(args, "names_sweep", False)) and not link)
 
 
 def _names_payload(found: Any, key: str) -> dict:
@@ -1112,27 +993,46 @@ def _with_page(entry: dict, handler: Any) -> dict:
     return {**entry, "pass_refused": True} if _cf_pass.pass_refused(hosts) else entry
 
 
-def _novel_link(url: str, args: Any, timeout: float) -> Optional[dict]:
-    """What _NovelSearch finds, for a pasted link that may lead to a novel: that
-    novel, or why it could not be read. None when it is a comic's."""
-    from novels.search import error, of_link
-    from novels.sources import Net
+def _read_link(text: str, args: Any, factory: Callable, request: Callable, memo: FetchMemo, wait_for_pass: bool) -> series_link.Link:
+    """What a pasted link leads to. wait_for_pass: a check may be passed in a hidden browser right here,
+    as in a download (--auto-pick); else it is an error, which _past_its_check takes on."""
+    with nullcontext() if wait_for_pass else _cf_pass.no_quiet_pass():
+        link = series_link.read(text, factory, request, memo)
+    if link.error and link.error["kind"] == "check":
+        link.error = {**_with_page(link.error, link.handler), "at": int(time.time() * 1000)}
+    return link
 
-    url = canonical(url)
-    handler = get_handler_for_url(url)
-    scraper, request = _scraper_factory_for(args)(handler), _search_make_request_factory(timeout=timeout)
-    try:
-        try:  # only the handler can tell, as in aio-dl.py main()
-            handler.fetch_comic_context(url, scraper, request)
-            return None
-        except NovelNotSupportedError as e:
-            source = handler.novel_source()
-            if not source.built:
-                return {"novels": [], "novel_errors": [{**error(source.site, e), "kind": "unsupported"}]}
-        return {"novels": [of_link(url, source, Net(lambda u, **kw: request(u, scraper, **kw), scraper))], "novel_errors": []}
-    except Exception as e:
-        entry = error(handler.name, e)
-        return {"novels": [], "novel_errors": [_with_page(entry, handler) if entry["kind"] == "check" else entry]}
+
+def _past_its_check(link: series_link.Link, feed: check_feed.CheckFeed, records: Optional[_Records],
+                    payload: Callable[[series_link.Link], dict], read: Callable[[], series_link.Link]) -> series_link.Link:
+    """A link whose page is behind a browser check: gets past it as a site of a search does (a hidden
+    browser, then the "Pass the check" button, for as long as a search would listen for it) and reads the
+    link again. What comes back is the link to go on with, or the one that says why it cannot be read."""
+    handler = link.handler
+    pages = [cf_state.check_page(h) for h in cf_state.pending_hosts(handler)]
+    if not feed.offer("link", handler.name, link.label, pages, lambda _page: True, quiet=not handler.OWN_BROWSER):
+        return link
+
+    def on_change(_found: bool) -> None:
+        nonlocal link
+        if feed.take("link"):
+            cf_state.note_passed(*cf_state.pending_hosts(handler))
+            link = read()
+            feed.finish("link")
+            if link.error and link.error["kind"] == "check":
+                feed.refuse("link", handler.name)
+        if records is not None:
+            records.send(feed.sites(), payload(link), more="person" if link.error else "work")
+
+    if records is not None:
+        records.send(feed.sites(), payload(link), more="person")
+    check_feed.drain(feed, on_change, _PASSES_LIMIT_S, person_s=_PERSON_LIMIT_S if records is not None else 0.0)
+    if link.error and link.error["kind"] == "check":
+        # Behind the check may be a refusal that only the browser met.
+        found = series_link.recorded(handler, link.url)
+        entry = {**{k: v for k, v in link.error.items() if k not in ("page", "pass_refused")}, **(found or {})}
+        link.error = _with_page(entry, handler) if entry["kind"] == "check" else entry
+    return link
 
 
 # Cross-file: aio-dl.py EVENT_MARK (downloads' records). A search's records are
@@ -1152,32 +1052,41 @@ _PASSES_LIMIT_S = 300.0
 _PERSON_LIMIT_S = _cf_pass.BUTTON_WAIT_S
 
 
+class _Records:
+    """What a --search-stream run prints (read by aio_core/search.py _record): {waiting, results?, more?} per
+    line. `results` is whole, and left out while nothing in it changed. `more`: "work" while the search
+    itself goes on (`pending` in the results names the kinds that are not in them yet); absent when only the
+    sites in `waiting` can still add something. Locked: the novels' thread sends while the comics are searched."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._sent: dict = {}
+
+    def send(self, waiting: list, results: Optional[dict] = None, more: str = "") -> None:
+        """results=None: they are being changed; send the sites only."""
+        with self._lock:
+            record: dict = {"waiting": waiting, **({"more": more} if more else {})}
+            if results is not None and results != self._sent.get("results"):
+                record["results"] = results
+            elif (waiting, more) == (self._sent.get("waiting"), self._sent.get("more")):
+                return
+            self._sent = {**self._sent, "more": more, **record}
+            sys.stdout.write(_RECORD_MARK + json.dumps(record, ensure_ascii=True) + "\n")
+            sys.stdout.flush()
+
+
 def _finish_with_checks(feed: check_feed.CheckFeed, results: Callable[[], dict],
-                        update: Callable[[], None], stream: bool) -> None:
+                        update: Callable[[], None], records: Optional[_Records]) -> None:
     """Print a finished search and what its feed still brings in. `results()` is
     the payload as it stands, `update()` takes what the feed found into it, and what
     a novel site answered after its time (called once more at the end for that).
 
-    stream (the Search tab, --search-stream): every state is a record, the first at
-    once, the last with nothing waiting. Otherwise one answer, when all are in: a
+    records (the Search tab, --search-stream): every state is a record, the first at
+    once, the last with nothing waiting. None: one answer, when all are in: a
     caller that keeps the answer (Device Sync's Find sources) would never see the
     sites that came later (user decision 2026-12-23)."""
-    sent: dict = {}
-
-    def send(waiting: list, settled: bool = True) -> None:
-        """settled=False: an update is changing the results; send the sites only."""
-        record: dict = {"waiting": waiting}
-        now = results() if settled else sent["results"]
-        if now != sent.get("results"):
-            record["results"] = now
-        elif waiting == sent.get("waiting"):
-            return
-        sent.update(record)
-        sys.stdout.write(_RECORD_MARK + json.dumps(record, ensure_ascii=True) + "\n")
-        sys.stdout.flush()
-
     def on_change(found: bool) -> None:
-        if found and not stream:
+        if found and records is None:
             update()
         elif found:
             # Rating can take minutes, and the indicator goes on meanwhile.
@@ -1185,23 +1094,23 @@ def _finish_with_checks(feed: check_feed.CheckFeed, results: Callable[[], dict],
                 job = pool.submit(update)
                 while not wait([job], timeout=0.5).done:
                     feed.look()  # a check passed meanwhile is searched beside it
-                    send(feed.sites(), settled=False)
+                    records.send(feed.sites())
             job.result()
         if found:
             release_own_browsers()
-        if stream:
-            send(feed.sites())
+        if records is not None:
+            records.send(feed.sites(), results())
 
-    if stream:
-        send(feed.sites())
+    if records is not None:
+        records.send(feed.sites(), results())
     release_own_browsers()
     try:
-        check_feed.drain(feed, on_change, _PASSES_LIMIT_S, person_s=_PERSON_LIMIT_S if stream else 0.0)
+        check_feed.drain(feed, on_change, _PASSES_LIMIT_S, person_s=_PERSON_LIMIT_S if records is not None else 0.0)
     finally:
         feed.close()
     update()
-    if stream:
-        send([])
+    if records is not None:
+        records.send([], results())
     else:
         print(json.dumps(results(), ensure_ascii=False, indent=2))
 
@@ -1243,39 +1152,11 @@ def run_search_mode(
     if not query:
         sys.exit("--search requires a non-empty title.")
 
-    if is_novel_link(query):
-        timeout = float(getattr(args, "search_timeout", 0) or DEFAULT_PER_SITE_TIMEOUT_S)
-        found = _novel_link(query, args, timeout)
-        if found is not None:
-            for e in found["novel_errors"]:
-                print(f"[!] {e['label']}: {e['message']}", file=sys.stderr)
-            if not getattr(args, "auto_pick", False):
-                print(json.dumps({"query": query, "language": getattr(args, "search_language", None) or "en",
-                                  "candidates": [], **found}, ensure_ascii=False, indent=2))
-                return None
-            if found["novels"]:
-                return found["novels"][0]["url"]
-            sys.exit("The novel's page could not be read.")
-
     # Per-run fetch memo (sites/fetch_memo.py, 2026-07-12): shared by the
     # matched-page probe phase and the winner chapter fetch so each
     # (site, url)'s context + chapter list is fetched from the network at
     # most once per run.
     fetch_memo = _list_memo(args)
-
-    # URL-mode: if the user supplied a series URL instead of title text (a
-    # MangaFire or comix /title/ URL — see _URL_SEED_HOSTS), resolve it into a
-    # seed hit. The orchestrator then runs the normal cross-site search using
-    # the resolved title, with that site's data already guaranteed to be present.
-    # The seed resolution pre-populates the memo (context + mangafire chapter
-    # list) so the winner fetch gets the seed source for free.
-    seed_hits: list = []
-    seed = _try_extract_seed_hit(query, fetch_memo=fetch_memo)
-    if seed is not None:
-        seed_hits.append(seed)
-        # Use the scraped title as the effective query for other sites — the
-        # original URL is meaningless to the other handlers.
-        query = seed.title
 
     language = getattr(args, "search_language", None) or getattr(args, "language", "en") or "en"
     parallelism = max(1, int(getattr(args, "search_parallelism", 6) or 6))
@@ -1301,24 +1182,86 @@ def run_search_mode(
     # waits for nothing.
     answers_json = json_output and not auto_pick
     stream = answers_json and bool(getattr(args, "search_stream", False))
+    records = _Records() if stream else None
     feed = check_feed.for_search(_status, hold=answers_json, person=stream)
 
     kind = getattr(args, "search_kind", None) or "comics"
-    names = _names_of(args)
+
+    # A pasted link is read first (sites/series_link.py). Its title is what the sites are asked for, and
+    # its entry goes into the search of its own kind. A search for the other kind only shows it beside
+    # that one's results (user decision 2026-12-28): `beside`.
+    link: Optional[series_link.Link] = None
+    beside: dict = {}
+
+    def _bare(of: Optional[series_link.Link], **more: Any) -> dict:
+        """The payload before anything was searched."""
+        return {"query": of.title if of and not of.error else query, "language": language,
+                **({"link": of.to_json()} if of else {}), "candidates": [], **more}
+
+    if series_link.is_link(query):
+        _status(f"[*] Reading your link: {query}")
+
+        def _read() -> series_link.Link:
+            return _read_link(query, args, factory, search_mr, fetch_memo, wait_for_pass=not answers_json)
+        link = _read()
+        if link.error and link.error["kind"] == "check" and feed is not None and answers_json:
+            _status(f"[!] {link.label}: {link.error['message']}; passing it")
+            link = _past_its_check(link, feed, records, _bare, _read)
+        if link.error:
+            if feed is not None:
+                feed.close()
+            release_own_browsers()
+            _status(f"[!] {link.label}: {link.error['message']}")
+            if not answers_json:
+                sys.exit(f"The link could not be read. {link.label}: {link.error['message']}")
+            if records is not None:
+                records.send([], _bare(link))
+            else:
+                print(json.dumps(_bare(link), ensure_ascii=False, indent=2))
+            return None
+        if link.kind == "novel" and auto_pick:
+            if feed is not None:
+                feed.close()
+            return link.url
+        query = link.title
+        _status(f"[*] Your link: '{query}' on {link.label}")
+        if link.kind == "novel" and kind == "comics":
+            from novels.search import card
+            beside = {"novels": [card(link.novel)], "novel_errors": []}
+        elif link.kind == "comic" and kind == "novels":
+            beside = {"candidates": [candidate_of_link(link.comic).to_json()]}
+        if records is not None:  # the title at once: the screen names it while the sites are asked
+            records.send(feed.sites() if feed is not None else [],
+                         _bare(link, pending=["comics", "novels"] if kind == "both" else [kind]), more="work")
+    names = _names_of(args, link=link is not None)
     novels = None
     novel_thread = None
+    comics_in = threading.Event()
+
+    def _novel_work() -> None:
+        """The novels' thread. In a streamed search for both kinds they are mostly done long before the
+        comics, whose pages are compared: they are shown until then, with how the checks of their
+        sites go. A site that passes its check meanwhile is asked again afterwards (_update)."""
+        novels.run()
+        while records is not None and kind == "both" and not comics_in.is_set():
+            if feed is not None:
+                feed.look()
+            records.send(feed.sites() if feed is not None else [],
+                         _bare(link, pending=["comics"], **novels.payload()), more="work")
+            comics_in.wait(check_feed.LOOK_EVERY_S)
+
     if kind == "novels" or (kind == "both" and not auto_pick):  # --auto-pick takes a comic, and would not wait for them
-        novels = _NovelSearch(query, args, factory, search_mr, timeout, feed, names, _status)
-        novel_thread = threading.Thread(target=novels.run, daemon=True)
+        novels = _NovelSearch(query, args, factory, search_mr, timeout, feed, names, _status, link)
+        novel_thread = threading.Thread(target=_novel_work, daemon=True)
         novel_thread.start()
     if kind == "novels":
         novel_thread.join()
 
         def _novel_results() -> dict:
-            return {"query": query, "language": language, "candidates": [], **novels.payload()}
+            return {**_bare(link), **novels.payload(), **novels.health(), **beside}
 
         if feed is not None:
-            _finish_with_checks(feed, _novel_results, novels.update, stream)
+            _finish_with_checks(feed, _novel_results, novels.update, records)
         else:
             novels.update()
             print(json.dumps(_novel_results(), ensure_ascii=False, indent=2))
@@ -1329,7 +1272,7 @@ def run_search_mode(
     # the UI can recommend disabling chronically slow/down sites.
     diag: dict = {}
     comic_names = names.ask(query, "comic") if names else None
-    if comic_names and getattr(args, "names_sweep", False):
+    if comic_names and getattr(args, "names_sweep", False) and link is None:
         # A sweep may wait minutes for its turn: before the sites are asked, or the time in which
         # they can be asked under the other names (_FANOUT_DEADLINE_S) would be over.
         comic_names.result()
@@ -1343,7 +1286,7 @@ def run_search_mode(
         min_match=min_match,
         probe_failure_cache=cache,
         img_quality_cache=img_cache,
-        seed_hits=seed_hits or None,
+        seed_hits=[link.comic] if link and link.comic else None,
         # Search mode probes every eligible source (including the seed
         # source, when --search was given a URL) so the JSON output carries
         # comparable ratings. The SKIP_QUALITY_PROBE class-attr opt-out is
@@ -1367,6 +1310,7 @@ def run_search_mode(
         check_feed=feed,
         names=comic_names,
         removed=_not_this_series(query, args, "comic"),
+        max_sites=_max_sites(args),
     )
     # The same in every payload, as search_all's own rows are: an answer comes in time or not at all.
     names_payload = _names_payload(comic_names.result(), "comic_names") if comic_names else {}
@@ -1400,6 +1344,7 @@ def run_search_mode(
             quality_min=quality_min,
             primary_edition=getattr(winner.sources[0], "edition", None),
             rank_pool=winner.sources,
+            link_too=True,
         )
         # The winner candidate is reduced to: top source + eligible alts.
         winner = SeriesCandidate(
@@ -1454,12 +1399,7 @@ def run_search_mode(
     search_ms_state = map_state["ms"]  # handed to aio-dl.py main() via take_latest_multi_source_state
 
     def _results() -> dict:
-        payload = {
-            "query": query,
-            "language": language,
-            "candidates": [c.to_json() for c in candidates],
-            **names_payload,
-        }
+        payload = {**_bare(link), "candidates": [c.to_json() for c in candidates], **names_payload, **beside}
         # Per-site slow/down verdicts (2026-07-13) — absent when every site was
         # healthy, so the UI shows no callout. eligible_count lets the UI's
         # "Disable & re-search" guard avoid emptying the roster.
@@ -1479,6 +1419,8 @@ def run_search_mode(
             payload["winner_chapter_map"] = map_state["map"]
         if novels is not None:
             payload.update(novels.payload())
+            for key, rows in novels.health().items():
+                payload[key] = [*payload.get(key, ()), *rows]
         return payload
 
     def _update() -> None:
@@ -1491,10 +1433,11 @@ def run_search_mode(
             feed.finish("comic")
 
     if answers_json:
+        comics_in.set()
         if novel_thread is not None:
             novel_thread.join()  # has deadlines of its own, whatever its sites do
         if feed is not None:
-            _finish_with_checks(feed, _results, _update, stream)
+            _finish_with_checks(feed, _results, _update, records)
         else:
             if novels is not None:
                 novels.update()
@@ -1624,7 +1567,7 @@ def quality_floor(args) -> float:
 
 def _filter_and_rank_alt_sources(
     sources, *, primary_host: str = "", quality_min: float = 0.65,
-    primary_edition: Optional[str] = None, rank_pool=None,
+    primary_edition: Optional[str] = None, rank_pool=None, link_too: bool = False,
 ) -> list:
     """Filter a winner candidate's sources down to the fallback list, in the
     search's own source order (search_orchestrator.source_rank_key). That
@@ -1643,6 +1586,9 @@ def _filter_and_rank_alt_sources(
     the primary's (decision: a colored copy never fills a B&W download, nor the
     reverse; primary_edition None = original).
 
+    link_too: the source of a pasted link is kept whatever its seed_quality (the
+    search's chapter map; user decision 2026-12-28).
+
     rank_pool: the whole candidate's sources, when `sources` is a slice of it,
     so the title band is measured from the candidate's best title match.
     """
@@ -1660,7 +1606,7 @@ def _filter_and_rank_alt_sources(
         basis = getattr(s, "basis", None)
         if basis == "unreachable" or _edition_of(s) != want:
             continue
-        if basis in _SERVED_BASES or s.seed_quality >= quality_min:
+        if basis in _SERVED_BASES or s.seed_quality >= quality_min or (link_too and getattr(s, "pasted", False)):
             eligible.append(s)
     best = best_title_of(list(rank_pool) if rank_pool is not None else list(sources))
     eligible.sort(key=lambda s: source_rank_key(s, best))
@@ -1784,10 +1730,11 @@ def find_alternatives_for_direct_url(
         # alternatives; aio-dl.py also guard-filters the assembled dict to catch
         # prefetched/cached alts that predate the disable.
         exclude_sites=parse_disable_sites(args),
+        max_sites=_max_sites(args),
         # The primary page's own other names (the handler's alt_names, read off
         # the series page this download already fetched — never AniList
         # synonyms, which aren't written back into ctx.comic). Same role as a
-        # URL seed's alt_titles in run_search_mode: sites that list the series
+        # pasted link's alt_titles in run_search_mode: sites that list the series
         # only under another name get searched AND scored by it. Without this,
         # a MangaFire "Monster Tale" download found no alternative on the
         # sites that list it as "Bakemonogatari". See search_all title_variants.
